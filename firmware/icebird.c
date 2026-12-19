@@ -37,6 +37,14 @@ static struct {
 static uint32_t video_addr[4];
 static uint8_t video_ctrl;
 
+// Optional one-shot CLI automation. The guest still handles each IRQ and SWI.
+static const uint8_t desktop_keys[] = {0x23,0x24,0x1b,0x42,0x2c,0x44,0x4d,0x5a};
+enum { DESKTOP_BYTES = 3 * sizeof desktop_keys, RETURN_MAKE = DESKTOP_BYTES - 3 };
+static struct {
+    unsigned enabled, matches, started, cancelled, pending, consumed, next;
+    unsigned cli, wait_sync, errors;
+} desktop;
+
 // Diagnostic snapshot of linear indexed VRAM, independent of DMA timing.
 static void preview(const char *path)
 {
@@ -93,7 +101,7 @@ static void preview(const char *path)
 }
 
 // Checkpoints are opt-in. The final stop always keeps the original filename.
-static void checkpoint(void)
+static void checkpoint(const char *label)
 {
     const char *enabled = getenv("ICEBIRD_SHOTS");
     const char *base = getenv("ICEBIRD_BMP");
@@ -104,13 +112,43 @@ static void checkpoint(void)
         fprintf(stderr, "BMP checkpoint skipped (expected a .bmp path)\n");
         return;
     }
-    int len = snprintf(path, sizeof path, "%.*s-%uM.bmp", (int)(n-4), base, steps/1000000);
+    char mark[16];
+    if (!label) {
+        snprintf(mark, sizeof mark, "%uM", steps/1000000);
+        label = mark;
+    }
+    int len = snprintf(path, sizeof path, "%.*s-%s.bmp", (int)(n-4), base, label);
     if (len < 0 || (size_t)len >= sizeof path) {
         fprintf(stderr, "BMP checkpoint skipped (path too long)\n");
         return;
     }
     fprintf(stderr, "BMP checkpoint steps=%u\n", steps);
     preview(path);
+}
+
+// Recognise the v0.0.34 Supervisor screen, not a particular ROM address.
+// In this mode one byte represents an 8-pixel row of a character.
+static int supervisor_prompt(void)
+{
+    if (!display.raw[0xe0] || (display.raw[0xe0] & 0xe0) || display.bounds != 15 ||
+        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
+        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 256 ||
+        (video_addr[3] & 0x1fffffffu) != VRAM)
+        return 0;
+    const uint8_t *src = (const uint8_t *)video;
+    static const uint8_t star[8] = {0,0x18,0x7e,0x3c,0x7e,0x18,0,0};
+    for (unsigned y = 0; y < 8; ++y) {
+        const uint8_t *row = src + (56+y)*80;
+        if (row[0] != star[y]) return 0;
+        for (unsigned x = 1; x < 80; ++x)
+            if (row[x]) return 0;
+    }
+    for (unsigned x = 0; x < 80; ++x) {
+        unsigned ink = 0;
+        for (unsigned y = 40; y < 48; ++y) ink |= src[y*80+x];
+        if ((ink != 0) != (x < 10)) return 0;
+    }
+    return 1;
 }
 
 static void video_summary(void)
@@ -202,6 +240,7 @@ static void track_store(uint32_t a, uint32_t value, unsigned width)
 
 static void timer_summary(void);
 static void sound_summary(void);
+static void desktop_summary(void);
 
 static _Noreturn void stop(const char *why, uint32_t detail)
 {
@@ -221,6 +260,7 @@ static _Noreturn void stop(const char *why, uint32_t detail)
     vram_summary();
     timer_summary();
     sound_summary();
+    desktop_summary();
     video_summary();
     if (display.writes) preview(getenv("ICEBIRD_BMP"));
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
@@ -356,10 +396,10 @@ static void write_iocr(uint8_t v)
     }
 }
 
+static unsigned flyback, frame_ticks, frame_edges;
 static uint8_t read_iocr(void)
 {
-    // Bit 2 is high. Flyback (bit 7) remains low until video timing exists.
-    return (bus.ctrl & 0x7e) | 4 | ((!bus.pull_low) && (bus.ctrl & 1));
+    return (flyback << 7) | (bus.ctrl & 0x7e) | 4 | ((!bus.pull_low) && (bus.ctrl & 1));
 }
 
 // Power-on state of the Risc PC IOMD. Peripheral event sources come later.
@@ -385,6 +425,70 @@ static struct {
     unsigned ready_ticks, reply_ticks, logs;
 } keyboard;
 
+static void desktop_summary(void)
+{
+    if (!desktop.enabled) return;
+    fprintf(stderr, "Desktop prompt_step=%u read=%u/%u pending=%u cancelled=%u KBDCR=%02x IRQMSKB=%02x\n",
+            desktop.started, desktop.consumed, (unsigned)DESKTOP_BYTES,
+            desktop.pending, desktop.cancelled, keyboard.status, bank_b.mask);
+    fprintf(stderr, "Desktop OS_CLI=%u OS_Byte19=%u Wimp_ReportError=%u flybacks=%u IRQMSKA=%02x\n",
+            desktop.cli, desktop.wait_sync, desktop.errors, frame_edges, bank_a.mask);
+}
+
+// Sample once per million steps, independent of BMP capture. Require two
+// consecutive matches with the keyboard ready and its RX interrupt enabled.
+static void desktop_probe(void)
+{
+    if (desktop.started) return;
+    if (wimp_init || wimp_poll || wimp_idle || !(keyboard.status & K_ENABLE) ||
+        !(bank_b.mask & IOMD_IRQB_KEYBOARD_RX) || !supervisor_prompt()) {
+        desktop.matches = 0;
+        return;
+    }
+    if (++desktop.matches == 2) {
+        desktop.started = steps;
+        printf("Desktop prompt matched steps=%u typing desktop + Return\n", steps);
+    }
+}
+
+static void keyboard_receive(uint8_t data)
+{
+    keyboard.data = data;
+    keyboard.status |= K_FULL;
+    keyboard.status &= ~K_PARITY;
+    if (!__builtin_parity((unsigned)data)) keyboard.status |= K_PARITY;
+    bank_b.status |= IOMD_IRQB_KEYBOARD_RX;
+    sync_lines();
+}
+
+// PS/2 set 2: make, F0, key code. The receiver advances on KBDDAT reads only.
+static void desktop_tick(void)
+{
+    unsigned i = desktop.consumed;
+    if (i == DESKTOP_BYTES || desktop.cancelled || desktop.pending || steps < desktop.next ||
+        keyboard.reply_ticks || !(bank_b.mask & IOMD_IRQB_KEYBOARD_RX) ||
+        (keyboard.status & (K_ENABLE | K_EMPTY | K_FULL)) != (K_ENABLE | K_EMPTY)) return;
+    if (i == RETURN_MAKE) checkpoint("typed");
+    uint8_t data = i % 3 == 1 ? 0xf0 : desktop_keys[i/3];
+    desktop.pending = 1;
+    keyboard_receive(data);
+    if (i % 3 == 0)
+        printf("Desktop make=%02x key=%u steps=%u\n", data, i/3+1, steps);
+}
+
+static void desktop_read(void)
+{
+    desktop.pending = 0;
+    unsigned i = ++desktop.consumed;
+    // At 200M diagnostic steps/s, hold for 20 ms, space break bytes by
+    // 1 ms and wait 15 ms before pressing the next key.
+    desktop.next = steps + (i % 3 == 1 ? 4000000 : i % 3 == 2 ? 200000 : 3000000);
+    if (i == RETURN_MAKE + 1)
+        printf("Desktop Return read pc=%08x steps=%u\n", current, steps);
+    if (i == DESKTOP_BYTES)
+        printf("Desktop sequence read steps=%u\n", steps);
+}
+
 static void keyboard_tick(void)
 {
     if (keyboard.ready_ticks && !--keyboard.ready_ticks) {
@@ -393,12 +497,9 @@ static void keyboard_tick(void)
         sync_lines();
     }
     if (keyboard.reply_ticks && !(keyboard.status & K_FULL) && !--keyboard.reply_ticks) {
-        keyboard.data = keyboard.reply;
-        keyboard.status |= K_FULL;
-        keyboard.status &= ~K_PARITY;
-        if (!__builtin_parity((unsigned)keyboard.data)) keyboard.status |= K_PARITY;
-        bank_b.status |= IOMD_IRQB_KEYBOARD_RX;
-        sync_lines();
+        keyboard_receive(keyboard.reply);
+    } else if (desktop.started) {
+        desktop_tick();
     }
 }
 
@@ -407,6 +508,10 @@ static uint8_t keyboard_io(unsigned reg, int write, uint8_t value)
     if (reg == 8) {
         if (!write) value = keyboard.status;
         else if (!(value & K_ENABLE)) {
+            if (desktop.started && desktop.consumed < DESKTOP_BYTES) {
+                desktop.pending = 0;
+                desktop.cancelled = 1;
+            }
             keyboard.status = 0;
             keyboard.ready_ticks = keyboard.reply_ticks = 0;
             bank_b.status &= ~(IOMD_IRQB_KEYBOARD_RX | IOMD_IRQB_KEYBOARD_TX);
@@ -417,11 +522,14 @@ static uint8_t keyboard_io(unsigned reg, int write, uint8_t value)
         }
     } else if (!write) {
         value = keyboard.data;
+        if (desktop.pending) desktop_read();
         keyboard.status &= ~K_FULL;
         bank_b.status &= ~IOMD_IRQB_KEYBOARD_RX;
         sync_lines();
     } else if (keyboard.status & K_ENABLE) {
         if (keyboard.reply_ticks) stop("keyboard command pending", value);
+        if (value == 0xff && desktop.started && desktop.consumed < DESKTOP_BYTES)
+            desktop.cancelled = 1;
         keyboard.status &= ~K_EMPTY;
         bank_b.status &= ~IOMD_IRQB_KEYBOARD_TX;
         sync_lines();
@@ -621,6 +729,20 @@ static void sound_tick(void)
 static void tick_timers(void)
 {
     keyboard_tick();
+    // Once Return reaches the guest, supply a diagnostic 50 Hz display
+    // clock, even on an unchanged screen. IOCR is high for 1 ms. The
+    // interrupt remains latched until the guest acknowledges IRQRQA.
+    if (desktop.consumed > RETURN_MAKE) {
+        if (++frame_ticks == 40000) {
+            frame_ticks = 0;
+            ++frame_edges;
+            flyback = 1;
+            bank_a.status |= IOMD_IRQA_FLYBACK;
+            sync_lines();
+        } else if (frame_ticks == 2000) {
+            flyback = 0;
+        }
+    }
     fdc_tick();
     sound_tick();
     for (unsigned i = 0; i < 2; ++i) {
@@ -729,7 +851,7 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         case 0x0c4: name = "IOTCR"; iotcr = value; break;
         case 0x0c8: name = "ECTCR"; ectcr = value; break;
         case 0x0cc: name = "DMAEXT"; dmaext = value; break;
-        case 0x090: name = "FSIZE"; break; // No flyback timing yet
+        case 0x090: name = "FSIZE"; break; // Diagnostic flyback uses a fixed rate
         }
     } else {
         switch (reg) {
@@ -1292,7 +1414,16 @@ int opSWI(uint32_t op)
 {
     // Count direct Wimp attempts (including X forms), never assume success.
     const char *name = NULL;
-    switch ((op & 0xffffffu) & ~0x20000u) {
+    unsigned number = (op & 0xffffffu) & ~0x20000u;
+    if (desktop.consumed > RETURN_MAKE) {
+        const char *event = NULL;
+        if (number == 0x05 && ++desktop.cli == 1) event = "OS_CLI";
+        if (number == 0x06 && (arm.reg[0] & 255) == 19 && ++desktop.wait_sync == 1)
+            event = "OS_Byte19";
+        if (number == 0x400df && ++desktop.errors == 1) event = "Wimp_ReportError";
+        if (event) printf("Desktop %s pc=%08x steps=%u\n", event, current, steps);
+    }
+    switch (number) {
     case 0x400c0: if (++wimp_init == 1) name = "Initialise"; break;
     case 0x400c7: if (++wimp_poll == 1) name = "Poll"; break;
     case 0x400e1: if (++wimp_idle == 1) name = "PollIdle"; break;
@@ -1427,14 +1558,19 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.34 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.35 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    const char *autostart = getenv("ICEBIRD_DESKTOP");
+    desktop.enabled = !self && autostart && !strcmp(autostart, "1");
+    if (desktop.enabled) puts("Desktop waiting for 640x256 Supervisor prompt");
     unsigned long long prev_writes = 0;
     unsigned prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
         if (arm_exec() != 200) stop("early return", current);
         if (steps < limit && steps % 100000000 == 0 && display.writes)
-            checkpoint();
+            checkpoint(NULL);
+        if (desktop.enabled && steps % 1000000 == 0)
+            desktop_probe();
         unsigned interval = steps <= 100000000 ? 5000000 : 25000000;
         if (steps == 1000000 || steps == 2000000 || steps % interval == 0) {
             unsigned long long writes = ram_w32 + ram_w8;

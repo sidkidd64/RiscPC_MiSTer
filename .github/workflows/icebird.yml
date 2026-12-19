@@ -1,9 +1,10 @@
-name: Icebird v0.0.34 SA-110 reset tracer
+name: Icebird v0.0.35 SA-110 reset tracer
 on:
   push:
     paths:
       - firmware/icebird.c
       - firmware/build.sh
+      - firmware/test_desktop.py
       - .github/workflows/icebird.yml
   workflow_dispatch:
 permissions:
@@ -28,7 +29,7 @@ jobs:
         run: |
           mkdir -p dist/source/src
           (cd upstream && cp --parents src/arm.c src/arm.h src/arm_common.h src/rpcemu.h src/cp15.h src/mem.h src/iomd.h src/superio.h COPYING src/peripheral_snapshot.h src/serial.h src/arm_common.c ../dist/source/)
-          cp firmware/{icebird.c,build.sh} dist/source/
+          cp firmware/{icebird.c,build.sh,test_desktop.py} dist/source/
           cp .github/workflows/icebird.yml dist/source/
           echo 'https://github.com/andrewtimmins/rpcemu-extended/tree/94f7c9aed4af04a4b26bcb47e181da1e5480ef57' > dist/source/UPSTREAM
           (cd dist/source && sh build.sh)
@@ -1365,6 +1366,8 @@ jobs:
           grep -q '^Wimp calls Initialise=1 Poll=2 PollIdle=1$' wimp.log
           grep -q '^SWI entries=7 first_resume_seen=1' wimp.log
           grep -q '^STOP unmapped write detail=00009d00 pc=03809d34' wimp.log
+      - name: Check Supervisor prompt detection, PS/2 IRQs, typed BMP and flyback
+        run: python3 firmware/test_desktop.py qemu-arm -cpu cortex-a9 dist/icebird
       - name: Run 500 million instructions and compare four checkpoints and the final BMP
         run: |
           python3 - <<'PY'
@@ -1390,6 +1393,6 @@ jobs:
           echo 'PASS: four BMP checkpoints and final frame match at 500M'
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.34-armv7
+          name: icebird-v0.0.35-armv7
           path: dist/
           if-no-files-found: error

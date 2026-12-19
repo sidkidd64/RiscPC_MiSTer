@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.34 — SA-110 reset tracer
+## v0.0.35 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.34-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.35-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,28 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Start Desktop from the Supervisor prompt
+
+The v0.0.34 MiSTer run displayed the RISC OS Supervisor prompt by 200 million steps. All four images from 200 to 500 million matched. The guest continued servicing interrupts and made no observed direct Wimp initialisation or poll calls.
+
+To request one [Desktop command](https://www.riscos.com/support/developers/prm/wimp.html) from the guest, use a fresh BMP name and the same local ROM as before.
+
+```sh
+ICEBIRD_DESKTOP=1 ICEBIRD_SHOTS=1 ICEBIRD_BMP=/media/fat/icebird35.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 500000000
+```
+
+With `ICEBIRD_DESKTOP=1`, Icebird samples the observed 640×256 1 bpp layout once per million steps. It looks for ten occupied character cells at row 40 and a lone star at row 56, measuring rows in pixels from the top of VRAM. It requires two consecutive matches, an enabled keyboard, unmasked receive interrupts and no previous Wimp initialisation or polling. Other fonts, resolutions or prompt positions can leave it waiting. Without this option the normal reset trace is unchanged.
+
+Icebird sends `desktop` and Return once through the [PS/2 keyboard](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/keyboard.c), using [scan code set 2](https://www.sra.uni-hannover.de/Lehre/WS21/L_BST/doc/ps2keyboardset2.html). Replies take priority. Each byte waits for the guest to read KBDDAT. A keyboard reset or disable cancels the remaining input. This leaves the ROM and CMOS startup configuration alone.
+
+After the guest reads the Return make code, the test supplies an approximate 50 Hz flyback even on a static screen. Each rising edge latches IRQ A bit 3 until acknowledged. IOCR bit 7 stays high for 1 ms of diagnostic time. This approximates the [RPCEmu frame event](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/vidc20.c) independently of the programmed video mode.
+
+- Check `icebird35-typed.bmp` for the text echoed immediately before Return. This image uses the same optional checkpoint settings and exclusive file creation as the numbered images.
+- `read=24/24` confirms receipt of the eight key presses and releases. The guest can dispatch the command before the last two release bytes arrive.
+- The tracer logs the first direct OS_CLI, OS_Byte 19 (wait for vsync) and Wimp_ReportError calls after Return. Compare the Wimp summary, later images and STOP line to determine how far the desktop got.
+
+The QEMU test in `firmware/test_desktop.py` generates an ARM fixture with a simulated prompt and checks the IRQ handler, receive parity, reply ordering, image timing and flyback. A real desktop boot still requires testing with a locally held OS ROM.
 
 ### First visible boot text and longer traces
 
@@ -248,7 +270,7 @@ The tracer advances one nominal 500 ns tick per 100 guest instruction hooks for 
 
 The 4 MiB ROM on MiSTer reprogrammed VIDC20 for a 640 by 256 display window inside an 832 by 288 border. At PC 0x12274 it wrote 0xFF to IOMD IOCR (0x03200000). This releases SCL and SDA. It does not by itself establish that the ROM has addressed a device.
 
-IOCR now exposes clock and data on bits 1 and 0, bit 2 high and flyback low. The PCF8583 model at 7-bit address 0x50 supports pointer writes, sequential data, repeated START and ACK/NACK. Its 256 bytes start at zero on each launch. Calendar registers 1–6 are refreshed from host UTC on reads of the low register block, with hundredths set to zero. No settings file, CMOS defaults, alarm, persistent state or flyback timing are provided. A synthetic ARM test writes and verifies A5 and 5A and checks rejection of address 0x51. Only the initial IOCR store comes from the hardware observation.
+IOCR now exposes clock and data on bits 1 and 0, bit 2 high and flyback low until the optional Desktop test submits Return. The PCF8583 model at 7-bit address 0x50 supports pointer writes, sequential data, repeated START and ACK/NACK. Its 256 bytes start at zero on each launch. Calendar registers 1–6 are refreshed from host UTC on reads of the low register block, with hundredths set to zero. There is no settings file, CMOS preset, alarm or persistent state. A synthetic ARM test writes and verifies A5 and 5A and checks rejection of address 0x51. Only the initial IOCR store comes from the hardware observation.
 
 ### SA-110 CP15 before address translation
 
@@ -302,7 +324,7 @@ The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Followin
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, unhandled exceptions or the selected instruction limit. No host keyboard input, VIDC20 scanout, audio playback, DMA data transfers or desktop boot yet. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, unhandled exceptions or the selected instruction limit. Host keyboard input, live VIDC20 scanout, audio playback and DMA data transfers are still missing. The Desktop test uses scripted guest keystrokes and static BMP captures. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
