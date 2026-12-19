@@ -1,4 +1,4 @@
-name: Icebird v0.0.16 SA-110 reset tracer
+name: Icebird v0.0.17 SA-110 reset tracer
 on:
   push:
     paths:
@@ -550,6 +550,29 @@ jobs:
               word(0x11fb8+4*i,v)
           with open('kbd.img','wb') as f:
               f.write(rom)
+          # Second image maps VA 0 to RAM and services the reset reply by IRQ.
+          init.pop()  # replace the jump with setup followed by the same jump
+          for addr,value in [(0x10018000,0x10008ffe),
+                             (0x10008018,0xe5d06004), # LDRB r6,[r0,#4]
+                             (0x1000801c,0xe25ef004)]: # SUBS pc,lr,#4
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c01008,0xe3a06000]
+          write(0x28,0x80)
+          wait_ticks(1)
+          write(4,255)
+          code.extend([0xe321f053, # SVC32 with IRQ enabled
+                       0xe35600aa,0x1afffffd]) # wait until handler reads AA
+          check(0x24,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('rxirq.img','wb') as f:
+              f.write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
@@ -561,8 +584,19 @@ jobs:
           grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
           grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
           grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
+      - name: Deliver keyboard IRQ through translated RAM and return to ROM
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird rxirq.img > rxirq.log 2>&1 || rc=$?
+          cat rxirq.log
+          test "$rc" = 3
+          test "$(grep -c 'IRQ entry=' rxirq.log)" = 1
+          grep -q 'IRQ entry=1 vector=00000018 .*pending A=00 B=80 DMA=00' rxirq.log
+          grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
+          grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.16-armv7
+          name: icebird-v0.0.17-armv7
           path: dist/
           if-no-files-found: error
