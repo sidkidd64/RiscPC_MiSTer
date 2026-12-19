@@ -1,4 +1,4 @@
-name: Icebird v0.0.30 SA-110 reset tracer
+name: Icebird v0.0.31 SA-110 reset tracer
 on:
   push:
     paths:
@@ -1140,8 +1140,69 @@ jobs:
           grep -q 'FPA first resume pc=0397109c r4=0000002a' fpa.log
           grep -q 'FPA traps=1 first_resume_seen=1' fpa.log
           grep -q 'STOP unmapped write detail=0017108c pc=039710a8' fpa.log
+      - name: Replay STRBNE at 0x0398492c and verify independent parallel registers
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4<<20)
+          def word(a,v):
+              struct.pack_into('<I',rom,a,v)
+          init = []
+          def lit(r,v):
+              word(4*len(init)+0x208,v)
+              init.append(0xe59f0200 | r<<12)
+          for slot,desc in [(0,0x402),(0x39,0x0010081e),(0x30,0x03000412)]:
+              lit(0,0x10024000+slot*4)
+              lit(1,desc)
+              init.append(0xe5801000)
+          lit(0,0x10024000)
+          lit(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          for r,v in [(0,0x030119e8),(1,0x30),(2,0x03010000),(3,0x03984928),
+                      (4,0x03011000),(5,0x11111111),(7,0x127d)]:
+              lit(r,v)
+          init.extend([0xee017f10,0xe1a00000,0xe1a0f003])
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe3510000,0x14c01000,0xe5906000,0xe1560005,0x1afffffe]
+          def addr(p):
+              return ((4 if p>=0x400 else 2)<<16) | ((p&0x3ff)<<2)
+          def send(p,v):
+              code.extend([0xe3a01000|v,0xe5c01000|addr(p)])
+          def check(p,v):
+              code.extend([0xe5d01000|addr(p),0xe3510000|v,0x1afffffe])
+          check(0x67a,0x11)
+          check(0x77a,1)
+          send(0x77a,255)
+          check(0x77a,0x1d)
+          check(0x67a,0x11)
+          check(0x279,0xd8)
+          check(0x27a,4)
+          send(0x27a,255)
+          check(0x27a,63)
+          check(0x37a,4)
+          send(0x378,0x55)
+          send(0x678,0xaa)
+          check(0x278,0xaa)
+          check(0x378,0x55)
+          check(0x678,0)
+          send(0x67b,0x87)
+          check(0x67b,0x87)
+          check(0x77b,0)
+          send(0x680,0) # adjacent port must remain unsupported
+          for i,v in enumerate(code):
+              word(0x184928+4*i,v)
+          open('lpt.img','wb').write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird lpt.img 100000 > lpt.log 2>&1 || rc=$?
+          cat lpt.log
+          test "$rc" = 3
+          grep -q 'LPT2 W port=67a value=30 pc=0398492c ecr=11' lpt.log
+          grep -q 'LPT1 R port=77a value=1d' lpt.log
+          grep -q 'STOP unmapped write detail=03011a00' lpt.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.30-armv7
+          name: icebird-v0.0.31-armv7
           path: dist/
           if-no-files-found: error
