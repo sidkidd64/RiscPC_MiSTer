@@ -1,4 +1,4 @@
-name: Icebird v0.0.21 SA-110 reset tracer
+name: Icebird v0.0.22 SA-110 reset tracer
 on:
   push:
     paths:
@@ -657,6 +657,47 @@ jobs:
               word(0x9d00+4*i,v)
           with open('swi.img','wb') as f:
               f.write(rom)
+          # Super I/O identity section and observed STRB lr,[r0,#0xfc0].
+          init.pop()
+          literal(8,0x10024000+4*0x30)
+          literal(9,0x03000412)
+          init.append(0xe5889000)
+          literal(0,0x03010000)
+          literal(3,0x03829010)
+          literal(6,0x65656565)
+          literal(14,0x55)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c0efc0]
+          def out(v,port=0xfc0):
+              code.extend([0xe3a01000|v,0xe5c01000|port])
+          def expect(v):
+              code.extend([0xe5d02fc4,0xe3520000|v,0x1afffffe])
+          out(0xd)  # interrupted key sequence
+          expect(0)
+          out(0x55)
+          out(0x55)
+          out(0x1d)
+          expect(0x65)
+          code.extend([0xe5902fc4,0xe1520006,0x1afffffe])
+          out(0xe)
+          expect(2)
+          out(1)
+          expect(0x9e)
+          out(0x71,0xfc4)
+          out(0xaa)
+          expect(0)
+          out(0x55)
+          out(0x55)
+          out(1)
+          expect(0x71)
+          out(0xaa)
+          out(0x0c,0xfc8)  # deliberately unsupported FDC register
+          for i,v in enumerate(code):
+              word(0x29010+4*i,v)
+          with open('sio.img','wb') as f:
+              f.write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
@@ -704,8 +745,19 @@ jobs:
           grep -q 'SWI entry=2 number=00001d pc=03809d18' swi.log
           grep -q 'SWI entries=2 first_resume_seen=1' swi.log
           grep -q 'STOP unmapped write detail=00009d00 pc=03809d20' swi.log
+      - name: Replay translated Super I/O access and check 665GT configuration
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird sio.img 100000 > sio.log 2>&1 || rc=$?
+          cat sio.log
+          test "$rc" = 3
+          grep -q 'SuperIO W port=3f0 value=55 pc=03829010 mode=key' sio.log
+          grep -q 'SuperIO R port=3f1 value=65 .*mode=config index=d' sio.log
+          grep -q 'SuperIO R port=3f1 value=71 .*mode=config index=1' sio.log
+          grep -q 'SuperIO W port=3f2 value=0c' sio.log
+          grep -q 'STOP unmapped write detail=03010fc8' sio.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.21-armv7
+          name: icebird-v0.0.22-armv7
           path: dist/
           if-no-files-found: error
