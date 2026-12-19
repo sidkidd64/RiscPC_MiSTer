@@ -1,4 +1,4 @@
-name: Icebird v0.0.22 SA-110 reset tracer
+name: Icebird v0.0.23 SA-110 reset tracer
 on:
   push:
     paths:
@@ -698,6 +698,32 @@ jobs:
               word(0x29010+4*i,v)
           with open('sio.img','wb') as f:
               f.write(rom)
+          init.pop()
+          literal(9,0x03400000)
+          for v in (0xe0000400,0x83000000,0x84000280,0x93000000,
+                    0x94000100,0x10000000,0,0xff):
+              literal(10,v)
+              init.append(0xe589a000)
+          literal(9,0x03200000)
+          literal(10,0x02000000)
+          init.append(0xe589a1dc)
+          literal(11,0x020ff000)
+          init.append(0xe589b1d4)
+          literal(11,1)
+          init.append(0xe58ab000) # first pixel red
+          literal(8,0x0302b000)
+          literal(0,0x5a)
+          literal(3,0x0382d5e8)
+          literal(15,0x15c34)
+          assert len(init)*4 < 0x208
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c88000,0xe5d81000,0xe35100ff,0x1afffffe,
+                  0xe5d81bff,0xe35100ff,0x1afffffe,0xe5c88400]
+          for i,v in enumerate(code):
+              word(0x2d5e8+4*i,v)
+          with open('net.img','wb') as f:
+              f.write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
@@ -756,8 +782,24 @@ jobs:
           grep -q 'SuperIO R port=3f1 value=71 .*mode=config index=1' sio.log
           grep -q 'SuperIO W port=3f2 value=0c' sio.log
           grep -q 'STOP unmapped write detail=03010fc8' sio.log
+      - name: Replay network slot probe and validate 640x256 BMP pixel order
+        run: |
+          rc=0
+          ICEBIRD_BMP=frame.bmp qemu-arm -cpu cortex-a9 dist/icebird net.img 100000 > net.log 2>&1 || rc=$?
+          cat net.log
+          test "$rc" = 3
+          grep -q 'NET empty W8 addr=0302b000 value=5a pc=0382d5e8' net.log
+          grep -q 'NET empty R8 addr=0302bbff value=ff' net.log
+          grep -q 'STOP unmapped write detail=0302b400' net.log
+          python3 - <<'PY'
+          import struct
+          b = open('frame.bmp','rb').read()
+          assert b[:2] == b'BM' and len(b) == 54+640*256*3
+          assert struct.unpack_from('<iiHH',b,18) == (640,256,1,24)
+          assert b[-1920:-1917] == bytes([0,0,255]) and sum(b[54:]) == 255
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.22-armv7
+          name: icebird-v0.0.23-armv7
           path: dist/
           if-no-files-found: error
