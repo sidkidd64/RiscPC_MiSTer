@@ -1,4 +1,4 @@
-name: Icebird v0.0.14 SA-110 reset tracer
+name: Icebird v0.0.15 SA-110 reset tracer
 on:
   push:
     paths:
@@ -266,7 +266,7 @@ jobs:
               0xee020f10, 0xee123f10,  # TTBR alignment
               0xee032f10, 0xee133f10,  # DACR
               0xee072f17, 0xee082f17,  # cache and TLB maintenance
-              0xe3a02071, 0xee012f10]) # stop before enabling translation
+              0xe3a02071, 0xee012f10]) # empty L1 must fault on the next fetch
           with open('cp15.img','wb') as f:
               f.write(rom)
           PY
@@ -279,7 +279,7 @@ jobs:
           grep -q 'CP15 R c2 value=10004000' cp15.log
           grep -q 'CP15 R c3 value=00000070' cp15.log
           grep -q 'CP15 TTBR=10004000 DACR=00000070' cp15.log
-          grep -q 'STOP MMU enable detail=00000071 pc=00015610' cp15.log
+          grep -q 'MMU fault fetch va=00015614 fsr=05' cp15.log
       - name: Replay IOCR store and bit-bang CMOS through ARM byte accesses
         run: |
           python3 - <<'PY'
@@ -438,8 +438,59 @@ jobs:
           grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
           grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
           grep -q 'STOP unmapped read detail=01000000' simm.log
+      - name: Replay MMU activation and execute translated RAM code
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(code, base, reg, value):
+              word(base + len(code)*4 + 0x208, value)
+              code.append(0xe59f0200 | reg << 12)
+          def setup(reg, value):
+              literal(init, 0, reg, value)
+          for addr, value in [
+              (0x10024000, 0x00000002), # ROM section, AP=0, R=1
+              (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024800, 0x10028001), # 20000000 -> coarse table
+              (0x10028000, 0x10002ff2), # 4 KiB
+              (0x10028040, 0x10010ff1), # first subpage of 64 KiB
+              (0x10001000, 0xe5832000)]: # STR r2,[r3] to read-only ROM
+              setup(0,addr)
+              setup(1,value)
+              init.append(0xe5801000)
+          setup(0,0x10024000)
+          setup(1,1)
+          setup(3,0)
+          setup(7,0x127d)
+          init.extend([0xee020f10,0xee031f10])
+          setup(15,0x15c34)
+          code = [0xee017f10]
+          for va, alias, byte in [(0x20000000,0x40002000,False),(0x20010004,0x40010004,True)]:
+              literal(code,0x15c34,0,va)
+              literal(code,0x15c34,1,alias)
+              code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
+                           0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
+          literal(code,0x15c34,15,0x40001000)
+          for base,seq in [(0,init),(0x15c34,code)]:
+              for i,v in enumerate(seq):
+                  word(base+4*i,v)
+          with open('walk.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird walk.img > walk.log 2>&1 || rc=$?
+          cat walk.log
+          test "$rc" = 3
+          grep -q 'MMU enabled pc=00015c34 control=0000127d' walk.log
+          grep -q 'MMU write va=20000000 pa=10002000' walk.log
+          grep -q 'MMU write va=20010004 pa=10010004' walk.log
+          grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=40001000' walk.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.14-armv7
+          name: icebird-v0.0.15-armv7
           path: dist/
           if-no-files-found: error
