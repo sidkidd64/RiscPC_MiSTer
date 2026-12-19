@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.6 — SA-110 reset tracer
+## v0.0.7 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.6-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.7-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,12 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Risc PC board input
+
+The 4 MiB ROM read IOMD ID bytes E7 and D4, wrote VREFCR = 01 again and reached opcode E4900000 at PC 0x16B4. The board port at 0x03310000 returns 0x70 for byte and word reads. This follows RPCEmu's iomd_mouse_buttons_read with all three active-low buttons released, VGA selected and 16-bit sound indicated. It is a fixed input value. Host mouse events, video output and audio playback are still pending.
+
+The QEMU regression checks the value loaded into r0 by the observed opcode and a separate byte load. It deliberately probes 0x03310004 to verify the port has not been mapped too broadly. That probe is synthetic.
 
 ### Interrupt state at power-on
 
