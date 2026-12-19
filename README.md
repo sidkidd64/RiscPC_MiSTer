@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.10 — SA-110 reset tracer
+## v0.0.11 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.10-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.11-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,14 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### SA-110 CP15 before address translation
+
+On the DE10-Nano, the 4 MiB ROM reached MCR p15,0,r2,c1,c0,0 at PC 0x155D4 with r2 = 0x70. This preserves the reset control value. Bit zero remains clear, so physical addressing continues.
+
+The tracer records up to 32 CP15 accesses. It supports the CPU ID, selected little-endian control values, a 16 KiB aligned table base, domain access and fault register latches. Cache and TLB maintenance invalidate the interpreter fetch pointer. There is no cache timing simulation. A request to turn on the MMU stops before the next fetch and prints the requested control value, TTBR and DACR. Include these lines in test reports.
+
+The QEMU test replays the observed write and then uses synthetic values to check register readback and the translation boundary. Its stop at PC 0x15610 is deliberately constructed.
 
 ### IOMD I/O timing and external DMA control
 
@@ -70,7 +78,7 @@ The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Followin
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch is limited to ROM. The harness stops at unsupported accesses, CP15 writes, exceptions, SWI, FPA or 100,000 instructions. Only CP15 ID and reset control reads are modelled. No MMU translation, IOMD timers or peripheral event generation, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch is limited to ROM. The harness stops at unsupported accesses, MMU enable, exceptions, SWI, FPA or 100,000 instructions. No MMU translation, IOMD timers or peripheral event generation, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
