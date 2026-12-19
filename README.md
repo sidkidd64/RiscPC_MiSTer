@@ -4,8 +4,38 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## Milestone 0
+## v0.0.3 — SA-110 reset tracer
 
-Build a Linux ARMv7 diagnostic using GitHub Actions. This is not yet a RiscPC emulator or FPGA core. No boot configuration changes are required. ROMs and demo binaries are not distributed here.
+[Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
+
+Download the **icebird-v0.0.3-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+
+```sh
+cp /media/fat/icebird /tmp/icebird
+chmod +x /tmp/icebird
+/tmp/icebird --selftest
+```
+
+Expect PASS after 200 guest instructions. The built-in program adds 40 and 2, stores the result in RAM, copies it to video memory, reads it back and checks a fixed CPU ID. The remaining instructions spin in a branch loop. This tests the interpreter integration, not full CPU compatibility or performance.
+
+For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB ROM. Adjust the example path. Keep ROMs, screenshots of ROM contents and private disk images out of GitHub.
+
+```sh
+/tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM
+```
+
+The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the STOP line and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Scope
+
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero mirrored to 8 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch is limited to ROM. The harness stops at unsupported accesses, CP15 writes, exceptions, SWI, FPA or 100,000 instructions. Only CP15 ID and reset control reads are modelled. No MMU translation, IOMD, VIDC20, DMA or desktop boot yet. No FPGA bitstream is included.
+
+### Sources and reproduction
+
+The [pinned RPCEmu Extended revision](https://github.com/andrewtimmins/rpcemu-extended/tree/94f7c9aed4af04a4b26bcb47e181da1e5480ef57) provides arm.c, arm_common.c and their headers. The build uses TEST to omit host SWIs and snapshots and filters their unused includes in a generated common.c. The new tracer and build script use GPL-2.0-only. See the accompanying source/COPYING and upstream file notices. The ZIP includes the matching source, build recipe and relinkable objects. In its source directory run `sh build.sh` with gcc-arm-linux-gnueabihf installed, or `CC=gcc CPUFLAGS='' sh build.sh` for a native Linux test on a little-endian host.
+
+## v0.0.1 — HPS diagnostic
+
+Build a Linux ARMv7 diagnostic using GitHub Actions. No boot configuration changes are required. ROMs and demo binaries are not distributed here.
 
 Download the icebird-hps-probe artifact from Actions, extract it, transfer the executable to MiSTer, and run `chmod +x icebird-hps-probe && ./icebird-hps-probe` from an executable filesystem over SSH. The probe allocates ordinary process memory, not reserved DMA memory.
