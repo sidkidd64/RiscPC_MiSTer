@@ -1,4 +1,4 @@
-name: Icebird v0.0.4 SA-110 reset tracer
+name: Icebird v0.0.5 SA-110 reset tracer
 on:
   push:
     paths:
@@ -73,8 +73,36 @@ jobs:
             grep -q 'PC=00000680 OP=e590f000' mirror.log
             grep -q 'STOP instruction limit .*pc=00800690 steps=100000' mirror.log
           done
+      - name: Replay STR r2 at 0x15d8 and verify IOMD readback and strict stop
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 0x123456a5, 0x15d8)
+          struct.pack_into('<10I', rom, 0x15d8,
+                           0xe5812000,  # STR r2,[r1] as seen on DE10-Nano
+                           0xe5913000,  # LDR r3,[r1]
+                           0xe35300a5,  # CMP r3,#0xa5
+                           0x1afffffe,  # spin on mismatch
+                           0xe5d14008,  # LDRB r4,[r1,#8] (ID0)
+                           0xe35400e7,
+                           0x1afffffe,
+                           0xe5c14000,  # STRB r4,[r1]
+                           0xe5d15000,  # LDRB r5,[r1]
+                           0xe5916018)  # unsupported register 0xa4
+          with open('iomd.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iomd.img > iomd.log 2>&1 || rc=$?
+          cat iomd.log
+          test "$rc" = 3
+          grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
+          grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.4-armv7
+          name: icebird-v0.0.5-armv7
           path: dist/
           if-no-files-found: error
