@@ -631,6 +631,16 @@ void writememfb(uint32_t a, uint8_t v)
 {
     a = physical(a, 2);
     if (empty_simm(a, 1, 8)) return;
+    // RPCEmu mem.c ignores byte writes to the button port only.
+    if (a == BOARD_INPUT) {
+        static unsigned logged;
+        if (logged < 8) {
+            printf("BOARD W8 BUTTONS addr=%08x value=%02x pc=%08x ignored\n",
+                   a, (unsigned)v, current);
+            ++logged;
+        }
+        return;
+    }
     if (iomd_bank(a)) io_access(a, 1, v);
     else {
         ((unsigned char *)word(a, 1))[a & 3] = v;
@@ -773,7 +783,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.19 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.20 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
