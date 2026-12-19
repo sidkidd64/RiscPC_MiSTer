@@ -8,16 +8,20 @@
 #include "mem.h"
 
 #define MIB (1024u * 1024u)
+// RPCEmu decodes the first 16 MiB as ROM with address bit 23 ignored.
+// Back both halves because getpccache is indexed by the absolute PC.
+#define ROM_WINDOW (2u * ROMSIZE)
 #define RAM 0x10000000u
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
-static unsigned steps, current;
+static unsigned steps, current, last_op;
 static uintptr_t slow[1u << 20];
 uintptr_t *vraddrl = slow, *vwaddrl = slow;
 int mmu, memmode, debugger_hook_active;
 
 static _Noreturn void stop(const char *why, uint32_t detail)
 {
+    fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
     fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%u\n",
             why, detail, current, steps);
     exit(3);
@@ -41,7 +45,7 @@ void rpclog(const char *fmt, ...)
 
 static uint32_t *word(uint32_t a, int writing)
 {
-    if (a < ROMSIZE && !writing) return image + a / 4;
+    if (a < ROM_WINDOW && !writing) return image + a / 4;
     if (a - RAM < 128 * MIB) return main_ram + (a - RAM) / 4;
     if (a - VRAM < 2 * MIB) return video + (a - VRAM) / 4;
     stop(writing ? "unmapped write" : "unmapped read", a);
@@ -53,7 +57,7 @@ void writememfb(uint32_t a, uint8_t v) { ((unsigned char *)word(a, 1))[a & 3] = 
 const uint32_t *getpccache(uint32_t a)
 {
     // RPCEmu indexes the returned pointer with the absolute PC.
-    if (a >= ROMSIZE) stop("fetch outside ROM", a);
+    if (a >= ROM_WINDOW) stop("fetch outside ROM", a);
     return image;
 }
 void mem_set_privilege(int priv) { memmode = priv; }
@@ -80,6 +84,7 @@ void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) 
 int debugger_instruction_hook(uint32_t pc, uint32_t op)
 {
     current = pc;
+    last_op = op;
     if (steps < 16) printf("%06u PC=%08x OP=%08x\n", steps, pc, op);
     steps++;
     return 0;
@@ -112,18 +117,19 @@ int main(int argc, char **argv)
     if (argc != 2) { fprintf(stderr, "Usage: %s --selftest | ROM\n", argv[0]); return 1; }
     int self = !strcmp(argv[1], "--selftest");
     setvbuf(stdout, NULL, _IOLBF, 0);
-    image = calloc(1, ROMSIZE);
+    image = calloc(1, ROM_WINDOW);
     main_ram = calloc(1, 128*MIB);
     video = calloc(1, 2*MIB);
     if (!image || !main_ram || !video) fatal("Allocation failed\n");
     memset(slow, 0xff, sizeof slow);
     if (self) memcpy(image, test, sizeof test);
     else load_rom(argv[1]);
+    memcpy((char *)image + ROMSIZE, image, ROMSIZE);
     arm_init();
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.3 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.4 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
