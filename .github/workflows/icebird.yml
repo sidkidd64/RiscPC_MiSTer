@@ -1,4 +1,4 @@
-name: Icebird v0.0.10 SA-110 reset tracer
+name: Icebird v0.0.11 SA-110 reset tracer
 on:
   push:
     paths:
@@ -251,8 +251,37 @@ jobs:
           grep -q 'IOMD R ECTCR addr=032000c8 value=ab' timing.log
           grep -q 'IOMD R DMAEXT addr=032000cc value=35' timing.log
           grep -q 'STOP unsupported IOMD read detail=032001fc' timing.log
+      - name: Replay SA-110 control write and check the MMU boundary
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f0004, 0xe59f1004, 0xe59ff004, 0x10007fff, 0x107c, 0x155d0])
+          put(0x155d0, [
+              0xe3a02070, 0xee012f10,  # observed MCR p15,0,r2,c1,c0,0
+              0xee113f10, 0xe3530070, 0x1afffffe,
+              0xee011f10, 0xee113f10, 0xe1530001, 0x1afffffe,
+              0xee020f10, 0xee123f10,  # TTBR alignment
+              0xee032f10, 0xee133f10,  # DACR
+              0xee072f17, 0xee082f17,  # cache and TLB maintenance
+              0xe3a02071, 0xee012f10]) # stop before enabling translation
+          with open('cp15.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird cp15.img > cp15.log 2>&1 || rc=$?
+          cat cp15.log
+          test "$rc" = 3
+          grep -q 'CP15 W c1 value=00000070 pc=000155d4' cp15.log
+          grep -q 'CP15 R c1 value=0000107c' cp15.log
+          grep -q 'CP15 R c2 value=10004000' cp15.log
+          grep -q 'CP15 R c3 value=00000070' cp15.log
+          grep -q 'CP15 TTBR=10004000 DACR=00000070' cp15.log
+          grep -q 'STOP MMU enable detail=00000071 pc=00015610' cp15.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.10-armv7
+          name: icebird-v0.0.11-armv7
           path: dist/
           if-no-files-found: error
