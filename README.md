@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.30 — SA-110 reset tracer
+## v0.0.31 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.30-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.31-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,18 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Parallel port startup
+
+The v0.0.30 MiSTer run resumed at 0x0397109C after the FPA probe with r4 = 0x44. At step 79,455,361 the ROM executed STRBNE r1,[r0],#0 at PC 0x0398492C. Physical address 0x030119E8 selects the LPT2 extended control register (port 0x67A).
+
+Following the [pinned RPCEmu parallel register model](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/superio.c), Icebird exposes independent LPT1 and LPT2 registers. The standard port groups start at 0x378 and 0x278. Extended groups start at 0x778 and 0x678. ECR readback retains bits 2 through 4 and reports an empty FIFO, so writing 0x30 yields 0x11. The bus is idle. No printer, ACK timing, DMA or parallel interrupts are simulated.
+
+Use a new preview filename. Report from the first LPT line through STOP.
+
+```sh
+ICEBIRD_BMP=/media/fat/icebird31.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
 
 ### Floating-point coprocessor probe
 
