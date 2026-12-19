@@ -15,7 +15,7 @@
 #define RAM 0x10000000u
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
-static unsigned steps, current, last_op;
+static unsigned steps, current, last_op, irq_entries;
 static uintptr_t slow[1u << 20];
 uintptr_t *vraddrl = slow, *vwaddrl = slow;
 int mmu, memmode, debugger_hook_active;
@@ -637,6 +637,15 @@ void fpaopcode(uint32_t op) { stop("FPA", op); }
 int debugger_bad_mode(uint32_t mode, uint32_t pc) { stop("CPU mode", mode); }
 void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
 {
+    // RPCEmu passes vector + 4 before switching modes and saving LR/SPSR.
+    if (mode == IRQ && vector == 0x1c && (arm.event & 1)) {
+        if (++irq_entries <= 12)
+            printf("IRQ entry=%u vector=00000018 pc=%08x pending A=%02x B=%02x DMA=%02x cpsr=%08x\n",
+                   irq_entries, current, pending(bank_a), pending(bank_b),
+                   pending(bank_dma), arm.reg[16]);
+        return;
+    }
+    printf("Exception mode=%x hook=%08x cpsr=%08x\n", mode, vector, arm.reg[16]);
     stop("exception vector", vector);
 }
 void debugger_after_instruction(uint32_t pc, uint32_t op) {}
@@ -644,6 +653,9 @@ void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) 
 int debugger_instruction_hook(uint32_t pc, uint32_t op)
 {
     if (steps && steps % 100 == 0) tick_timers();
+    if (pc == 0x18 && irq_entries && irq_entries <= 12 && arm.mode == (0x10 | IRQ))
+        printf("IRQ fetch pc=%08x op=%08x lr=%08x spsr=%08x\n",
+               pc, op, arm.reg[14], arm.spsr[IRQ]);
     current = pc;
     last_op = op;
     if (steps < 16) printf("%06u PC=%08x OP=%08x\n", steps, pc, op);
@@ -690,7 +702,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.16 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.17 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
