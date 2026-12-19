@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.24 — SA-110 reset tracer
+## v0.0.25 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.24-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.25-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,16 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Data reads between ROM and VRAM
+
+The v0.0.24 MiSTer run probed all eight IOC and EASI slots and recorded 700 SWI entries. At step 70,805,413 LDR r10,[r11],#32 at 0x03816B74 read physical address 0x01000000. Icebird follows the pinned [RPCEmu mem_phys_read32 and mem_phys_read8 defaults](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/mem.c) for physical data reads from 0x01000000 through 0x01FFFFFF. Word reads return zero and byte reads return FF. Writes and instruction fetches here still stop. The first eight reads log the virtual and physical addresses. The regression checks writeback, the last byte, VRAM and a deliberate write stop.
+
+The 640x256 1 bpp preview contained no set bits. The first nonzero VRAM byte was 0x02028000, beyond the preview at 0x02000000 through 0x02004FFF. For a new preview using the programmed palette, use a fresh filename and report from the first GAP line through STOP.
+
+```sh
+ICEBIRD_BMP=/media/fat/icebird25.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
 
 ### Empty expansion slots and monochrome diagnostics
 
@@ -114,7 +124,7 @@ On a fault the tracer prints the virtual address, access type, descriptors, doma
 
 The v0.0.13 hardware run reached LDR r2,[r0],#0 at PC 0x15D90 with r0 = 0x18000000 after 1,404 steps. The 128 MiB configuration fills SIMM0 (0x10000000 through 0x17FFFFFF). SIMM1 is absent. Following [RPCEmu memory decoding](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/mem.c), data reads at 0x18000000 through 0x1FFFFFFF return zero for words and 0xFF for bytes. Writes are discarded. Physical data addresses use 29 bits. The 2 MiB VRAM repeats throughout 0x02000000 through 0x02FFFFFF. The memory summary counts accesses, including any test patterns written by firmware.
 
-The synthetic regression checks both ends of each SIMM, a high RAM alias and a VRAM mirror. Its stop at 0x01000000 is a deliberate check of the unmapped range.
+The synthetic regression checks both ends of each SIMM, a high RAM alias and a VRAM mirror. Its stop at 0x04000000 is a deliberate check of the unmapped range.
 
 ### IOMD timers
 
