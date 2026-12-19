@@ -1,4 +1,4 @@
-name: Icebird v0.0.28 SA-110 reset tracer
+name: Icebird v0.0.29 SA-110 reset tracer
 on:
   push:
     paths:
@@ -917,6 +917,53 @@ jobs:
           for i,v in enumerate(code):
               word(0x10f364+4*i,v)
           open('mouse.img','wb').write(rom)
+          # Reuse ROM and IOMD sections and add the Super I/O window.
+          mouse_init = init[:]
+          del init[-3:]
+          lit(8,0x10024000+0x30*4)
+          lit(9,0x03000412)
+          init.append(0xe5889000)
+          lit(0,0x03010fc0)
+          lit(14,0)
+          lit(3,0x0394dc44)
+          lit(6,0x03200000)
+          init.extend([0xee017f10,0xe1a00000,0xe1a0f003])
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c0e008] # observed STRB lr,[r0,#8]
+          def send(offset,v,base=0):
+              code.extend([0xe3a01000|v,0xe5c01000|(base<<16)|offset])
+          def verify(offset,v,base=0):
+              code.extend([0xe5d01000|(base<<16)|offset,0xe3510000|v,0x1afffffe])
+          def ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          send(0x28,16,6)
+          verify(0x10,0x80)
+          send(8,12)
+          ticks(10)
+          verify(0x24,16,6)
+          verify(0x10,0x80)
+          verify(0x24,0,6)
+          send(8,0x1c)
+          ticks(10)
+          verify(0x24,0,6)
+          for cmd,args,reply in [(8,[],[0xc0,0]),(3,[0xdf,2],[]),
+                                 (0x13,[0,0x57,0],[]),(4,[1],[0x39]),
+                                 (7,[0],[]),(8,[],[0x20,0])]:
+              send(0x14,cmd)
+              for v in args:
+                  verify(0x10,0x90)
+                  send(0x14,v)
+              ticks(10 if cmd==7 else 2)
+              verify(0x10,0xd0 if reply else 0x80)
+              for v in reply:
+                  verify(0x14,v)
+              verify(0x10,0x80)
+          send(0x14,0xff) # diagnostic stop on unimplemented command
+          for i,v in enumerate(code):
+              word(0x14dc44+4*i,v)
+          open('fdc.img','wb').write(rom)
+          init = mouse_init
           # Extend the mouse ROM's translations with the 0x033 I/O section.
           del init[-3:]
           lit(8,0x10024000+0x33*4)
@@ -1039,8 +1086,18 @@ jobs:
           done
           grep -q 'STOP unmapped read detail=0339ffff pc=03936ae8' io033a-below.log
           grep -q 'STOP unmapped read detail=033b0000 pc=03936ae8' io033a-above.log
+      - name: Replay FDC reset and verify IRQB, FIFO and status transitions
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird fdc.img 100000 > fdc.log 2>&1 || rc=$?
+          cat fdc.log
+          test "$rc" = 3
+          grep -q 'FDC W port=3f2 value=00 pc=0394dc44' fdc.log
+          grep -q 'IRQRQB .*value=10 .*lines=1' fdc.log
+          grep -q 'FDC R port=3f5 value=c0' fdc.log
+          grep -q 'STOP unsupported FDC command detail=000000ff' fdc.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.28-armv7
+          name: icebird-v0.0.29-armv7
           path: dist/
           if-no-files-found: error
