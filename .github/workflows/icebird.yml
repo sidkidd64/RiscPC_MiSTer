@@ -1,4 +1,4 @@
-name: Icebird v0.0.5 SA-110 reset tracer
+name: Icebird v0.0.6 SA-110 reset tracer
 on:
   push:
     paths:
@@ -101,8 +101,42 @@ jobs:
           grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
           grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
           grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
+      - name: Replay VREFCR and IRQSTA trace and test IRQ acknowledgement
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 1, 0x15d8)
+          code = [
+              0xe5812000,  # observed STR r2,[r1]
+              0xe241107c, 0xe1a00001, 0xe1a00000,  # synthetic setup
+              0xe5911000,  # observed LDR r1,[r1] at 0x15e8
+              0xe3510090, 0x1afffffe,  # require power-on and force bits
+              0xe5903004,  # masked request initially zero
+              0xe3a02010, 0xe5c02008, 0xe5903004,  # unmask reset
+              0xe3a020ff, 0xe5802004, 0xe5903000,  # clear all except force
+              0xe5802028, 0xe5802008,  # assert FIQ then IRQ
+              0xe3a02000, 0xe5802008, 0xe5802028,  # release IRQ then FIQ
+              0xe5903094]  # strict stop on unsupported mouse register
+          struct.pack_into('<%dI' % len(code), rom, 0x15d8, *code)
+          with open('irq.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird irq.img > irq.log 2>&1 || rc=$?
+          cat irq.log
+          test "$rc" = 3
+          grep -q 'IRQSTA addr=03200010 value=90 pc=000015e8 lines=0' irq.log
+          grep -q 'IRQRQA .*value=00 .*lines=0' irq.log
+          grep -q 'IRQRQA .*value=10 .*lines=1' irq.log
+          grep -q 'IRQSTA .*value=80 .*lines=0' irq.log
+          grep -q 'IRQMSKA .*value=ff .*lines=3' irq.log
+          grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
+          grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.5-armv7
+          name: icebird-v0.0.6-armv7
           path: dist/
           if-no-files-found: error
