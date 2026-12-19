@@ -414,9 +414,102 @@ static struct countdown clocks[2] = {
 };
 static unsigned timer_accesses;
 
+// FDC startup only. Delays use diagnostic ticks, not physical drive timing.
+static struct {
+    uint8_t dor, msr, cmd, st0, arg, left, result[2], pos, count, ticks, rate;
+    unsigned logs;
+} fdc = { .msr = 0x80 };
+
+static void fdc_irq(int asserted)
+{
+    if (asserted) bank_b.status |= IOMD_IRQB_FLOPPY;
+    else bank_b.status &= ~IOMD_IRQB_FLOPPY;
+    sync_lines();
+}
+
+static void fdc_tick(void)
+{
+    if (!fdc.ticks || --fdc.ticks) return;
+    fdc.msr = 0x80;
+    switch (fdc.cmd) {
+    case 0: // rising reset-release edge
+        fdc.st0 = 0xc0;
+        fdc.rate = 2;
+        break;
+    case 3: case 0x13: return; // Specify and Configure, no media timing
+    case 4: // Sense Drive Status, stationary at track zero
+        fdc.result[0] = 0x38 | (fdc.arg & 7);
+        fdc.count = 1;
+        break;
+    case 7: fdc.st0 = 0x20; break; // Recalibrate
+    case 8: // Sense Interrupt Status
+        fdc.result[0] = fdc.st0;
+        fdc.result[1] = 0;
+        fdc.count = 2;
+        break;
+    }
+    fdc.pos = 0;
+    if (fdc.count) fdc.msr = 0xd0;
+    fdc_irq(1);
+}
+
+static uint8_t floppy_io(unsigned port, int write, uint8_t v)
+{
+    switch (port) {
+    case 0x3f2:
+        if (!write) { v = fdc.dor; break; }
+        if (!(v & 4) || !(fdc.dor & 4)) {
+            fdc_irq(0);
+            fdc.left = fdc.count = fdc.pos = fdc.cmd = 0;
+            fdc.ticks = (v & 4) ? 10 : 0;
+            fdc.msr = fdc.ticks ? 0x10 : 0x80;
+        }
+        fdc.dor = v;
+        break;
+    case 0x3f4:
+        if (!write) { v = fdc.msr; fdc_irq(0); }
+        break;
+    case 0x3f7:
+        if (write) fdc.rate = v & 3;
+        else v = 0;
+        break;
+    case 0x3f5:
+        if (!write) {
+            if (!fdc.count) stop("FDC empty FIFO", port);
+            v = fdc.result[fdc.pos++];
+            if (!--fdc.count) fdc.msr = 0x80;
+            break;
+        }
+        if (!(fdc.dor & 4) || fdc.ticks || fdc.count)
+            stop("FDC FIFO not ready", v);
+        if (fdc.left) {
+            fdc.arg = v;
+            --fdc.left;
+        } else {
+            fdc.cmd = v;
+            switch (v) {
+            case 3: fdc.left = 2; break;
+            case 4: case 7: fdc.left = 1; break;
+            case 8: break;
+            case 0x13: fdc.left = 3; break;
+            default: stop("unsupported FDC command", v);
+            }
+        }
+        fdc.msr = fdc.left ? 0x90 : 0x10;
+        if (!fdc.left) fdc.ticks = fdc.cmd == 7 ? 10 : 2;
+        break;
+    }
+    if (fdc.logs++ < 40)
+        printf("FDC %c port=%03x value=%02x pc=%08x msr=%02x IRQB=%02x\n",
+               write ? 'W' : 'R', port, (unsigned)v, current, (unsigned)fdc.msr,
+               (unsigned)bank_b.status);
+    return v;
+}
+
 static void tick_timers(void)
 {
     keyboard_tick();
+    fdc_tick();
     for (unsigned i = 0; i < 2; ++i) {
         struct countdown *t = &clocks[i];
         if (t->count || !t->reload) {
@@ -661,6 +754,11 @@ static uint8_t superio(uint32_t a, int write, uint8_t v)
     enum { NORMAL, KEY, CONFIG };
     static unsigned mode, index, logs;
     unsigned port = (a - SIO_BASE) >> 2;
+    if (port == 0x3f2 || port == 0x3f4 || port == 0x3f5 || port == 0x3f7) {
+        if (write && mode == KEY) mode = NORMAL;
+        if (write && mode == CONFIG) return 0;
+        return floppy_io(port, write, v);
+    }
     if (port != SIO_INDEX && port != SIO_DATA) {
         fprintf(stderr, "SuperIO %c port=%03x value=%02x pc=%08x\n",
                 write ? 'W' : 'R', port, (unsigned)v, current);
@@ -1023,7 +1121,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.28 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.29 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
