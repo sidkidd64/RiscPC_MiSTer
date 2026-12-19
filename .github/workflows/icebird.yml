@@ -1,4 +1,4 @@
-name: Icebird v0.0.29 SA-110 reset tracer
+name: Icebird v0.0.30 SA-110 reset tracer
 on:
   push:
     paths:
@@ -1096,8 +1096,52 @@ jobs:
           grep -q 'IRQRQB .*value=10 .*lines=1' fdc.log
           grep -q 'FDC R port=3f5 value=c0' fdc.log
           grep -q 'STOP unsupported FDC command detail=000000ff' fdc.log
+      - name: Replay RFC r4 in translated ROM and check guest undefined exception return
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4<<20)
+          def word(a,v):
+              struct.pack_into('<I',rom,a,v)
+          init = []
+          def lit(r,v):
+              word(4*len(init)+0x208,v)
+              init.append(0xe59f0200 | r<<12)
+          for addr,val in [(0x10024000,0x402),(0x100240e4,0x0010081e),
+                           (0x10024400,0x10000412),
+                           (0x10000004,0xe59ff100),(0x1000010c,0x10000200),
+                           (0x10000200,0xe3b0402a), # synthetic handler changes Z
+                           (0x10000204,0xe1b0f00e)]: # MOVS pc,lr
+              lit(0,addr)
+              lit(1,val)
+              init.append(0xe5801000)
+          lit(0,0x10024000)
+          lit(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          lit(2,0x10000412)
+          lit(3,0x0397108c)
+          lit(7,0x127d)
+          init.extend([0xee017f10,0xe1a00000,0xe1a0f003])
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5802000,0xe1500000,0x1e504110, # remap vectors, set Z, skip NE
+                  0xee504110,0x1afffffe,0xe354002a,0x1afffffe,
+                  0xe5834000] # deliberate ROM store
+          for i,v in enumerate(code):
+              word(0x17108c+4*i,v)
+          open('fpa.img','wb').write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird fpa.img 100000 > fpa.log 2>&1 || rc=$?
+          cat fpa.log
+          test "$rc" = 3
+          grep -q 'FPA trap=1 op=ee504110 pc=03971098' fpa.log
+          grep -q 'FPA fetch pc=00000004 op=e59ff100 lr=0397109c' fpa.log
+          grep -q 'FPA first resume pc=0397109c r4=0000002a' fpa.log
+          grep -q 'FPA traps=1 first_resume_seen=1' fpa.log
+          grep -q 'STOP unmapped write detail=0017108c pc=039710a8' fpa.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.29-armv7
+          name: icebird-v0.0.30-armv7
           path: dist/
           if-no-files-found: error
