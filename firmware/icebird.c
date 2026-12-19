@@ -559,10 +559,48 @@ static uint32_t physical(uint32_t va, unsigned kind)
     return pa;
 }
 
+// RPCEmu RPCSA: FDC37C665GT configuration, not active peripheral devices.
+#define SIO_BASE 0x03010000u
+#define SIO_INDEX 0x3f0u
+#define SIO_DATA  0x3f1u
+static uint8_t superio(uint32_t a, int write, uint8_t v)
+{
+    static uint8_t regs[16] = {0x3b, 0x9e, 0xdc, 0x78, [6] = 0xff,
+                               [13] = 0x65, [14] = 0x02};
+    enum { NORMAL, KEY, CONFIG };
+    static unsigned mode, index, logs;
+    unsigned port = (a - SIO_BASE) >> 2;
+    if (port != SIO_INDEX && port != SIO_DATA) {
+        fprintf(stderr, "SuperIO %c port=%03x value=%02x pc=%08x\n",
+                write ? 'W' : 'R', port, (unsigned)v, current);
+        stop(write ? "unmapped write" : "unmapped read", a);
+    }
+    if (!write) {
+        // RPCEmu's unimplemented FDC status ports fall back to zero.
+        v = (port == SIO_DATA && mode == CONFIG) ? regs[index] : 0;
+    } else if (mode != CONFIG) {
+        if (port == SIO_INDEX && v == 0x55) ++mode;
+        else mode = NORMAL;
+    } else if (port == SIO_INDEX) {
+        if (v == 0xaa) mode = NORMAL;
+        else index = v & 15;
+    } else {
+        regs[index] = v;
+    }
+    if (logs < 48) {
+        printf("SuperIO %c port=%03x value=%02x pc=%08x mode=%s index=%x\n",
+               write ? 'W' : 'R', port, (unsigned)v, current,
+               mode == CONFIG ? "config" : mode == KEY ? "key" : "normal", index);
+        ++logs;
+    }
+    return v;
+}
+
 uint32_t readmemfl(uint32_t a)
 {
     a = physical(a, 1);
     if (empty_simm(a, 0, 32)) return 0;
+    if (a - SIO_BASE < 0x2000) return superio(a, 0, 0) * 0x01010101u;
     if (a == BOARD_INPUT) return board_input();
     return iomd_bank(a) ? io_access(a, 0, 0) : *word(a, 0);
 }
@@ -613,6 +651,10 @@ void writememfl(uint32_t a, uint32_t v)
 {
     a = physical(a, 2);
     if (empty_simm(a, 1, 32)) return;
+    if (a - SIO_BASE < 0x2000) {
+        superio(a, 1, v >> ((a & 3) * 8));
+        return;
+    }
     if ((a & 0xffc00000u) == 0x03400000u) {
         video_write(a, v);
         return;
@@ -627,6 +669,7 @@ uint32_t readmemfb(uint32_t a)
 {
     a = physical(a, 1);
     if (empty_simm(a, 0, 8)) return 0xff;
+    if (a - SIO_BASE < 0x2000) return superio(a, 0, 0);
     if (a == BOARD_INPUT) return board_input();
     if (iomd_bank(a)) return io_access(a, 0, 0) & 0xff;
     return ((unsigned char *)word(a, 0))[a & 3];
@@ -635,6 +678,10 @@ void writememfb(uint32_t a, uint8_t v)
 {
     a = physical(a, 2);
     if (empty_simm(a, 1, 8)) return;
+    if (a - SIO_BASE < 0x2000) {
+        superio(a, 1, v);
+        return;
+    }
     // RPCEmu mem.c ignores byte writes to the button port only.
     if (a == BOARD_INPUT) {
         static unsigned logged;
@@ -813,7 +860,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.21 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.22 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
