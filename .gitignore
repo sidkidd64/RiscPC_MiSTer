@@ -1,0 +1,7 @@
+*.rom
+*.hdf
+*.adf
+*.rbf
+*.bin
+build/
+roms/
