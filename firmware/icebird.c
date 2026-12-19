@@ -55,6 +55,20 @@ static uint32_t *word(uint32_t a, int writing)
 static uint8_t romctl[2] = {0x40, 0x40}, vrefcr;
 static unsigned io_count;
 
+// Power-on state of the Risc PC IOMD. Peripheral event sources come later.
+struct irq_bank { uint8_t status, mask; };
+static struct irq_bank bank_a = { IOMD_IRQA_FORCE_BIT | IOMD_IRQA_POWER_ON_RESET, 0 };
+static struct irq_bank bank_b, bank_dma;
+static struct irq_bank bank_f = { IOMD_FIQ_FORCE_BIT, 0 };
+
+static uint8_t pending(struct irq_bank b) { return b.status & b.mask; }
+
+static void sync_lines(void)
+{
+    unsigned irq = pending(bank_a) || pending(bank_b) || pending(bank_dma);
+    arm.event = (arm.event & ~3u) | irq | (pending(bank_f) ? 2u : 0u);
+}
+
 static int iomd_bank(uint32_t a)
 {
     return (a & 0xffc70000u) == 0x03000000u;
@@ -67,6 +81,15 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     const char *name = NULL;
     if (write) {
         switch (reg) {
+        case 0x014:
+            name = "IRQRQA";
+            bank_a.status = (bank_a.status & ~value) | IOMD_IRQA_FORCE_BIT;
+            sync_lines();
+            break;
+        case 0x018: name = "IRQMSKA"; bank_a.mask = value; sync_lines(); break;
+        case 0x028: name = "IRQMSKB"; bank_b.mask = value; sync_lines(); break;
+        case 0x038: name = "FIQMSK"; bank_f.mask = value; sync_lines(); break;
+        case 0x1f8: name = "DMAMSK"; bank_dma.mask = value; sync_lines(); break;
         case 0x080: name = "ROMCR0"; romctl[0] = value; break;
         case 0x084: name = "ROMCR1"; romctl[1] = value; break;
         case 0x088: name = "DRAMCR"; break; // Timing not simulated
@@ -75,6 +98,18 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         }
     } else {
         switch (reg) {
+        case 0x010: name = "IRQSTA"; value = bank_a.status; break;
+        case 0x014: name = "IRQRQA"; value = pending(bank_a); break;
+        case 0x018: name = "IRQMSKA"; value = bank_a.mask; break;
+        case 0x020: name = "IRQSTB"; value = bank_b.status; break;
+        case 0x024: name = "IRQRQB"; value = pending(bank_b); break;
+        case 0x028: name = "IRQMSKB"; value = bank_b.mask; break;
+        case 0x030: name = "FIQST"; value = bank_f.status; break;
+        case 0x034: name = "FIQRQ"; value = pending(bank_f); break;
+        case 0x038: name = "FIQMSK"; value = bank_f.mask; break;
+        case 0x1f0: name = "DMAST"; value = bank_dma.status; break;
+        case 0x1f4: name = "DMARQ"; value = pending(bank_dma); break;
+        case 0x1f8: name = "DMAMSK"; value = bank_dma.mask; break;
         case 0x080: name = "ROMCR0"; value = romctl[0]; break;
         case 0x084: name = "ROMCR1"; value = romctl[1]; break;
         case 0x08c: name = "VREFCR"; value = vrefcr; break;
@@ -88,8 +123,8 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         stop(write ? "unsupported IOMD write" : "unsupported IOMD read", a);
     }
     if (io_count++ < 32)
-        printf("IOMD %c %s addr=%08x value=%02x pc=%08x\n",
-               write ? 'W' : 'R', name, a, (unsigned)value, current);
+        printf("IOMD %c %s addr=%08x value=%02x pc=%08x lines=%u\n",
+               write ? 'W' : 'R', name, a, (unsigned)value, current, (unsigned)(arm.event & 3));
     return value;
 }
 
@@ -187,7 +222,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.5 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.6 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
