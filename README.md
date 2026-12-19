@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.27 — SA-110 reset tracer
+## v0.0.28 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.27-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.28-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,16 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Empty 0x033A I/O window
+
+The v0.0.27 MiSTer run wrote zero to both mouse counters, reached IRQ entry 9 and logged 4,259 SWI entries. It stopped at STRB r0,[r10] at PC 0x03936AB8 after 74,579,519 steps. The [pinned RPCEmu decoder](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/mem.c) tentatively labels the 0x033A0000 through 0x033AFFFF range as Econet. Icebird models an empty window. Byte and word writes are discarded. Byte reads return FF and word reads return zero. The test uses synthetic data and checks both adjacent addresses.
+
+Report from the first IO033A line through STOP. The previous 640x256 preview had no set pixels. A new preview is useful if the picture changes.
+
+```sh
+ICEBIRD_BMP=/media/fat/icebird28.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
 
 ### Quadrature mouse counters
 
