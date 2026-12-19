@@ -432,7 +432,7 @@ jobs:
           write(6,65,True)
           check(5,65)
           code.append(0xe5912000)
-          code.extend([0xe3a00401,0xe5902000])  # deliberate unmapped read at 0x01000000
+          code.extend([0xe3a00404,0xe5902000])  # deliberate unmapped read at 0x04000000
           put(0x15d90,code)
           with open('simm.img','wb') as f:
               f.write(rom)
@@ -443,7 +443,7 @@ jobs:
           test "$rc" = 3
           grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
           grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
-          grep -q 'STOP unmapped read detail=01000000' simm.log
+          grep -q 'STOP unmapped read detail=04000000' simm.log
           grep -q 'VRAM range=02000000..02000003 unique_bytes=4 nonzero_bytes=1' simm.log
           grep -q 'VRAM W32=1 W8=1 zero_stores=0' simm.log
       - name: Clear 2 MiB VRAM then write the last byte through a mirror
@@ -842,7 +842,7 @@ jobs:
                       ops.append(0xe59f0800 | reg<<12)
                   ops += [0xe5810000,0xe5913000,0xe1530002,0x1afffffe,
                           0xe5d13000,0xe35300ff,0x1afffffe]
-          ops += [0xe3a00401,0xe5902000]
+          ops += [0xe3a00404,0xe5902000]
           struct.pack_into('<%dI'%len(ops),rom,0,*ops)
           open('slots.img','wb').write(rom)
           PY
@@ -852,7 +852,7 @@ jobs:
           test "$rc" = 3
           test "$(grep -c 'PODULE empty IOC .*R32 .*value=0000ffff' slots.log)" = 8
           test "$(grep -c 'PODULE empty EASI .*R32 .*value=ffffffff' slots.log)" = 8
-          grep -q 'STOP unmapped read detail=01000000' slots.log
+          grep -q 'STOP unmapped read detail=04000000' slots.log
       - uses: actions/upload-artifact@v4
         with:
           name: icebird-v0.0.24-armv7
