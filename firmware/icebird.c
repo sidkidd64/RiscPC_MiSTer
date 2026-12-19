@@ -217,6 +217,65 @@ static void sync_lines(void)
     arm.event = (arm.event & ~3u) | irq | (pending(bank_f) ? 2u : 0u);
 }
 
+// IOMD PS/2 startup handshake. Delays are diagnostic ticks, not wire timing.
+enum { K_PARITY = 4, K_ENABLE = 8, K_FULL = 0x20, K_EMPTY = 0x80 };
+static struct {
+    uint8_t status, data, reply;
+    unsigned ready_ticks, reply_ticks, logs;
+} keyboard;
+
+static void keyboard_tick(void)
+{
+    if (keyboard.ready_ticks && !--keyboard.ready_ticks) {
+        keyboard.status |= K_EMPTY;
+        bank_b.status |= IOMD_IRQB_KEYBOARD_TX;
+        sync_lines();
+    }
+    if (keyboard.reply_ticks && !(keyboard.status & K_FULL) && !--keyboard.reply_ticks) {
+        keyboard.data = keyboard.reply;
+        keyboard.status |= K_FULL;
+        keyboard.status &= ~K_PARITY;
+        if (!__builtin_parity((unsigned)keyboard.data)) keyboard.status |= K_PARITY;
+        bank_b.status |= IOMD_IRQB_KEYBOARD_RX;
+        sync_lines();
+    }
+}
+
+static uint8_t keyboard_io(unsigned reg, int write, uint8_t value)
+{
+    if (reg == 8) {
+        if (!write) value = keyboard.status;
+        else if (!(value & K_ENABLE)) {
+            keyboard.status = 0;
+            keyboard.ready_ticks = keyboard.reply_ticks = 0;
+            bank_b.status &= ~(IOMD_IRQB_KEYBOARD_RX | IOMD_IRQB_KEYBOARD_TX);
+            sync_lines();
+        } else if (!(keyboard.status & K_ENABLE)) {
+            keyboard.status = K_ENABLE;
+            keyboard.ready_ticks = 1;
+        }
+    } else if (!write) {
+        value = keyboard.data;
+        keyboard.status &= ~K_FULL;
+        bank_b.status &= ~IOMD_IRQB_KEYBOARD_RX;
+        sync_lines();
+    } else if (keyboard.status & K_ENABLE) {
+        if (keyboard.reply_ticks) stop("keyboard command pending", value);
+        keyboard.status &= ~K_EMPTY;
+        bank_b.status &= ~IOMD_IRQB_KEYBOARD_TX;
+        sync_lines();
+        keyboard.ready_ticks = 1;
+        // Match RPCEmu's reset self-test reply and generic command ACK.
+        keyboard.reply = value == 0xff ? 0xaa : 0xfa;
+        keyboard.reply_ticks = value == 0xff ? 20 : 4;
+    }
+    if (keyboard.logs++ < 24)
+        printf("IOMD %c %s value=%02x pc=%08x IRQB=%02x lines=%u\n",
+               write ? 'W' : 'R', reg == 8 ? "KBDCR" : "KBDDAT",
+               (unsigned)value, current, (unsigned)bank_b.status, (unsigned)(arm.event & 3));
+    return value;
+}
+
 // Diagnostic timebase: 100 interpreter steps per 500 ns timer tick.
 // Deterministic for traces, not a cycle model of SA-110 execution.
 struct countdown {
@@ -230,6 +289,7 @@ static unsigned timer_accesses;
 
 static void tick_timers(void)
 {
+    keyboard_tick();
     for (unsigned i = 0; i < 2; ++i) {
         struct countdown *t = &clocks[i];
         if (t->count || !t->reload) {
@@ -284,6 +344,7 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     unsigned reg = a & 0x1fc;
     uint8_t value = (uint8_t)data;
     const char *name = NULL;
+    if (reg == 4 || reg == 8) return keyboard_io(reg, write, value);
     if (reg >= 0x040 && reg <= 0x05c) return timer_io(a, write, value);
     if (reg >= 0x1d0 && reg <= 0x1dc) {
         static const char *const labels[] = {"VIDCUR","VIDEND","VIDSTART","VIDINIT"};
@@ -629,7 +690,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.15 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.16 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
