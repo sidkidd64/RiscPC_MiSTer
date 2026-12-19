@@ -454,6 +454,7 @@ jobs:
           for addr, value in [
               (0x10024000, 0x00000002), # ROM section, AP=0, R=1
               (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024080, 0x10000c02), # executable alias in 26-bit reset PC range
               (0x10024800, 0x10028001), # 20000000 -> coarse table
               (0x10028000, 0x10002ff2), # 4 KiB
               (0x10028040, 0x10010ff1), # first subpage of 64 KiB
@@ -473,7 +474,7 @@ jobs:
               literal(code,0x15c34,1,alias)
               code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
                            0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
-          literal(code,0x15c34,15,0x40001000)
+          literal(code,0x15c34,15,0x02001000)
           for base,seq in [(0,init),(0x15c34,code)]:
               for i,v in enumerate(seq):
                   word(base+4*i,v)
@@ -488,7 +489,7 @@ jobs:
           grep -q 'MMU write va=20000000 pa=10002000' walk.log
           grep -q 'MMU write va=20010004 pa=10010004' walk.log
           grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
-          grep -q 'STOP MMU fault detail=00000000 pc=40001000' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
       - uses: actions/upload-artifact@v4
         with:
           name: icebird-v0.0.15-armv7
