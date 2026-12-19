@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.23 — SA-110 reset tracer
+## v0.0.24 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.23-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.24-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,18 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Empty expansion slots and monochrome diagnostics
+
+On MiSTer v0.0.23 reached LDRB r0,[r1],#0 at PC 0x0382E1CC after 70,729,937 steps. Physical 0x033C0000 selects IOC slot 0. Following the pinned [memory decoder](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/mem.c) and [empty slot defaults](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/podules.c), all eight IOC and EASI slots discard writes and read FF for bytes. Word loads return 0000FFFF for IOC and FFFFFFFF for EASI. Logs show the first read and write per slot and bus.
+
+The 640x256 1 bpp preview covers 20,480 bytes. To inspect the raw bits regardless of palette, use a fresh filename:
+
+```sh
+ICEBIRD_MONO=1 ICEBIRD_BMP=/media/fat/icebird24.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
+
+At 1 bpp this renders index 0 black and index 1 white without changing guest state. Other formats retain the palette. The BMP summary counts pixels with nonzero indices and separately counts pixels whose original RGB is nonblack. VRAM nonzero first/last gives physical addresses across the entire buffer, including off-screen data. Report from the first PODULE line through STOP.
 
 ### Empty network slot and optional VRAM preview
 
