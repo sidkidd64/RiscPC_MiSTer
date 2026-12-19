@@ -1,4 +1,4 @@
-name: Icebird v0.0.24 SA-110 reset tracer
+name: Icebird v0.0.25 SA-110 reset tracer
 on:
   push:
     paths:
@@ -853,8 +853,55 @@ jobs:
           test "$(grep -c 'PODULE empty IOC .*R32 .*value=0000ffff' slots.log)" = 8
           test "$(grep -c 'PODULE empty EASI .*R32 .*value=ffffffff' slots.log)" = 8
           grep -q 'STOP unmapped read detail=04000000' slots.log
+      - name: Replay LDR r10 post-increment and check the ROM to VRAM gap
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4<<20)
+          def word(a,v):
+              struct.pack_into('<I',rom,a,v)
+          init = []
+          def lit(r,v):
+              word(4*len(init)+0x208,v)
+              init.append(0xe59f0200 | r<<12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x10,0x01000412),
+                            (0x1f,0x01f00412),(0x20,0x02000412)]:
+              lit(0,0x10024000+slot*4)
+              lit(1,desc)
+              init.append(0xe5801000)
+          lit(0,0x10024000)
+          lit(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          lit(11,0x01000000)
+          lit(4,0x01000020)
+          lit(5,0x01ffffff)
+          lit(6,0x02000000)
+          lit(7,0x127d)
+          lit(3,0x03816b74)
+          init.extend([0xee017f10,0xe1a00000,0xe1a0f003])
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe49ba020,0xe35a0000,0x1afffffe, # observed LDR r10,[r11],#32
+                  0xe15b0004,0x1afffffe, # check writeback
+                  0xe59b0000,0xe3500000,0x1afffffe,
+                  0xe5d50000,0xe35000ff,0x1afffffe,
+                  0xe5860000,0xe5961000,0xe35100ff,0x1afffffe,
+                  0xe5840000] # write must remain unmapped
+          for i,v in enumerate(code):
+              word(0x16b74+4*i,v)
+          open('gap.img','wb').write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird gap.img 100000 > gap.log 2>&1 || rc=$?
+          cat gap.log
+          test "$rc" = 3
+          grep -q 'GAP R32 va=01000000 pa=01000000 value=00000000 pc=03816b74' gap.log
+          grep -q 'GAP R32 va=01000020 pa=01000020 value=00000000' gap.log
+          grep -q 'GAP R8 va=01ffffff pa=01ffffff value=000000ff' gap.log
+          grep -q 'GAP reads=3' gap.log
+          grep -q 'STOP unmapped write detail=01000020 pc=03816bb0' gap.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.24-armv7
+          name: icebird-v0.0.25-armv7
           path: dist/
           if-no-files-found: error
