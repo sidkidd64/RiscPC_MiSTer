@@ -128,8 +128,21 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     return value;
 }
 
+// Risc PC board input port, outside the IOMD register bank.
+// Active-low buttons released (6:4), VGA (0 clear), 16-bit sound (8 clear).
+#define BOARD_INPUT 0x03310000u
+static uint32_t board_input(void)
+{
+    const uint32_t value = 0x70;
+    if (io_count++ < 32)
+        printf("BOARD R BUTTONS addr=%08x value=%08x pc=%08x\n",
+               BOARD_INPUT, value, current);
+    return value;
+}
+
 uint32_t readmemfl(uint32_t a)
 {
+    if (a == BOARD_INPUT) return board_input();
     return iomd_bank(a) ? io_access(a, 0, 0) : *word(a, 0);
 }
 void writememfl(uint32_t a, uint32_t v)
@@ -139,6 +152,7 @@ void writememfl(uint32_t a, uint32_t v)
 }
 uint32_t readmemfb(uint32_t a)
 {
+    if (a == BOARD_INPUT) return board_input();
     if (iomd_bank(a)) return io_access(a, 0, 0);
     return ((unsigned char *)word(a, 0))[a & 3];
 }
@@ -222,7 +236,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.6 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.7 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
