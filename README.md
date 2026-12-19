@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.15 — SA-110 reset tracer
+## v0.0.16 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.15-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.16-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,12 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### IOMD keyboard startup
+
+The v0.0.15 MiSTer trace confirmed the ROM jump (0x03815C44 to physical 0x00015C44), a small-page store (0x225 to physical 0x10008225) and translated IOMD reads. At step 27,996 the ROM wrote 0x08 to KBDCR at 0x03200008 from PC 0x03811FB8.
+
+The tracer now models KBDCR and KBDDAT using [RPCEmu keyboard behaviour](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/keyboard.c) with approximate delays. The synthetic QEMU test repeats the translated enable write, sends reset (FF) and enable scanning (F4), checks replies AA and FA and verifies that reading data clears the receive interrupt. The final unsupported read at 0x032001FC ends the test intentionally. The actual ROM sequence after KBDCR remains to be tested on MiSTer.
 
 ### First translated execution
 
@@ -106,7 +112,7 @@ The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Followin
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, exceptions, SWI, FPA or 100,000 instructions. No peripheral events beyond timer IRQs, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, exceptions, SWI, FPA or 100,000 instructions. No host keyboard input, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
