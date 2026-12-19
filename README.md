@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.12 — SA-110 reset tracer
+## v0.0.13 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.12-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.13-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,14 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### IOMD timers
+
+The 4 MiB ROM on MiSTer wrote 0x1F to T0LOW at PC 0x12294 after masking IRQA, FIQ and DMA and setting IRQMSKB to 0x80. The high byte and GO command were not observed in that run.
+
+Both timer banks (0x040–0x04C and 0x050–0x05C) implement byte-wise reload setup, GO, LAT and stable low/high reads of the snapshot. GO sets the counter to reload minus one. Underflow with nonzero reload sets IRQA bit 5 or 6 and reloads the counter. Zero reload wraps silently. The first 24 timer accesses and final counters are logged separately.
+
+The tracer advances one nominal 500 ns tick per 100 guest instruction hooks for reproducible polling tests. This is a diagnostic approximation. It does not measure host time or model instruction costs. The synthetic ARM test chooses periods of 31 and 258 ticks to check snapshots, repeated expiry and interrupt acknowledgement. These are test inputs, not measured ROM settings.
 
 ### IOCR and temporary CMOS
 
@@ -84,7 +92,7 @@ The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Followin
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch is limited to ROM. The harness stops at unsupported accesses, MMU enable, exceptions, SWI, FPA or 100,000 instructions. No MMU translation, IOMD timers or peripheral event generation, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch is limited to ROM. The harness stops at unsupported accesses, MMU enable, exceptions, SWI, FPA or 100,000 instructions. No MMU translation, peripheral events beyond timer IRQs, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
