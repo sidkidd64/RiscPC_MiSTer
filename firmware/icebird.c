@@ -471,6 +471,19 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     unsigned reg = a & 0x1fc;
     uint8_t value = (uint8_t)data;
     const char *name = NULL;
+    // Risc PC quadrature counters. Guest writes set the low 16 bits.
+    // No motion source is connected, so values persist until rewritten.
+    if (reg == 0x0a0 || reg == 0x0a4) {
+        static uint16_t position[2];
+        static unsigned logs;
+        unsigned axis = (reg - 0x0a0) / 4;
+        if (write) position[axis] = (uint16_t)data;
+        if (logs++ < 16)
+            printf("IOMD %c MOUSE%c addr=%08x value=%04x pc=%08x\n",
+                   write ? 'W' : 'R', axis ? 'Y' : 'X', a,
+                   (unsigned)position[axis], current);
+        return position[axis];
+    }
     if (reg == 4 || reg == 8) return keyboard_io(reg, write, value);
     if (reg >= 0x040 && reg <= 0x05c) return timer_io(a, write, value);
     if (reg >= 0x1d0 && reg <= 0x1dc) {
@@ -993,7 +1006,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.26 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.27 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
