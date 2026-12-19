@@ -19,8 +19,28 @@ static uintptr_t slow[1u << 20];
 uintptr_t *vraddrl = slow, *vwaddrl = slow;
 int mmu, memmode, debugger_hook_active;
 
+// VIDC20 write port. The data word, not the address, selects the register.
+static struct {
+    uint32_t palette[256], raw[256];
+    unsigned index, writes, colours, controls, bounds;
+} display;
+
+static void video_summary(void)
+{
+    if (!display.writes) return;
+    fprintf(stderr, "VIDC20 writes=%u colours=%u next=%u\n",
+            display.writes, display.colours, display.index);
+    if (display.bounds == 15) {
+        unsigned x0 = display.raw[0x83] & 0x3ffe, x1 = display.raw[0x84] & 0x3ffe;
+        unsigned y0 = display.raw[0x93] & 0x1fff, y1 = display.raw[0x94] & 0x1fff;
+        if (x1 > x0 && y1 > y0)
+            fprintf(stderr, "VIDC20 display window=%ux%u\n", x1-x0, y1-y0);
+    }
+}
+
 static _Noreturn void stop(const char *why, uint32_t detail)
 {
+    video_summary();
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
     fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%u\n",
             why, detail, current, steps);
@@ -145,8 +165,55 @@ uint32_t readmemfl(uint32_t a)
     if (a == BOARD_INPUT) return board_input();
     return iomd_bank(a) ? io_access(a, 0, 0) : *word(a, 0);
 }
+static void video_write(uint32_t a, uint32_t v)
+{
+    static const char *const groups[] = {
+        "PALETTE", "PALADDR", NULL, NULL, "BORDER", "CURSOR1", "CURSOR2",
+        "CURSOR3", "H", "V", "STEREO", "SOUND", "EXTERNAL", "SYNTH", "CTRL", "DATA"
+    };
+    static const char *const timing[] = {
+        "HCR", "HSWR", "HBSR", "HDSR", "HDER", "HBER", "HCSR", "HIR",
+        "VCR", "VSWR", "VBSR", "VDSR", "VDER", "VBER", "VCSR", "VCER"
+    };
+    unsigned group = v >> 28, tag = v >> 24, slot = group << 4;
+    const char *name = groups[group];
+    if (!name || ((group == 8 || group == 9) && (tag & 8)))
+        stop("unknown VIDC20 command", v);
+    if (group == 8 || group == 9) {
+        name = timing[tag - (group == 8 ? 0x80 : 0x88)];
+        slot = tag;
+    }
+    if (group == 10 || group == 11) slot = tag;
+    if (group == 11) name = tag == 0xb0 ? "SFR" : tag == 0xb1 ? "SCR" : "SOUND";
+    int ignored = (group == 1 && (v & 0x0fffff00)) ||
+                  (group == 14 && (v & 0x0ff00000)) || (group == 11 && tag > 0xb1);
+    display.writes++;
+    if (group == 0 ? display.colours < 4 : display.controls++ < 64)
+        printf("VIDC20 W %s addr=%08x value=%08x pc=%08x index=%u%s\n",
+               name, a, v, current, display.index, ignored ? " ignored" : "");
+    if (ignored) return;
+    if (!group) {
+        display.palette[display.index] = v;
+        display.index = (display.index + 1) & 255;
+        display.colours++;
+        return;
+    }
+    display.raw[slot] = v;
+    switch (slot) {
+    case 0x10: display.index = v & 255; break;
+    case 0x83: display.bounds |= 1; break;
+    case 0x84: display.bounds |= 2; break;
+    case 0x93: display.bounds |= 4; break;
+    case 0x94: display.bounds |= 8; break;
+    }
+}
+
 void writememfl(uint32_t a, uint32_t v)
 {
+    if ((a & 0xffc00000u) == 0x03400000u) {
+        video_write(a, v);
+        return;
+    }
     if (iomd_bank(a)) io_access(a, 1, v);
     else *word(a, 1) = v;
 }
@@ -236,7 +303,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.7 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.8 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
