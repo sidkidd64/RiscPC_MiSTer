@@ -96,7 +96,7 @@ jobs:
                            0x1afffffe,
                            0xe5c14000,  # STRB r4,[r1]
                            0xe5d15000,  # LDRB r5,[r1]
-                           0xe5916018)  # unsupported register 0xa4
+                           0xe5916170)  # unsupported register 0x1fc
           with open('iomd.img', 'wb') as f:
               f.write(rom)
           PY
@@ -106,7 +106,7 @@ jobs:
           test "$rc" = 3
           grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
           grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
-          grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=000015fc' iomd.log
       - name: Replay VREFCR and IRQSTA trace and test IRQ acknowledgement
         run: |
           python3 - <<'PY'
@@ -124,7 +124,7 @@ jobs:
               0xe3a020ff, 0xe5802004, 0xe5903000,  # clear all except force
               0xe5802028, 0xe5802008,  # assert FIQ then IRQ
               0xe3a02000, 0xe5802008, 0xe5802028,  # release IRQ then FIQ
-              0xe5903094]  # strict stop on unsupported mouse register
+              0xe59031ec]  # strict stop on unsupported register 0x1fc
           struct.pack_into('<%dI' % len(code), rom, 0x15d8, *code)
           with open('irq.img', 'wb') as f:
               f.write(rom)
@@ -140,7 +140,7 @@ jobs:
           grep -q 'IRQMSKA .*value=ff .*lines=3' irq.log
           grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
           grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
-          grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' irq.log
       - name: Check Risc PC board input and exact address decoding
         run: |
           python3 - <<'PY'
