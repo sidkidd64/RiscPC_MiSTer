@@ -15,7 +15,7 @@
 #define RAM 0x10000000u
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
-static unsigned steps, current, last_op, irq_entries;
+static unsigned gap_reads, steps, current, last_op, irq_entries;
 static unsigned swi_entries, swi_pending, first_swi_resume, first_swi_mode;
 static int watch_first_swi;
 static uintptr_t slow[1u << 20];
@@ -184,6 +184,7 @@ static _Noreturn void stop(const char *why, uint32_t detail)
             ram_w32, ram_w8, ram_zero32, ram_words, ram_last, ram_pc);
     if (swi_entries)
         fprintf(stderr, "SWI entries=%u first_resume_seen=%u\n", swi_entries, !watch_first_swi);
+    if (gap_reads) fprintf(stderr, "GAP reads=%u\n", gap_reads);
     vram_summary();
     timer_summary();
     video_summary();
@@ -680,10 +681,23 @@ static int empty_podule(uint32_t a, int write, unsigned width, uint32_t *value)
     return 1;
 }
 
+// Pinned RPCEmu mem_phys_read32/8 fallbacks in the unpopulated 16 MiB
+// between the ROM mirror and VRAM. Keep fetches and writes strict.
+static int gap_read(uint32_t va, uint32_t pa, unsigned width, uint32_t *value)
+{
+    if (pa < ROM_WINDOW || pa >= VRAM) return 0;
+    *value = width == 32 ? 0 : 0xff;
+    if (++gap_reads <= 8)
+        printf("GAP R%u va=%08x pa=%08x value=%08x pc=%08x\n",
+               width, va, pa, *value, current);
+    return 1;
+}
+
 uint32_t readmemfl(uint32_t a)
 {
+    uint32_t va = a, data;
     a = physical(a, 1);
-    uint32_t data;
+    if (gap_read(va, a, 32, &data)) return data;
     if (empty_podule(a, 0, 32, &data)) return data;
     if (empty_simm(a, 0, 32)) return 0;
     if (a - SIO_BASE < 0x2000) return superio(a, 0, 0) * 0x01010101u;
@@ -765,8 +779,9 @@ static int empty_network(uint32_t a, int writing, unsigned value)
 
 uint32_t readmemfb(uint32_t a)
 {
+    uint32_t va = a, data;
     a = physical(a, 1);
-    uint32_t data;
+    if (gap_read(va, a, 8, &data)) return data;
     if (empty_podule(a, 0, 8, &data)) return data;
     if (empty_network(a, 0, 0xff)) return 0xff;
     if (empty_simm(a, 0, 8)) return 0xff;
@@ -964,7 +979,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.24 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.25 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
