@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Icebird reset tracer. Only use trusted ROMs. No host SWI passthrough.
 #include <stdarg.h>
+#include <time.h>
 #include "rpcemu.h"
 #include "arm.h"
 #include "arm_common.h"
@@ -91,6 +92,106 @@ static uint8_t romctl[2] = {0x40, 0x40}, vrefcr;
 static uint8_t iotcr, ectcr, dmaext;
 static unsigned io_count;
 
+// IOCR bits 1:0 drive SCL and open-drain SDA. Both start released.
+// PCF8583 register bytes live only for this process.
+enum bus_phase { IDLE, RECEIVE, ACK_SETUP, ACK_CLOCK, SEND, HOST_ACK };
+static struct {
+    enum bus_phase phase, next;
+    uint8_t ctrl, reg, data, ram[256];
+    unsigned bits, logs;
+    int address, pointer, pull_low;
+} bus = { .ctrl = 0x13 };
+
+static uint8_t bcd(unsigned n) { return (n / 10) * 16 + n % 10; }
+
+static void start_send(void)
+{
+    if (bus.reg < 0x10) {
+        time_t now = time(NULL);
+        const struct tm *t = gmtime(&now);
+        if (t) {
+            bus.ram[1] = 0;
+            bus.ram[2] = bcd(t->tm_sec);
+            bus.ram[3] = bcd(t->tm_min);
+            bus.ram[4] = bcd(t->tm_hour);
+            bus.ram[5] = (((t->tm_year + 1900) & 3) << 6) | bcd(t->tm_mday);
+            bus.ram[6] = (t->tm_wday << 5) | bcd(t->tm_mon + 1);
+        }
+    }
+    bus.data = bus.ram[bus.reg++];
+    bus.bits = 0;
+    bus.pull_low = !(bus.data & 0x80);
+}
+
+static void receive_byte(void)
+{
+    bus.next = RECEIVE;
+    if (bus.address) {
+        bus.address = 0;
+        if ((bus.data >> 1) != 0x50) bus.next = IDLE;
+        else if (bus.data & 1) bus.next = SEND;
+        else bus.pointer = 1;
+        if (bus.logs++ < 16)
+            printf("I2C address=%02x %c %s\n", bus.data >> 1,
+                   (bus.data & 1) ? 'R' : 'W', bus.next == IDLE ? "NACK" : "ACK");
+    } else if (bus.pointer) {
+        bus.reg = bus.data;
+        bus.pointer = 0;
+    } else {
+        bus.ram[bus.reg++] = bus.data;
+    }
+    bus.phase = ACK_SETUP;
+}
+
+static void write_iocr(uint8_t v)
+{
+    unsigned prev = bus.ctrl;
+    bus.ctrl = v;
+    if ((prev & v & 2) && ((prev ^ v) & 1) && !bus.pull_low) {
+        // SDA transitions while SCL stays high mean START or STOP.
+        bus.phase = (v & 1) ? IDLE : RECEIVE;
+        bus.address = 1;
+        bus.bits = bus.data = 0;
+    } else if (!(prev & 2) && (v & 2)) {
+        if (bus.phase == RECEIVE) {
+            bus.data = (bus.data << 1) | (v & 1);
+            if (++bus.bits == 8) receive_byte();
+        } else if (bus.phase == SEND) {
+            bus.bits++;
+        } else if (bus.phase == HOST_ACK) {
+            bus.next = (v & 1) ? IDLE : SEND;
+        }
+    } else if ((prev & 2) && !(v & 2)) {
+        switch (bus.phase) {
+        case ACK_SETUP:
+            bus.pull_low = bus.next != IDLE;
+            bus.phase = ACK_CLOCK;
+            break;
+        case ACK_CLOCK:
+        case HOST_ACK:
+            bus.pull_low = bus.bits = bus.data = 0;
+            bus.phase = bus.next;
+            if (bus.phase == SEND) start_send();
+            break;
+        case SEND:
+            if (bus.bits == 8) {
+                bus.pull_low = 0;
+                bus.phase = HOST_ACK;
+            } else {
+                bus.pull_low = !(bus.data & (0x80u >> bus.bits));
+            }
+            break;
+        default: break;
+        }
+    }
+}
+
+static uint8_t read_iocr(void)
+{
+    // Bit 2 is high. Flyback (bit 7) remains low until video timing exists.
+    return (bus.ctrl & 0x7e) | 4 | ((!bus.pull_low) && (bus.ctrl & 1));
+}
+
 // Power-on state of the Risc PC IOMD. Peripheral event sources come later.
 struct irq_bank { uint8_t status, mask; };
 static struct irq_bank bank_a = { IOMD_IRQA_FORCE_BIT | IOMD_IRQA_POWER_ON_RESET, 0 };
@@ -127,6 +228,7 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     }
     if (write) {
         switch (reg) {
+        case 0x000: name = "IOCR"; write_iocr(value); break;
         case 0x014:
             name = "IRQRQA";
             bank_a.status = (bank_a.status & ~value) | IOMD_IRQA_FORCE_BIT;
@@ -151,6 +253,7 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         }
     } else {
         switch (reg) {
+        case 0x000: name = "IOCR"; value = read_iocr(); break;
         case 0x010: name = "IRQSTA"; value = bank_a.status; break;
         case 0x014: name = "IRQRQA"; value = pending(bank_a); break;
         case 0x018: name = "IRQMSKA"; value = bank_a.mask; break;
@@ -380,7 +483,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.11 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.12 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
