@@ -61,12 +61,18 @@ static void preview(void)
     if (!f) { perror("BMP create"); return; }
     int ok = fwrite(header, 1, 54, f) == 54;
     const unsigned char *src = (const unsigned char *)video + offset;
+    const char *mono = getenv("ICEBIRD_MONO");
+    int raw = bpp == 1 && mono && !strcmp(mono, "1");
+    unsigned nonzero_idx = 0, lit = 0;
     uint8_t row[3*2048] = {0};
     for (unsigned y = h; ok && y--;) {
         for (unsigned x = 0; x < w; ++x) {
             unsigned bit = (y*w+x)*bpp;
             unsigned idx = (src[bit/8] >> (bit%8)) & ((1u << bpp)-1);
-            uint32_t rgb = display.palette[idx];
+            uint32_t rgb = display.palette[idx] & 0xffffffu;
+            nonzero_idx += idx != 0;
+            lit += rgb != 0;
+            if (raw) rgb = idx ? 0xffffffu : 0;
             row[3*x] = rgb >> 16;
             row[3*x+1] = rgb >> 8;
             row[3*x+2] = rgb;
@@ -74,7 +80,12 @@ static void preview(void)
         ok = fwrite(row, 1, stride, f) == stride;
     }
     if (fclose(f) || !ok) fprintf(stderr, "BMP incomplete: %s\n", path);
-    else fprintf(stderr, "BMP preview %ux%u %ubpp path=%s\n", w,h,bpp,path);
+    else {
+        fprintf(stderr, "BMP preview %ux%u %ubpp path=%s\n", w,h,bpp,path);
+        fprintf(stderr, "BMP source_bytes=%u nonzero_indices=%u palette_lit=%u pal0=%06x pal1=%06x mono=%d\n",
+                w*h*bpp/8, nonzero_idx, lit, display.palette[0] & 0xffffffu,
+                display.palette[1] & 0xffffffu, raw);
+    }
 }
 
 static void video_summary(void)
@@ -119,6 +130,7 @@ static void track_vram(uint32_t a, uint32_t value, unsigned width)
 static void vram_summary(void)
 {
     if (!vram_writes) return;
+    unsigned first = 0, last = 0;
     unsigned lo = 2 * MIB, hi = 0, count = 0, nonzero = 0;
     const unsigned char *bytes = (const unsigned char *)video;
     for (unsigned i = 0; i < 2 * MIB; ++i) {
@@ -126,10 +138,15 @@ static void vram_summary(void)
         if (!count) lo = i;
         hi = i;
         count++;
-        nonzero += bytes[i] != 0;
+        if (bytes[i]) {
+            if (!nonzero) first = i;
+            last = i;
+            ++nonzero;
+        }
     }
     fprintf(stderr, "VRAM range=%08x..%08x unique_bytes=%u nonzero_bytes=%u\n",
             VRAM + lo, VRAM + hi, count, nonzero);
+    if (nonzero) fprintf(stderr, "VRAM nonzero first=%08x last=%08x\n", VRAM+first, VRAM+last);
     fprintf(stderr, "VRAM W32=%u W8=%u zero_stores=%u last_pc=%08x\n",
             vram_writes - byte_stores, byte_stores, zero_stores, last_store_pc);
 }
@@ -642,9 +659,32 @@ static uint8_t superio(uint32_t a, int write, uint8_t v)
     return v;
 }
 
+// RPCEmu IOC banks 4/7 and EASI. All eight expansion slots are empty.
+static int empty_podule(uint32_t a, int write, unsigned width, uint32_t *value)
+{
+    static unsigned seen;
+    unsigned slot, easi = a >= 0x08000000u && a < 0x10000000u;
+    if (easi) slot = (a >> 24) & 7;
+    else {
+        unsigned bank = (a >> 16) & 7;
+        if (a - 0x03000000u >= 0x400000u || (bank != 4 && bank != 7)) return 0;
+        slot = ((a >> 14) & 3) + (bank == 7 ? 4 : 0);
+    }
+    if (!write) *value = width == 8 ? 0xffu : easi ? 0xffffffffu : 0xffffu;
+    unsigned bit = 1u << (slot + 8*easi + 16*(unsigned)write);
+    if (!(seen & bit)) {
+        seen |= bit;
+        printf("PODULE empty %s slot=%u %c%u addr=%08x value=%08x pc=%08x\n",
+               easi ? "EASI" : "IOC", slot, write ? 'W' : 'R', width, a, *value, current);
+    }
+    return 1;
+}
+
 uint32_t readmemfl(uint32_t a)
 {
     a = physical(a, 1);
+    uint32_t data;
+    if (empty_podule(a, 0, 32, &data)) return data;
     if (empty_simm(a, 0, 32)) return 0;
     if (a - SIO_BASE < 0x2000) return superio(a, 0, 0) * 0x01010101u;
     if (a == BOARD_INPUT) return board_input();
@@ -696,6 +736,7 @@ static void video_write(uint32_t a, uint32_t v)
 void writememfl(uint32_t a, uint32_t v)
 {
     a = physical(a, 2);
+    if (empty_podule(a, 1, 32, &v)) return;
     if (empty_simm(a, 1, 32)) return;
     if (a - SIO_BASE < 0x2000) {
         superio(a, 1, v >> ((a & 3) * 8));
@@ -725,6 +766,8 @@ static int empty_network(uint32_t a, int writing, unsigned value)
 uint32_t readmemfb(uint32_t a)
 {
     a = physical(a, 1);
+    uint32_t data;
+    if (empty_podule(a, 0, 8, &data)) return data;
     if (empty_network(a, 0, 0xff)) return 0xff;
     if (empty_simm(a, 0, 8)) return 0xff;
     if (a - SIO_BASE < 0x2000) return superio(a, 0, 0);
@@ -735,6 +778,8 @@ uint32_t readmemfb(uint32_t a)
 void writememfb(uint32_t a, uint8_t v)
 {
     a = physical(a, 2);
+    uint32_t data = v;
+    if (empty_podule(a, 1, 8, &data)) return;
     if (empty_network(a, 1, v)) return;
     if (empty_simm(a, 1, 8)) return;
     if (a - SIO_BASE < 0x2000) {
@@ -919,7 +964,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.23 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.24 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
