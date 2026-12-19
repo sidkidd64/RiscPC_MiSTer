@@ -1,4 +1,4 @@
-name: Icebird v0.0.19 SA-110 reset tracer
+name: Icebird v0.0.20 SA-110 reset tracer
 on:
   push:
     paths:
@@ -619,6 +619,25 @@ jobs:
               word(0x11fb8+4*i,v)
           with open('rxirq.img','wb') as f:
               f.write(rom)
+          # Map the board port and reuse the translated ROM trampoline.
+          init.pop()
+          literal(8,0x10024000+4*0x33)
+          literal(9,0x03300412)
+          init.append(0xe5889000)
+          literal(0,0x03310000)
+          literal(1,0xa5)
+          literal(3,0x03812520)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          for label,probe in [('next',0xe5c01001),('word',0xe5801000)]:
+              code = [0xe4c01000, # observed STRB r1,[r0],#0
+                      0xe5d02000,0xe3520070,0x1afffffe,
+                      0xe5902000,0xe3520070,0x1afffffe,probe]
+              for i,v in enumerate(code):
+                  word(0x12520+4*i,v)
+              with open('buttons-'+label+'.img','wb') as f:
+                  f.write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
@@ -641,8 +660,21 @@ jobs:
           grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
           grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
           grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
+      - name: Replay translated STRB at 0x03812520 and check strict width and address
+        run: |
+          for probe in next word; do
+            rc=0
+            log="buttons-$probe.log"
+            qemu-arm -cpu cortex-a9 dist/icebird "buttons-$probe.img" 100000 > "$log" 2>&1 || rc=$?
+            cat "$log"
+            test "$rc" = 3
+            grep -q 'BOARD W8 BUTTONS addr=03310000 value=a5 pc=03812520 ignored' "$log"
+            test "$(grep -c 'BOARD R BUTTONS addr=03310000 value=00000070' "$log")" = 2
+          done
+          grep -q 'STOP unmapped write detail=03310001 pc=0381253c' buttons-next.log
+          grep -q 'STOP unmapped write detail=03310000 pc=0381253c' buttons-word.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.19-armv7
+          name: icebird-v0.0.20-armv7
           path: dist/
           if-no-files-found: error
