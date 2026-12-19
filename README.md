@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.26 — SA-110 reset tracer
+## v0.0.27 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.26-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.27-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,16 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Quadrature mouse counters
+
+The v0.0.26 MiSTer run acknowledged timer 0 through IRQRQA and reached STR r0,[lr,#0xA0] at PC 0x0390F364 after 72,349,736 steps. Following [RPCEmu IOMD](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/iomd.c), MOUSEX (0x032000A0) and MOUSEY (0x032000A4) hold independent 16-bit values. A word store keeps the low 16 bits and a byte store replaces the counter with the zero-extended byte. The counters start at zero and do not receive host movement. The separate mouse button port is unchanged.
+
+Use an unused preview filename and report from the first MOUSEX line through STOP.
+
+```sh
+ICEBIRD_BMP=/media/fat/icebird27.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
 
 ### Timer IRQ and IOMD request banks
 
@@ -196,7 +206,7 @@ The tracer models status, request and mask registers for IRQA, IRQB, IRQC, IRQD,
 
 The 4 MiB hardware trace reached STR r2,[r1] at PC 0x15D8, targeting 0x0320008C (VREFCR). The tracer now models the low-byte latches for VREFCR and ROMCR0/1 and returns Risc PC chip ID bytes E7/D4 and version 0. It accepts DRAMCR and FSIZE writes without simulating their timing, following the [RPCEmu IOMD implementation](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/iomd.c). The first 32 supported IOMD accesses are logged. Other registers stop the trace.
 
-The synthetic test supplies its own R2 value, checks readback and deliberately reads an unsupported register at 0x032000A4. This final stop is a test assertion and does not predict the real ROM's next access.
+The synthetic test supplies its own R2 value, checks readback and deliberately reads an unsupported register at 0x032001FC. This final stop is a test assertion and does not predict the real ROM's next access.
 
 ### ROM mirror regression
 
