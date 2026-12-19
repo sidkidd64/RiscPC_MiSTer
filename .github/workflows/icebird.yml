@@ -1,4 +1,4 @@
-name: Icebird v0.0.3 SA-110 reset tracer
+name: Icebird v0.0.4 SA-110 reset tracer
 on:
   push:
     paths:
@@ -47,8 +47,34 @@ jobs:
           cat trace.txt
           test "$rc" = 3
           grep -q 'STOP instruction limit .*pc=00000004 steps=100000' trace.txt
+      - name: Reproduce the MiSTer ROM read at PC 0x680 and fetch through its mirror
+        run: |
+          python3 - <<'PY'
+          import struct
+          for size in (2, 4, 8):
+              rom = bytearray(size << 20)
+              def word(offset, data):
+                  struct.pack_into('<I', rom, offset, data)
+              word(0, 0xe59ff000)       # ldr pc,[pc]
+              word(8, 0x67c)
+              word(0x67c, 0xe59f0004)   # ldr r0,[pc,#4]
+              word(0x680, 0xe590f000)   # ldr pc,[r0]
+              word(0x688, 0x0080065c)
+              word(0x65c, 0x00800690)
+              word(0x690, 0xeafffffe)   # loop at mirrored PC
+              with open(f'mirror{size}.img', 'wb') as f:
+                  f.write(rom)
+          PY
+          for size in 2 4 8; do
+            rc=0
+            qemu-arm -cpu cortex-a9 dist/icebird "mirror$size.img" > mirror.log 2>&1 || rc=$?
+            cat mirror.log
+            test "$rc" = 3
+            grep -q 'PC=00000680 OP=e590f000' mirror.log
+            grep -q 'STOP instruction limit .*pc=00800690 steps=100000' mirror.log
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.3-armv7
+          name: icebird-v0.0.4-armv7
           path: dist/
           if-no-files-found: error
