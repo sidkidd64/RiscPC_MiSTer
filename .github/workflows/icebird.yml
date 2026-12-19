@@ -1,4 +1,4 @@
-name: Icebird v0.0.31 SA-110 reset tracer
+name: Icebird v0.0.32 SA-110 reset tracer
 on:
   push:
     paths:
@@ -1193,6 +1193,64 @@ jobs:
           for i,v in enumerate(code):
               word(0x184928+4*i,v)
           open('lpt.img','wb').write(rom)
+          # Extend the same translated ROM setup for COM1, COM2 and IRQB.
+          del init[-3:]
+          lit(8,0x10024000+0x32*4)
+          lit(9,0x03200412)
+          init.append(0xe5889000)
+          lit(3,0x039cb214)
+          lit(10,0x03200000)
+          lit(11,0x03010fe0)
+          init.extend([0xee017f10,0xe1a00000,0xe1a0f003])
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5dbe000,0xe35e0000,0x1afffffe] # observed LDRB lr,[r11]
+          def irq(v):
+              code.extend([0xe5da1024,0xe3510000|v,0x1afffffe])
+          code.extend([0xe3a01004,0xe5ca1028]) # unmask serial
+          check(0x3fd,0x60)
+          check(0x3fa,1)
+          send(0x3fb,0x83)
+          check(0x3f8,12)
+          send(0x3f8,0x34)
+          send(0x3f9,0x12)
+          check(0x3f8,0x34)
+          check(0x3f9,0x12)
+          send(0x3fb,3)
+          check(0x3f9,0)
+          send(0x3ff,0xa5)
+          check(0x2ff,0)
+          check(0x3ff,0xa5)
+          send(0x2fc,8)
+          send(0x2f9,2)
+          irq(0)
+          check(0x2fa,2)
+          send(0x3f9,2)
+          irq(0)
+          send(0x3fc,8)
+          irq(4)
+          check(0x3fa,2)
+          irq(0)
+          check(0x3fa,1)
+          send(0x3fa,7)
+          send(0x3fc,0x1f)
+          check(0x3fe,0xf0)
+          send(0x3f9,3)
+          send(0x3f8,0x5a)
+          send(0x3f8,0xab)
+          check(0x3fa,0xc4)
+          check(0x3fd,0x61)
+          check(0x3f8,0x5a)
+          check(0x3f8,0xab)
+          irq(4)
+          check(0x3fa,0xc2)
+          irq(0)
+          check(0x3fd,0x60)
+          check(0x3fa,0xc1)
+          check(0x400,0) # adjacent port must still stop
+          for i,v in enumerate(code):
+              word(0x1cb214+4*i,v)
+          open('uart.img','wb').write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird lpt.img 100000 > lpt.log 2>&1 || rc=$?
@@ -1201,8 +1259,19 @@ jobs:
           grep -q 'LPT2 W port=67a value=30 pc=0398492c ecr=11' lpt.log
           grep -q 'LPT1 R port=77a value=1d' lpt.log
           grep -q 'STOP unmapped write detail=03011a00' lpt.log
+      - name: Replay COM1 probe and verify divisor, loopback FIFO, isolation and IRQB
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird uart.img 100000 > uart.log 2>&1 || rc=$?
+          cat uart.log
+          test "$rc" = 3
+          grep -q 'COM1 R port=3f8 value=00 pc=039cb214' uart.log
+          grep -q 'COM2 R port=2fa value=02 .*IRQB=00' uart.log
+          grep -q 'COM1 R port=3fa value=c4 .*IRQB=04' uart.log
+          grep -q 'COM1 R port=3fa value=c2 .*IRQB=00' uart.log
+          grep -q 'STOP unmapped read detail=03011000' uart.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.31-armv7
+          name: icebird-v0.0.32-armv7
           path: dist/
           if-no-files-found: error
