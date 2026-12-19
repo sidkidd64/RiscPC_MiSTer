@@ -381,9 +381,65 @@ static int empty_simm(uint32_t a, int writing, unsigned width)
     return 1;
 }
 
+// ICEBIRD_WORD_FETCH: fetch.c dereferences the translated word directly.
+static uint32_t sysreg[7] = { [0] = 0x4401a102, [1] = 0x70 };
+static unsigned translations[3];
+
+static uint32_t descriptor(uint32_t pa)
+{
+    pa &= 0x1fffffffu;
+    if (pa >= 0x18000000u) return 0;
+    return *word(pa, 0);
+}
+
+static uint32_t physical(uint32_t va, unsigned kind)
+{
+    if (!mmu) return va & 0x1fffffffu;
+    uint32_t l1 = descriptor(sysreg[2] | ((va >> 18) & 0x3ffc));
+    unsigned domain = (l1 >> 5) & 15, access = (sysreg[3] >> (2 * domain)) & 3;
+    uint32_t l2 = 0, pa = 0;
+    unsigned ap = 0, fault = 0;
+    int page = (l1 & 3) == 1;
+    if (page) {
+        l2 = descriptor((l1 & 0xfffffc00u) | ((va >> 10) & 0x3fc));
+        if ((l2 & 3) == 1 || (l2 & 3) == 2) {
+            unsigned bits = (l2 & 3) == 1 ? 16 : 12;
+            uint32_t mask = (1u << bits) - 1;
+            pa = (l2 & ~mask) | (va & mask);
+            unsigned quarter = (va >> (bits - 2)) & 3;
+            ap = (l2 >> (4 + quarter * 2)) & 3;
+        } else fault = 7;
+    } else if ((l1 & 3) == 2) {
+        pa = (l1 & 0xfff00000u) | (va & 0xfffff);
+        ap = (l1 >> 10) & 3;
+    } else fault = 5;
+
+    if (!fault && !(access & 1)) fault = page ? 11 : 9;
+    if (!fault && access == 1) {
+        unsigned sr = (sysreg[1] >> 8) & 3;
+        int write = kind == 2;
+        int allow = ap == 3 || (ap == 2 && (memmode || !write)) ||
+                    (ap == 1 && memmode) ||
+                    (!ap && !write && (sr == 2 || (sr == 1 && memmode)));
+        if (!allow) fault = page ? 15 : 13;
+    }
+    const char *op = kind == 0 ? "fetch" : kind == 1 ? "read" : "write";
+    if (fault) {
+        sysreg[5] = (domain << 4) | fault;
+        sysreg[6] = va;
+        fprintf(stderr, "MMU fault %s va=%08x fsr=%02x L1=%08x L2=%08x domain=%u AP=%u priv=%d\n",
+                op, va, sysreg[5], l1, l2, domain, ap, memmode);
+        stop("MMU fault", va);
+    }
+    pa &= 0x1fffffffu;
+    if (translations[kind]++ < 6)
+        printf("MMU %s va=%08x pa=%08x L1=%08x L2=%08x\n", op, va, pa, l1, l2);
+    return pa;
+}
+
 uint32_t readmemfl(uint32_t a)
 {
-    a &= 0x1fffffffu; // IOMD1 decodes 29 physical address bits.
+    a = physical(a, 1);
     if (empty_simm(a, 0, 32)) return 0;
     if (a == BOARD_INPUT) return board_input();
     return iomd_bank(a) ? io_access(a, 0, 0) : *word(a, 0);
@@ -433,7 +489,7 @@ static void video_write(uint32_t a, uint32_t v)
 
 void writememfl(uint32_t a, uint32_t v)
 {
-    a &= 0x1fffffffu; // IOMD1 decodes 29 physical address bits.
+    a = physical(a, 2);
     if (empty_simm(a, 1, 32)) return;
     if ((a & 0xffc00000u) == 0x03400000u) {
         video_write(a, v);
@@ -444,7 +500,7 @@ void writememfl(uint32_t a, uint32_t v)
 }
 uint32_t readmemfb(uint32_t a)
 {
-    a &= 0x1fffffffu; // IOMD1 decodes 29 physical address bits.
+    a = physical(a, 1);
     if (empty_simm(a, 0, 8)) return 0xff;
     if (a == BOARD_INPUT) return board_input();
     if (iomd_bank(a)) return io_access(a, 0, 0) & 0xff;
@@ -452,20 +508,19 @@ uint32_t readmemfb(uint32_t a)
 }
 void writememfb(uint32_t a, uint8_t v)
 {
-    a &= 0x1fffffffu; // IOMD1 decodes 29 physical address bits.
+    a = physical(a, 2);
     if (empty_simm(a, 1, 8)) return;
     if (iomd_bank(a)) io_access(a, 1, v);
     else ((unsigned char *)word(a, 1))[a & 3] = v;
 }
 const uint32_t *getpccache(uint32_t a)
 {
-    // RPCEmu indexes the returned pointer with the absolute PC.
-    if (a >= ROM_WINDOW) stop("fetch outside ROM", a);
-    return image;
+    uint32_t pa = physical(a, 0);
+    if (pa >= ROM_WINDOW && !(pa - RAM < 128 * MIB) && !(pa - VRAM < 16 * MIB))
+        stop("fetch outside memory", pa);
+    return word(pa, 0);
 }
 void mem_set_privilege(int priv) { memmode = priv; }
-// SA-110 physical-address phase. No translated fetches, TLB or data cache.
-static uint32_t sysreg[7] = { [0] = 0x4401a102, [1] = 0x70 };
 static unsigned cp_count;
 
 static unsigned cp_reg(uint32_t op)
@@ -501,14 +556,15 @@ void cp15_write(uint32_t op, uint32_t value)
     case 1:
         if (value & 1) {
             fprintf(stderr, "CP15 TTBR=%08x DACR=%08x\n", sysreg[2], sysreg[3]);
-            stop("MMU enable", value);
+
         }
         // Keep the SA-110 reset bits and little-endian, unaligned access model.
-        if ((value & 0x70) != 0x70 || (value & ~0x137cu))
+        if ((value & 0x70) != 0x70 || (value & ~0x137du))
             stop("unsupported CP15 control", value);
         sysreg[1] = value;
         prog32 = 1;
-        mmu = 0;
+        mmu = value & 1;
+        if (mmu) printf("MMU enabled pc=%08x control=%08x\n", current, value);
         return;
     case 2: sysreg[2] = value & ~0x3fffu; return;
     case 3: case 5: case 6: sysreg[reg] = value; return;
@@ -573,7 +629,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.14 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.15 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
