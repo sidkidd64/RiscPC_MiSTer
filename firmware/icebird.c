@@ -272,16 +272,56 @@ const uint32_t *getpccache(uint32_t a)
     return image;
 }
 void mem_set_privilege(int priv) { memmode = priv; }
+// SA-110 physical-address phase. No translated fetches, TLB or data cache.
+static uint32_t sysreg[7] = { [0] = 0x4401a102, [1] = 0x70 };
+static unsigned cp_count;
+
+static unsigned cp_reg(uint32_t op)
+{
+    return (op >> 16) & 15;
+}
+
 uint32_t cp15_read(uint32_t op)
 {
-    if ((op & 0x00ef00ef) == 0) return 0x4401a102;
-    if ((op & 0x00ef00ef) == 0x10000) return 0x70;
-    stop("CP15 read", op);
+    unsigned reg = cp_reg(op);
+    if ((op & 0x00e000ef) || reg > 6 || reg == 4)
+        stop("CP15 read", op);
+    if (cp_count++ < 32)
+        printf("CP15 R c%u value=%08x pc=%08x\n", reg, sysreg[reg], current);
+    return sysreg[reg];
 }
+
 void cp15_write(uint32_t op, uint32_t value)
 {
-    fprintf(stderr, "CP15 value=%08x\n", value);
-    stop("CP15 write", op);
+    unsigned reg = cp_reg(op), crm = op & 15, opc2 = (op >> 5) & 7;
+    if (cp_count++ < 32)
+        printf("CP15 W c%u value=%08x pc=%08x crm=%u opc2=%u\n",
+               reg, value, current, crm, opc2);
+    if (op & 0x00e00000) stop("CP15 opcode", op);
+    if (reg == 7 || reg == 8) {
+        // No cached translations. Invalidate the interpreter's fetch pointer.
+        pccache = 0xffffffffu;
+        return;
+    }
+    if (reg == 15 && crm == 1 && opc2 == 2) return; // clock switching
+    if (crm || opc2) stop("CP15 selector", op);
+    switch (reg) {
+    case 1:
+        if (value & 1) {
+            fprintf(stderr, "CP15 TTBR=%08x DACR=%08x\n", sysreg[2], sysreg[3]);
+            stop("MMU enable", value);
+        }
+        // Keep the SA-110 reset bits and little-endian, unaligned access model.
+        if ((value & 0x70) != 0x70 || (value & ~0x137cu))
+            stop("unsupported CP15 control", value);
+        sysreg[1] = value;
+        prog32 = 1;
+        mmu = 0;
+        return;
+    case 2: sysreg[2] = value & ~0x3fffu; return;
+    case 3: case 5: case 6: sysreg[reg] = value; return;
+    default: stop("CP15 write", op);
+    }
 }
 int opSWI(uint32_t op) { stop("SWI", op); }
 void fpaopcode(uint32_t op) { stop("FPA", op); }
@@ -340,7 +380,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.10 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.11 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
