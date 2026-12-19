@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.31 — SA-110 reset tracer
+## v0.0.32 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.31-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.32-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,18 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Serial port startup
+
+The v0.0.31 MiSTer trace reached LDRB lr,[r11] at PC 0x039CB214 after 79,984,407 steps. Physical address 0x03010FE0 selects COM1 port 0x3F8. The previous unsupported-access log printed a placeholder before the read completed.
+
+Icebird models two detached 16550 UARTs at 0x3F8 and 0x2F8. Each has separate divisor latches, scratch and control registers. COM1 drives IRQB bit 0x04 when OUT2 is set and a UART interrupt is pending. COM2 interrupts remain local. The register layout follows [RPCEmu Super I/O](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/superio.c). Local loopback supports a 16-byte receive FIFO when enabled. Transmission is immediate. There is no host serial connection, baud timing, FIFO trigger timing or modem delta interrupt support.
+
+Use a fresh preview filename and report from the first COM line through STOP.
+
+```sh
+ICEBIRD_BMP=/media/fat/icebird32.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
 
 ### Parallel port startup
 
