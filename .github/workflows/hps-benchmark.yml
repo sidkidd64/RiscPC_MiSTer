@@ -1,0 +1,21 @@
+name: Build Icebird HPS benchmark
+on:
+  push:
+    paths:
+      - firmware/benchmark.c
+      - .github/workflows/hps-benchmark.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabihf qemu-user
+      - run: mkdir -p build && arm-linux-gnueabihf-gcc -std=c11 -O2 -Wall -Wextra -Werror -mcpu=cortex-a9 -static firmware/benchmark.c -o build/icebird-hps-benchmark
+      - run: qemu-arm -cpu cortex-a9 build/icebird-hps-benchmark
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-hps-benchmark
+          path: build/icebird-hps-benchmark
