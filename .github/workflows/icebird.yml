@@ -1,4 +1,4 @@
-name: Icebird v0.0.32 SA-110 reset tracer
+name: Icebird v0.0.33 SA-110 reset tracer
 on:
   push:
     paths:
@@ -1270,8 +1270,81 @@ jobs:
           grep -q 'COM1 R port=3fa value=c4 .*IRQB=04' uart.log
           grep -q 'COM1 R port=3fa value=c2 .*IRQB=00' uart.log
           grep -q 'STOP unmapped read detail=03011000' uart.log
+      - name: Replay translated SD0CURA store and check sound DMA interrupt and A/B switches
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4<<20)
+          def word(a,v):
+              struct.pack_into('<I',rom,a,v)
+          init = []
+          def lit(r,v):
+              word(4*len(init)+0x208,v)
+              init.append(0xe59f0200 | r<<12)
+          for slot,desc in [(0,0x402),(0x39,0x0010081e),(0x32,0x03200412),
+                            (0x34,0x03400412)]:
+              lit(0,0x10024000+slot*4)
+              lit(1,desc)
+              init.append(0xe5801000)
+          lit(0,0x10024000)
+          lit(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          for r,v in [(0,0x03200000),(1,0x84),(3,0x039cda24),(7,0x127d),
+                      (4,0x10001000),(5,0x10002000),(6,0x03400000),
+                      (8,0xb0000002),(9,0xb1000002),(10,0x1f0)]:
+              lit(r,v)
+          init.extend([0xee017f10,0xe1a00000,0xe1a0f003])
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5801180] # observed STR r1,[r0,#0x180]
+          def send(offset,v):
+              code.extend([0xe3a01000|v,0xe5c01000|offset])
+          def check(offset,v):
+              code.extend([0xe5902000|offset,0xe3520000|v,0x1afffffe])
+          def wait_irq():
+              code.extend([0xe59021f4,0xe3520010,0x1afffffc])
+          check(0x194,0)
+          check(0x180,0)
+          send(0x190,0x80)
+          check(0x194,6)
+          check(0x1f0,16)
+          check(0x1f4,0)
+          send(0x1f8,16)
+          check(0x1f4,16)
+          code.extend([0xe5804180,0xe580a184,0xe5805188])
+          send(0x18c,0xf0)
+          check(0x1f0,0)
+          check(0x184,0)
+          code.extend([0xe5868000,0xe5869000]) # VIDC20 44100 Hz
+          send(0x190,0x20)
+          wait_irq()
+          check(0x194,7)
+          code.append(0xe580a184)
+          check(0x194,1)
+          check(0x1f4,0)
+          wait_irq()
+          check(0x194,6)
+          send(0x190,0)
+          code.append(0xe5805188)
+          check(0x194,0)
+          check(0x1f4,0)
+          code.append(0xe5902198) # deliberately unsupported adjacent register
+          for i,v in enumerate(code):
+              word(0x1cda24+4*i,v)
+          open('sd0.img','wb').write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird sd0.img 12000000 > sd0.log 2>&1 || rc=$?
+          cat sd0.log
+          test "$rc" = 3
+          grep -q 'IOMD W SD0CURA value=00000084 pc=039cda24 status=00 DMA=00 lines=0' sd0.log
+          grep -q 'IOMD W SD0CR value=00000080 .*status=06 DMA=10 lines=0' sd0.log
+          grep -q 'SD0 done=A page=10001000 .*frames=128 rate=44100 status=07 lines=1' sd0.log
+          grep -q 'SD0 done=B page=10002000 .*frames=64 rate=44100 status=06 lines=1' sd0.log
+          grep -q 'SD0 control=00 status=00 rate=44100 swaps=2 frames=192 skipped=0' sd0.log
+          grep -q 'STOP unsupported IOMD read detail=03200198' sd0.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.32-armv7
+          name: icebird-v0.0.33-armv7
           path: dist/
           if-no-files-found: error
