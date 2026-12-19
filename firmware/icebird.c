@@ -687,6 +687,19 @@ static uint8_t superio(uint32_t a, int write, uint8_t v)
     return v;
 }
 
+// RPCEmu mem.c drops writes in the 033a window ("Econet?").
+// No device attached. Reads use its width-dependent physical defaults.
+static int empty_033a(uint32_t a, int write, unsigned width, uint32_t *value)
+{
+    static unsigned logs;
+    if ((a & 0xffff0000u) != 0x033a0000u) return 0;
+    if (!write) *value = width == 8 ? 0xffu : 0;
+    if (logs++ < 12)
+        printf("IO033A empty %c%u addr=%08x value=%08x pc=%08x\n",
+               write ? 'W' : 'R', width, a, *value, current);
+    return 1;
+}
+
 // RPCEmu IOC banks 4/7 and EASI. All eight expansion slots are empty.
 static int empty_podule(uint32_t a, int write, unsigned width, uint32_t *value)
 {
@@ -725,6 +738,7 @@ uint32_t readmemfl(uint32_t a)
     uint32_t va = a, data;
     a = physical(a, 1);
     if (gap_read(va, a, 32, &data)) return data;
+    if (empty_033a(a, 0, 32, &data)) return data;
     if (empty_podule(a, 0, 32, &data)) return data;
     if (empty_simm(a, 0, 32)) return 0;
     if (a - SIO_BASE < 0x2000) return superio(a, 0, 0) * 0x01010101u;
@@ -777,6 +791,7 @@ static void video_write(uint32_t a, uint32_t v)
 void writememfl(uint32_t a, uint32_t v)
 {
     a = physical(a, 2);
+    if (empty_033a(a, 1, 32, &v)) return;
     if (empty_podule(a, 1, 32, &v)) return;
     if (empty_simm(a, 1, 32)) return;
     if (a - SIO_BASE < 0x2000) {
@@ -809,6 +824,7 @@ uint32_t readmemfb(uint32_t a)
     uint32_t va = a, data;
     a = physical(a, 1);
     if (gap_read(va, a, 8, &data)) return data;
+    if (empty_033a(a, 0, 8, &data)) return data;
     if (empty_podule(a, 0, 8, &data)) return data;
     if (empty_network(a, 0, 0xff)) return 0xff;
     if (empty_simm(a, 0, 8)) return 0xff;
@@ -821,6 +837,7 @@ void writememfb(uint32_t a, uint8_t v)
 {
     a = physical(a, 2);
     uint32_t data = v;
+    if (empty_033a(a, 1, 8, &data)) return;
     if (empty_podule(a, 1, 8, &data)) return;
     if (empty_network(a, 1, v)) return;
     if (empty_simm(a, 1, 8)) return;
@@ -1006,7 +1023,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.27 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.28 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
