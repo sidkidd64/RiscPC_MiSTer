@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.32 — SA-110 reset tracer
+## v0.0.33 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.32-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.33-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,20 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Sound DMA channel 0
+
+The v0.0.32 MiSTer run serviced the COM1 transmit interrupt, reached 6,679 SWI entries and stopped at step 80,014,845. STR r1,[r0,#0x180] at PC 0x039CDA24 wrote 0x84 to SD0CURA at 0x03200180. This programs a buffer address. The separate control register SD0CR at 0x03200190 controls initialization (bit 7) and enable (bit 5).
+
+The model follows the pinned [IOMD](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/iomd.c) and [sound](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/sound.c) paths. Writing a current or end address clears the channel interrupt while preserving the active buffer bit. Address reads return zero on this non-Kinetic model. SD0ST and DMAST expose status, and DMAMSK gates the request on DMA bit 0x10.
+
+Buffer timing is approximate. Icebird uses the VIDC20 serial sound rate or a 41,666 Hz initial fallback. It checks every 4,000 diagnostic ticks and limits catch-up to one completion per poll. The frames counter reports nominal stereo frames for valid SIMM0 ranges. No sample data is read or played. The 44,100 Hz QEMU test uses synthetic 128- and 64-frame buffers and a deliberate stop at 0x03200198.
+
+Use an unused preview filename and report from the first SD0 line through STOP.
+
+```sh
+ICEBIRD_BMP=/media/fat/icebird33.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
 
 ### Serial port startup
 
@@ -274,7 +288,7 @@ The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Followin
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, unhandled exceptions or the selected instruction limit. No host keyboard input, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, unhandled exceptions or the selected instruction limit. No host keyboard input, VIDC20 scanout, audio playback, DMA data transfers or desktop boot yet. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
