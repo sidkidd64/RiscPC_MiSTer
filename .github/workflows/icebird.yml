@@ -1,4 +1,4 @@
-name: Icebird v0.0.20 SA-110 reset tracer
+name: Icebird v0.0.21 SA-110 reset tracer
 on:
   push:
     paths:
@@ -638,6 +638,25 @@ jobs:
                   word(0x12520+4*i,v)
               with open('buttons-'+label+'.img','wb') as f:
                   f.write(rom)
+          # SWI vector in the same translated low RAM page as the IRQ vector.
+          init.pop()
+          for addr,value in [(0x10008008,0xe3b0002a), # MOVS r0,#42 clears Z
+                             (0x1000800c,0xe1b0f00e)]: # MOVS pc,lr restores CPSR
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(3,0x03809d00)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe1500000,0xef02001d, # CMP r0,r0 then observed XOS_Heap
+                  0x1afffffe,0xe350002a,0x1afffffe, # require Z restored and r0=42
+                  0x1f000001,0xef00001d, # skipped NE then plain SWI
+                  0x1afffffe,0xe5830000] # deliberate store to ROM
+          for i,v in enumerate(code):
+              word(0x9d00+4*i,v)
+          with open('swi.img','wb') as f:
+              f.write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
@@ -673,8 +692,20 @@ jobs:
           done
           grep -q 'STOP unmapped write detail=03310001 pc=0381253c' buttons-next.log
           grep -q 'STOP unmapped write detail=03310000 pc=0381253c' buttons-word.log
+      - name: Replay XOS_Heap via translated vector and verify exception return
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird swi.img 100000 > swi.log 2>&1 || rc=$?
+          cat swi.log
+          test "$rc" = 3
+          grep -q 'SWI entry=1 number=02001d pc=03809d04' swi.log
+          grep -q 'SWI fetch pc=00000008 op=e3b0002a lr=03809d08' swi.log
+          grep -q 'SWI first resume pc=03809d08 r0=0000002a' swi.log
+          grep -q 'SWI entry=2 number=00001d pc=03809d18' swi.log
+          grep -q 'SWI entries=2 first_resume_seen=1' swi.log
+          grep -q 'STOP unmapped write detail=00009d00 pc=03809d20' swi.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.20-armv7
+          name: icebird-v0.0.21-armv7
           path: dist/
           if-no-files-found: error
