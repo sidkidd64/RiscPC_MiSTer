@@ -1,4 +1,4 @@
-name: Icebird v0.0.23 SA-110 reset tracer
+name: Icebird v0.0.24 SA-110 reset tracer
 on:
   push:
     paths:
@@ -724,6 +724,22 @@ jobs:
               word(0x2d5e8+4*i,v)
           with open('net.img','wb') as f:
               f.write(rom)
+          init.pop()
+          literal(1,0x033c0000)
+          literal(3,0x0382e1cc)
+          literal(15,0x15c34)
+          assert len(init)*4 < 0x208
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe4d10000,0xe35000ff,0x1afffffe,0xe5c10000,
+                  0xe5912000]
+          # Build the expected 16-bit value and then probe an adjacent bank.
+          code += [0xe3a060ff,0xe1866406,0xe1520006,0x1afffffe,
+                      0xe2811801,0xe5d10000]
+          for i,v in enumerate(code):
+              word(0x2e1cc+4*i,v)
+          with open('slot.img','wb') as f:
+              f.write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
@@ -799,8 +815,46 @@ jobs:
           assert struct.unpack_from('<iiHH',b,18) == (640,256,1,24)
           assert b[-1920:-1917] == bytes([0,0,255]) and sum(b[54:]) == 255
           PY
+      - name: Replay translated IOC byte probe and verify monochrome preview
+        run: |
+          rc=0
+          ICEBIRD_MONO=1 ICEBIRD_BMP=mono.bmp qemu-arm -cpu cortex-a9 dist/icebird slot.img 100000 > slot.log 2>&1 || rc=$?
+          cat slot.log
+          test "$rc" = 3
+          grep -q 'PODULE empty IOC slot=0 R8 addr=033c0000 value=000000ff pc=0382e1cc' slot.log
+          grep -q 'STOP unmapped read detail=033d0000' slot.log
+          grep -q 'BMP source_bytes=20480 nonzero_indices=1 palette_lit=1 .*mono=1' slot.log
+          python3 - <<'PY'
+          b = open('mono.bmp','rb').read()
+          assert b[-1920:-1917] == bytes([255]*3) and sum(b[54:]) == 765
+          PY
+      - name: Check all eight IOC and EASI slot numbers and empty bus widths
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(2<<20)
+          ops = []
+          for i in range(8):
+              for base,value in [(0x033c0000+(i%4)*0x4000+(i//4)*0x30000,65535),
+                                 (0x08000000+(i<<24),0xffffffff)]:
+                  for reg,v in [(1,base),(2,value)]:
+                      struct.pack_into('<I',rom,4*len(ops)+0x808,v)
+                      ops.append(0xe59f0800 | reg<<12)
+                  ops += [0xe5810000,0xe5913000,0xe1530002,0x1afffffe,
+                          0xe5d13000,0xe35300ff,0x1afffffe]
+          ops += [0xe3a00401,0xe5902000]
+          struct.pack_into('<%dI'%len(ops),rom,0,*ops)
+          open('slots.img','wb').write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird slots.img 100000 > slots.log 2>&1 || rc=$?
+          cat slots.log
+          test "$rc" = 3
+          test "$(grep -c 'PODULE empty IOC .*R32 .*value=0000ffff' slots.log)" = 8
+          test "$(grep -c 'PODULE empty EASI .*R32 .*value=ffffffff' slots.log)" = 8
+          grep -q 'STOP unmapped read detail=01000000' slots.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.23-armv7
+          name: icebird-v0.0.24-armv7
           path: dist/
           if-no-files-found: error
