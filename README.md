@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.11 — SA-110 reset tracer
+## v0.0.12 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.11-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.12-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,12 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### IOCR and temporary CMOS
+
+The 4 MiB ROM on MiSTer reprogrammed VIDC20 for a 640 by 256 display window inside an 832 by 288 border. At PC 0x12274 it wrote 0xFF to IOMD IOCR (0x03200000). This releases SCL and SDA. It does not by itself establish that the ROM has addressed a device.
+
+IOCR now exposes clock and data on bits 1 and 0, bit 2 high and flyback low. The PCF8583 model at 7-bit address 0x50 supports pointer writes, sequential data, repeated START and ACK/NACK. Its 256 bytes start at zero on each launch. Calendar registers 1–6 are refreshed from host UTC on reads of the low register block, with hundredths set to zero. No settings file, CMOS defaults, alarm, persistent state or flyback timing are provided. A synthetic ARM test writes and verifies A5 and 5A and checks rejection of address 0x51. Only the initial IOCR store comes from the hardware observation.
 
 ### SA-110 CP15 before address translation
 
