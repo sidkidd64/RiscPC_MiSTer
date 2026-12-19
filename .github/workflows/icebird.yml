@@ -1,0 +1,54 @@
+name: Icebird v0.0.3 SA-110 reset tracer
+on:
+  push:
+    paths:
+      - firmware/icebird.c
+      - firmware/build.sh
+      - .github/workflows/icebird.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: andrewtimmins/rpcemu-extended
+          ref: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
+          path: upstream
+          persist-credentials: false
+      - name: Install ARM cross compiler and QEMU
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabihf qemu-user
+      - name: Package source and build for Cortex-A9
+        run: |
+          mkdir -p dist/source/src
+          (cd upstream && cp --parents src/arm.c src/arm.h src/arm_common.h src/rpcemu.h src/cp15.h src/mem.h src/iomd.h src/superio.h COPYING src/peripheral_snapshot.h src/serial.h src/arm_common.c ../dist/source/)
+          cp firmware/{icebird.c,build.sh} dist/source/
+          cp .github/workflows/icebird.yml dist/source/
+          echo 'https://github.com/andrewtimmins/rpcemu-extended/tree/94f7c9aed4af04a4b26bcb47e181da1e5480ef57' > dist/source/UPSTREAM
+          (cd dist/source && sh build.sh)
+          mv dist/source/icebird dist/
+      - name: Execute SA-110 instructions and exercise file loader
+        run: |
+          run_trace() { qemu-arm -cpu cortex-a9 dist/icebird "$@"; }
+          run_trace --selftest
+          printf 'bad' > short.img
+          rc=0
+          run_trace short.img || rc=$?
+          test "$rc" = 4
+          python3 -c 'import struct;open("sample.img","wb").write(struct.pack("<II",0xe3a0002a,0xeafffffe).ljust(4194304,b"\0"))'
+          rc=0
+          run_trace sample.img > trace.txt 2>&1 || rc=$?
+          cat trace.txt
+          test "$rc" = 3
+          grep -q 'STOP instruction limit .*pc=00000004 steps=100000' trace.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-v0.0.3-armv7
+          path: dist/
+          if-no-files-found: error
