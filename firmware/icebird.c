@@ -16,6 +16,8 @@
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
 static unsigned steps, current, last_op, irq_entries;
+static unsigned swi_entries, swi_pending, first_swi_resume, first_swi_mode;
+static int watch_first_swi;
 static uintptr_t slow[1u << 20];
 uintptr_t *vraddrl = slow, *vwaddrl = slow;
 int mmu, memmode, debugger_hook_active;
@@ -118,6 +120,8 @@ static _Noreturn void stop(const char *why, uint32_t detail)
                 empty_reads, empty_writes, vram_writes);
     fprintf(stderr, "RAM W32=%u W8=%u zero32=%u unique_words=%u last_pa=%08x last_pc=%08x\n",
             ram_w32, ram_w8, ram_zero32, ram_words, ram_last, ram_pc);
+    if (swi_entries)
+        fprintf(stderr, "SWI entries=%u first_resume_seen=%u\n", swi_entries, !watch_first_swi);
     vram_summary();
     timer_summary();
     video_summary();
@@ -705,12 +709,28 @@ void cp15_write(uint32_t op, uint32_t value)
     default: stop("CP15 write", op);
     }
 }
-int opSWI(uint32_t op) { stop("SWI", op); }
+// Follow the guest exception path only. No host services or SWI shortcuts.
+int opSWI(uint32_t op)
+{
+    if (++swi_entries == 1) {
+        first_swi_resume = current + 4;
+        first_swi_mode = arm.mode;
+        watch_first_swi = 1;
+    }
+    if (swi_entries <= 12)
+        printf("SWI entry=%u number=%06x pc=%08x r0=%08x r1=%08x r2=%08x r3=%08x cpsr=%08x\n",
+               swi_entries, op & 0xffffffu, current, arm.reg[0], arm.reg[1],
+               arm.reg[2], arm.reg[3], arm.reg[16]);
+    swi_pending = 1;
+    exception(SUPERVISOR, 0x0c, 4);
+    return 0;
+}
 void fpaopcode(uint32_t op) { stop("FPA", op); }
 int debugger_bad_mode(uint32_t mode, uint32_t pc) { stop("CPU mode", mode); }
 void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
 {
     // RPCEmu passes vector + 4 before switching modes and saving LR/SPSR.
+    if (mode == SUPERVISOR && vector == 0x0c && swi_pending) return;
     if (mode == IRQ && vector == 0x1c && (arm.event & 1)) {
         if (++irq_entries <= 12)
             printf("IRQ entry=%u vector=00000018 pc=%08x pending A=%02x B=%02x DMA=%02x cpsr=%08x\n",
@@ -726,6 +746,16 @@ void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) 
 int debugger_instruction_hook(uint32_t pc, uint32_t op)
 {
     if (steps && steps % 100 == 0) tick_timers();
+    if (swi_pending) {
+        swi_pending = 0;
+        if (swi_entries <= 12)
+            printf("SWI fetch pc=%08x op=%08x lr=%08x spsr=%08x\n",
+                   pc, op, arm.reg[14], arm.spsr[SUPERVISOR]);
+    }
+    if (watch_first_swi && pc == first_swi_resume && arm.mode == first_swi_mode) {
+        watch_first_swi = 0;
+        printf("SWI first resume pc=%08x r0=%08x cpsr=%08x\n", pc, arm.reg[0], arm.reg[16]);
+    }
     if (pc == 0x18 && irq_entries && irq_entries <= 12 && arm.mode == (0x10 | IRQ))
         printf("IRQ fetch pc=%08x op=%08x lr=%08x spsr=%08x\n",
                pc, op, arm.reg[14], arm.spsr[IRQ]);
@@ -783,7 +813,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.20 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.21 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
