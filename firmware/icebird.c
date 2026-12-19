@@ -183,15 +183,19 @@ static void checkpoint(const char *label)
     preview(path);
 }
 
+static int boot_layout(void)
+{
+    return display.raw[0xe0] && !(display.raw[0xe0] & 0xe0) && display.bounds == 15 &&
+           (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) == 640 &&
+           (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) == 256 &&
+           (video_addr[3] & 0x1fffffffu) == VRAM;
+}
+
 // Recognise the v0.0.34 Supervisor screen, not a particular ROM address.
 // In this mode one byte represents an 8-pixel row of a character.
 static int supervisor_prompt(void)
 {
-    if (!display.raw[0xe0] || (display.raw[0xe0] & 0xe0) || display.bounds != 15 ||
-        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
-        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 256 ||
-        (video_addr[3] & 0x1fffffffu) != VRAM)
-        return 0;
+    if (!boot_layout()) return 0;
     const uint8_t *src = (const uint8_t *)video;
     static const uint8_t star[8] = {0,0x18,0x7e,0x3c,0x7e,0x18,0,0};
     for (unsigned y = 0; y < 8; ++y) {
@@ -298,6 +302,7 @@ static void track_store(uint32_t a, uint32_t value, unsigned width)
 static void timer_summary(void);
 static void sound_summary(void);
 static void desktop_summary(void);
+static void apps_summary(void);
 
 static _Noreturn void stop(const char *why, uint32_t detail)
 {
@@ -318,6 +323,7 @@ static _Noreturn void stop(const char *why, uint32_t detail)
     timer_summary();
     sound_summary();
     desktop_summary();
+    apps_summary();
     video_summary();
     if (cursor.accesses)
         fprintf(stderr, "Cursor CURSINIT=%08x CURSCUR=%08x reloads=%u\n",
@@ -786,6 +792,152 @@ static void sound_tick(void)
                (unsigned)sd0.status, (unsigned)(arm.event & 3));
 }
 
+// Optional one-shot Apps test for the observed 640x256 desktop. Feed only
+// the two quadrature counters and the physical Select switch. The guest
+// owns the pointer position, shape, framebuffer and event dispatch.
+enum apps_phase { APPS_OFF, APPS_WAIT, APPS_MOVE, APPS_DOWN, APPS_UP, APPS_DONE };
+static struct {
+    uint16_t position[2];
+    enum apps_phase phase;
+    unsigned match, started, moves, last_move, axes, settled;
+    unsigned pressed, released, down_reads, up_reads, creates, opens;
+    unsigned long long stores;
+    int x, y;
+} mouse;
+
+static unsigned black_pixels(const uint8_t *src, unsigned row, unsigned first, unsigned bytes)
+{
+    unsigned total = 0;
+    for (unsigned i = 0; i < bytes; ++i)
+        total += __builtin_popcount(src[row*80 + first+i]);
+    return total;
+}
+
+// Count pixels in the raw icon and label separately. The hardware pointer
+// cannot cover them in VRAM. A different mode or layout must never click.
+static int apps_icon(void)
+{
+    if (!boot_layout() || (display.palette[0] & 0xffffff) != 0xffffff ||
+        (display.palette[1] & 0xffffff) || !(video_ctrl & 0x20)) return 0;
+    const uint8_t *src = (const uint8_t *)video;
+    if (black_pixels(src,222,1,5) != 40 || black_pixels(src,255,1,5) != 40 ||
+        black_pixels(src,245,1,5) != 0 || black_pixels(src,244,1,5) != 34) return 0;
+    unsigned icon = 0, label = 0;
+    for (unsigned y = 230; y <= 244; ++y) icon += black_pixels(src,y,1,5);
+    for (unsigned y = 246; y <= 253; ++y) label += black_pixels(src,y,1,5);
+    return icon == 222 && label == 114;
+}
+
+// The arrow in this mode has transparent padding before the tip.
+static int arrow_tip(int *x, int *y)
+{
+    struct cursor_view v = cursor_view();
+    if (!v.shape || v.height != 11) return 0;
+    for (int col = 0; col < 32; ++col) {
+        if ((v.shape[col/4] >> (2*(col%4))) & 3) {
+            *x = v.x + col;
+            *y = v.y;
+            return *x >= 0 && *x < 640 && *y >= 0 && *y < 256;
+        }
+    }
+    return 0;
+}
+
+static int mouse_delta(int error)
+{
+    if (error < -24) return -24;
+    if (error > 24) return 24;
+    return error;
+}
+
+// Once per 50 Hz diagnostic flyback. Release is unconditional even if a
+// new window hides the icon or changes the screen mode while Select is down.
+static void apps_frame(void)
+{
+    if (mouse.phase == APPS_OFF || mouse.phase == APPS_DONE) return;
+    if (mouse.phase == APPS_DOWN) {
+        unsigned held = frame_edges - mouse.pressed;
+        if (held >= 4 && (mouse.down_reads || held >= 10)) {
+            mouse.phase = APPS_UP;
+            mouse.released = frame_edges;
+            printf("Apps Select up steps=%u down_reads=%u\n", steps, mouse.down_reads);
+        }
+        return;
+    }
+    if (mouse.phase == APPS_UP) {
+        if (frame_edges - mouse.released >= 25) {
+            mouse.phase = APPS_DONE;
+            checkpoint("after");
+        }
+        return;
+    }
+
+    int x, y;
+    if (!(wimp_poll || wimp_idle) || !apps_icon() || !arrow_tip(&x, &y)) {
+        mouse.match = mouse.settled = 0;
+        return;
+    }
+    if (++mouse.match < 3) return;
+    if (mouse.phase == APPS_WAIT) {
+        mouse.phase = APPS_MOVE;
+        mouse.started = frame_edges;
+        printf("Apps icon matched steps=%u tip=%d,%d target=26,238\n", steps, x, y);
+        checkpoint("before");
+    }
+
+    // Avoid accumulating deltas while the guest is busy. Allow several
+    // frames for a sampled movement to reach the VIDC cursor registers.
+    if (mouse.moves && mouse.axes != 3) return;
+    int same = x == mouse.x && y == mouse.y;
+    if (mouse.moves && same && frame_edges - mouse.last_move < 4) return;
+    mouse.x = x;
+    mouse.y = y;
+    int ex = 26 - x, ey = 238 - y;
+    if (abs(ex) <= 4 && abs(ey) <= 3) {
+        mouse.settled = same ? mouse.settled+1 : 1;
+        if (mouse.settled < 4 || !mouse.moves) return;
+        // Let the welcome panel clear. If it persists for five seconds,
+        // try the single click only while the Apps icon remains visible.
+        const uint8_t *src = (const uint8_t *)video;
+        if (frame_edges - mouse.started < 250 &&
+            black_pixels(src,61,18,44) == 352 && !black_pixels(src,64,18,44))
+            return;
+        checkpoint("target");
+        mouse.pressed = frame_edges;
+        mouse.stores = vram_writes;
+        mouse.phase = APPS_DOWN;
+        printf("Apps Select down steps=%u tip=%d,%d\n", steps, x, y);
+        return;
+    }
+
+    mouse.settled = 0;
+    if (mouse.moves >= 80) return;
+    // Screen y grows down, IOMD y grows up. Correct against the visible
+    // pointer after each movement instead of assuming a fixed pixel gain.
+    int dx = abs(ex) <= 4 ? 0 : mouse_delta(ex/2);
+    int dy = abs(ey) <= 3 ? 0 : mouse_delta(ey);
+    mouse.position[0] = (uint16_t)(mouse.position[0] + dx);
+    mouse.position[1] = (uint16_t)(mouse.position[1] - dy);
+    mouse.axes = 0;
+    mouse.last_move = frame_edges;
+    ++mouse.moves;
+    if (mouse.moves <= 4 || mouse.moves % 8 == 0)
+        printf("Apps move=%u tip=%d,%d delta=%d,%d counters=%04x,%04x\n",
+               mouse.moves, x, y, dx, -dy, mouse.position[0], mouse.position[1]);
+}
+
+static void apps_summary(void)
+{
+    static const char *const phases[] = {"off","waiting","moving","down","up","done"};
+    if (mouse.phase == APPS_OFF) return;
+    fprintf(stderr, "Apps phase=%s moves=%u tip=%d,%d axes=%u down_reads=%u up_reads=%u MouseStep=%u\n",
+            phases[mouse.phase], mouse.moves, mouse.x, mouse.y, mouse.axes,
+            mouse.down_reads, mouse.up_reads, bus.ram[0x12]);
+    if (mouse.pressed)
+        fprintf(stderr, "Apps after press Wimp_CreateWindow=%u Wimp_OpenWindow=%u VRAM stores=%llu\n",
+                mouse.creates, mouse.opens, vram_writes - mouse.stores);
+}
+
 static void tick_timers(void)
 {
     keyboard_tick();
@@ -801,6 +953,7 @@ static void tick_timers(void)
                 cursor.addr = cursor.init;
                 ++cursor.reloads;
             }
+            apps_frame();
             bank_a.status |= IOMD_IRQA_FLYBACK;
             sync_lines();
         } else if (frame_ticks == 2000) {
@@ -864,17 +1017,16 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     uint8_t value = (uint8_t)data;
     const char *name = NULL;
     // Risc PC quadrature counters. Guest writes set the low 16 bits.
-    // No motion source is connected, so values persist until rewritten.
     if (reg == 0x0a0 || reg == 0x0a4) {
-        static uint16_t position[2];
         static unsigned logs;
         unsigned axis = (reg - 0x0a0) / 4;
-        if (write) position[axis] = (uint16_t)data;
+        if (write) mouse.position[axis] = (uint16_t)data;
+        else if (mouse.phase == APPS_MOVE) mouse.axes |= 1u << axis;
         if (logs++ < 16)
             printf("IOMD %c MOUSE%c addr=%08x value=%04x pc=%08x\n",
                    write ? 'W' : 'R', axis ? 'Y' : 'X', a,
-                   (unsigned)position[axis], current);
-        return position[axis];
+                   (unsigned)mouse.position[axis], current);
+        return mouse.position[axis];
     }
     if (reg == 4 || reg == 8) return keyboard_io(reg, write, value);
     if (reg >= 0x040 && reg <= 0x05c) return timer_io(a, write, value);
@@ -973,11 +1125,15 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
 }
 
 // Risc PC board input port, outside the IOMD register bank.
-// Active-low buttons released (6:4), VGA (0 clear), 16-bit sound (8 clear).
+// Active-low buttons (6:4), VGA (0 clear), 16-bit sound (8 clear).
 #define BOARD_INPUT 0x03310000u
 static uint32_t board_input(void)
 {
-    const uint32_t value = 0x70;
+    const uint32_t value = mouse.phase == APPS_DOWN ? 0x30 : 0x70;
+    if (mouse.phase == APPS_DOWN && ++mouse.down_reads == 1)
+        printf("Apps guest read Select down value=30 pc=%08x steps=%u\n", current, steps);
+    if ((mouse.phase == APPS_UP || mouse.phase == APPS_DONE) && ++mouse.up_reads == 1)
+        printf("Apps guest read Select up value=70 pc=%08x steps=%u\n", current, steps);
     if (io_count++ < 32)
         printf("BOARD R BUTTONS addr=%08x value=%08x pc=%08x\n",
                BOARD_INPUT, value, current);
@@ -1496,6 +1652,12 @@ int opSWI(uint32_t op)
         if (number == 0x400df && ++desktop.errors == 1) event = "Wimp_ReportError";
         if (event) printf("Desktop %s pc=%08x steps=%u\n", event, current, steps);
     }
+    if (mouse.pressed) {
+        if (number == 0x400c1 && ++mouse.creates == 1)
+            printf("Apps Wimp_CreateWindow pc=%08x steps=%u\n", current, steps);
+        if (number == 0x400c5 && ++mouse.opens == 1)
+            printf("Apps Wimp_OpenWindow pc=%08x steps=%u\n", current, steps);
+    }
     switch (number) {
     case 0x400c0: if (++wimp_init == 1) name = "Initialise"; break;
     case 0x400c7: if (++wimp_poll == 1) name = "Poll"; break;
@@ -1617,8 +1779,8 @@ int main(int argc, char **argv)
         strspn(argv[2], "0123456789") == strlen(argv[2]))
         limit = strtoul(argv[2], NULL, 10);
     else if (argc != 2) limit = 0;
-    if (!limit || limit > 500000000 || limit % 200) {
-        fprintf(stderr, "Usage: %s --selftest | ROM [steps (200..500000000 in multiples of 200)]\n", argv[0]);
+    if (!limit || limit > 2000000000 || limit % 200) {
+        fprintf(stderr, "Usage: %s --selftest | ROM [steps (200..2000000000 in multiples of 200)]\n", argv[0]);
         return 1;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1634,16 +1796,26 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.36 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.37 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     const char *autostart = getenv("ICEBIRD_DESKTOP");
-    desktop.enabled = !self && autostart && !strcmp(autostart, "1");
+    const char *apps = getenv("ICEBIRD_APPS");
+    if (!self && apps && !strcmp(apps, "1")) {
+        mouse.phase = APPS_WAIT;
+        // Only this test seeds the otherwise blank, volatile PCF8583.
+        // Logical CMOS byte 194 maps to 0x12, checksum is 1 + data sum.
+        bus.ram[0x12] = 2;
+        bus.ram[0x3f] = 1 + bus.ram[0x12];
+        puts("Apps waiting for icon bar, temporary MouseStep=2");
+    }
+    desktop.enabled = mouse.phase != APPS_OFF || (!self && autostart && !strcmp(autostart, "1"));
     if (desktop.enabled) puts("Desktop waiting for 640x256 Supervisor prompt");
     unsigned long long prev_writes = 0;
     unsigned prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
         if (arm_exec() != 200) stop("early return", current);
-        if (steps < limit && steps % 100000000 == 0 && display.writes)
+        unsigned shot_interval = steps <= 500000000 ? 100000000 : 500000000;
+        if (steps < limit && steps % shot_interval == 0 && display.writes)
             checkpoint(NULL);
         if (desktop.enabled && steps % 1000000 == 0)
             desktop_probe();

@@ -9,7 +9,53 @@ import sys
 import tempfile
 
 
-def fixture(star=True):
+def apps_guest(code, load, expect, valid):
+    # Synthetic bar with simple blocks of the measured pixel counts. No
+    # OS artwork is used. Change one pixel in the negative test.
+    load(5, 0x02000000 + 222*80)
+    for y, count in [(222, 40), (230, 40), (231, 40), (232, 40), (233, 40),
+                     (234, 28), (244, 34), (246, 40), (247, 40),
+                     (248, 34 if valid else 33), (255, 40)]:
+        for i in range(5):
+            n = min(8, max(0, count - i*8))
+            code.extend([0xe3a01000 | ((1 << n)-1), 0xe5c51000 | ((y-222)*80 + 1+i)])
+
+    # Cursor origin is (300,127), but column 21 contains the first ink.
+    load(4, 0x10003800)
+    for off, value in [(0, 0), (4, 1 << 10), (8, 0)]:
+        load(1, value)
+        code.append(0xe5841000 | off)
+    for value in (0x10000000, 0xffffff, 0, 0x8600012c, 0x9600007f, 0x9700008a):
+        load(1, value)
+        code.append(0xe5831000)
+    load(8, 0x8600012c)
+    load(9, 0x9600007f)
+    load(11, 0x9700008a)
+    load(10, 0x03310000)
+    code.append(0xe59a1000)
+    expect(1, 0x70)
+
+    # Act like a guest driver. Sample both wrapping counters and move the
+    # actual VIDC registers by signed dx and -dy/2, without host assistance.
+    loop = len(code)
+    load(12, 10000)
+    code.extend([0xe25cc001, 0x1afffffd,
+                 0xe59060a0, 0xe59070a4,
+                 0xe1a06806, 0xe1a07807,  # LSL 16
+                 0xe0881846, 0xe5831000,  # HCSR + (r6 ASR 16)
+                 0xe04918c7, 0xe5831000,  # VCSR - (r7 ASR 17)
+                 0xe04b18c7, 0xe5831000,  # VCER - (r7 ASR 17)
+                 0xe5da1000, 0xe3510030])
+    code.append(0x1a000000 | ((loop-len(code)-2) & 0xffffff))
+    code.append(0xe59a1000)
+    expect(1, 0x30)
+    # Detect release via a word and a byte, then mark the response frame.
+    code.extend([0xe59a1000, 0xe3510070, 0x1afffffc, 0xe5da1000])
+    expect(1, 0x70)
+    code.extend([0xef0600c1, 0xef0400c5, 0xe3a010ff, 0xe5c21008, 0xeafffffe])
+
+
+def fixture(star=True, apps=None):
     rom = bytearray(4 << 20)
     struct.pack_into('<I', rom, 0, 0xea00003e)   # branch to 0x100
     struct.pack_into('<I', rom, 8, 0xe1b0f00e)   # synthetic SWI return
@@ -111,19 +157,23 @@ def fixture(star=True):
     code.extend([0xe59011c0, 0xe1510004, 0x1afffffe])  # CURSCUR == r4
     code.extend([0xe59011c4, 0xe1510004, 0x1afffffe])  # CURSINIT unchanged
     code.extend([0xef0600c7, 0xef0400e1])  # XWimp_Poll and Wimp_PollIdle
-    code.append(0xe59021c8)  # adjacent register unsupported on Risc PC
+    if apps is None:
+        code.append(0xe59021c8)  # adjacent register unsupported on Risc PC
+    else:
+        apps_guest(code, load, expect, apps)
     struct.pack_into('<%dI' % len(code), rom, 0x100, *code)
     return rom
 
 
-def run(root, enabled, star, steps):
+def run(root, enabled, star, steps, apps=None):
     path = root / 'guest.img'
-    path.write_bytes(fixture(star))
+    path.write_bytes(fixture(star, apps))
     env = dict(os.environ, ICEBIRD_DESKTOP=str(enabled), ICEBIRD_SHOTS='1',
+               ICEBIRD_APPS='1' if apps is not None else '0',
                ICEBIRD_BMP=str(root / 'guest.bmp'), ICEBIRD_MONO='0')
     proc = subprocess.run(sys.argv[1:] + [str(path), str(steps)], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, timeout=120)
+                          text=True, timeout=210)
     print(proc.stdout, end='')
     assert proc.returncode == 3
     return proc.stdout
@@ -159,3 +209,33 @@ with tempfile.TemporaryDirectory() as work:
         assert (root / 'guest.bmp').read_bytes()[-1920:-1914] == b'\xff'*6
     print('PASS: cursor DMA readback, flyback reload, transparency, palette and first poll BMP')
     print('PASS: prompt gating, ACK priority, 24 PS/2 bytes via IRQ, pre-Return BMP and flyback')
+
+    # A missing pixel must suppress all input. The positive run checks that
+    # APPS starts Desktop on its own and performs exactly one press/release.
+    for valid in (False, True):
+        root = Path(work) / ('apps-%d' % valid)
+        root.mkdir()
+        log = run(root, 0, True, 300000000 if valid else 90000000, apps=valid)
+        assert 'STOP instruction limit' in log
+        if not valid:
+            assert 'Apps phase=waiting moves=0' in log and 'Apps Select down' not in log
+            assert not (root / 'guest-target.bmp').exists()
+            continue
+        assert 'Apps icon matched' in log and 'tip=321,127' in log
+        assert log.count('Apps Select down') == log.count('Apps Select up') == 1
+        assert 'Apps guest read Select down value=30' in log
+        assert 'Apps guest read Select up value=70' in log
+        assert 'Apps phase=done' in log and 'MouseStep=2' in log
+        assert 'Apps after press Wimp_CreateWindow=1 Wimp_OpenWindow=1 VRAM stores=1' in log
+
+        def pixels(stage, colour):
+            b = (root / ('guest-' + stage + '.bmp')).read_bytes()
+            return [(x,y) for y in range(256) for x in range(640)
+                    if b[54+3*((255-y)*640+x):57+3*((255-y)*640+x)] == colour]
+        red = bytes.fromhex('0000ff')
+        assert pixels('before', red) == [(321, 127)]
+        tip, = pixels('target', red)
+        assert abs(tip[0]-26) <= 4 and abs(tip[1]-238) <= 3
+        assert pixels('after', red) == [tip]
+        assert (root / 'guest-after.bmp').read_bytes()[-1920+192:-1920+216] == bytes(24)
+    print('PASS: icon guard, guest cursor feedback, single Select click and response capture')

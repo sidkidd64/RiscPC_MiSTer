@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.36 — SA-110 reset tracer
+## v0.0.37 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.36-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.37-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,29 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Move the pointer and click Apps once
+
+The v0.0.36 MiSTer run reached Wimp_PollIdle at 191,716,760 steps and Wimp_Poll at 193,201,050. The 300, 400 and 500 million step captures showed the RISC OS 3.7 welcome panel, icon bar and pointer. The following test targets that layout. Choose an unused image name for each run.
+
+```sh
+ICEBIRD_APPS=1 ICEBIRD_SHOTS=1 ICEBIRD_BMP=/media/fat/icebird37.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 1600000000
+```
+
+`ICEBIRD_APPS=1` includes the scripted Desktop launch below. It seeds [MouseStep](https://riscos.com/support/developers/prm/vdu.html) with 2 in temporary CMOS and sets the checksum. [Logical byte 194](https://riscos.com/support/developers/prm/cmos.html) maps to PCF8583 address 0x12 using [RPCEmu's mapping](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/cmos.c). Nothing is saved to a CMOS file. Omit the Apps option to retain the previous behaviour.
+
+After a Wimp poll, the tracer checks the bar, icon and label in the 640×256 monochrome framebuffer across three flybacks. It moves the [quadrature counters](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/keyboard.c) towards (26,238) with the guest handling mouse sampling and cursor updates. The visible arrow tip starts at (321,127), 21 pixels to the right of the reported cursor origin. The test allows four pixels of horizontal and three pixels of vertical error. It stops sending motion after 80 adjustments.
+
+A single Select press requires a stable tip over the recognised icon. The test allows up to five seconds of emulated time for the welcome panel to disappear once it finds the icon. If the panel persists, the test still clicks the exposed icon. It releases after four flybacks, waiting up to ten if the guest has yet to sample the press. The button port at 0x03310000 changes from 0x70 to 0x30 and back. A different layout or missing pointer can leave the test waiting.
+
+With checkpoints enabled, compare these images in order.
+
+- `icebird37-before.bmp` shows the detected icon bar before movement.
+- `icebird37-target.bmp` shows the tip immediately before the press.
+- `icebird37-after.bmp` shows the screen 25 flybacks after release.
+- `icebird37.bmp` shows the final state at the diagnostic stop.
+
+The two `Apps guest read Select` lines record whether the guest sampled both levels. Window SWIs after the press and VRAM writes provide further clues. Look for an [Apps directory display](https://riscos.com/support/users/userguide3/bookb/book_3.html) in the captures to confirm the result. The QEMU test uses synthetic pixel counts, cursor feedback and a response marker. It exercises input delivery without the OS ROM or any user screenshots.
 
 ### Cursor DMA during Desktop startup
 
@@ -147,7 +170,7 @@ ICEBIRD_BMP=/media/fat/icebird28.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS
 
 ### Quadrature mouse counters
 
-The v0.0.26 MiSTer run acknowledged timer 0 through IRQRQA and reached STR r0,[lr,#0xA0] at PC 0x0390F364 after 72,349,736 steps. Following [RPCEmu IOMD](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/iomd.c), MOUSEX (0x032000A0) and MOUSEY (0x032000A4) hold independent 16-bit values. A word store keeps the low 16 bits and a byte store replaces the counter with the zero-extended byte. The counters start at zero and do not receive host movement. The separate mouse button port is unchanged.
+The v0.0.26 MiSTer run acknowledged timer 0 through IRQRQA and reached STR r0,[lr,#0xA0] at PC 0x0390F364 after 72,349,736 steps. Following [RPCEmu IOMD](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/iomd.c), MOUSEX (0x032000A0) and MOUSEY (0x032000A4) hold independent 16-bit values. A word store keeps the low 16 bits and a byte store replaces the counter with the zero-extended byte. The counters start at zero. The optional Apps test adds relative motion and controls the Select button separately.
 
 Use an unused preview filename and report from the first MOUSEX line through STOP.
 
@@ -237,7 +260,7 @@ The synthetic QEMU test clears 128 MiB using STMIA, writes one byte through a mi
 
 ### Extended boot trace and VRAM coverage
 
-The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 500000000. For example, append `100000` to reproduce the previous budget. Progress is printed at 1 and 2 million instructions, then every 5 million through 100 million and every 25 million after that.
+The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 2000000000. Numbered BMPs are requested every 100 million steps through 500 million, then every 500 million before the final stop. For example, append `100000` to reproduce the previous budget. Progress is printed at 1 and 2 million instructions, then every 5 million through 100 million and every 25 million after that.
 
 At a diagnostic stop, the VRAM range shows the inclusive lowest and highest physical bytes written after folding mirrors. It may contain gaps. The unique byte count excludes repeated writes. The nonzero byte count reflects the final contents of those touched bytes. W32 and W8 count individual word and byte stores, including repeats. Zero stores count writes of a zero value. No pixel format or visible image is inferred from these counts.
 
@@ -279,7 +302,7 @@ The tracer advances one nominal 500 ns tick per 100 guest instruction hooks for 
 
 The 4 MiB ROM on MiSTer reprogrammed VIDC20 for a 640 by 256 display window inside an 832 by 288 border. At PC 0x12274 it wrote 0xFF to IOMD IOCR (0x03200000). This releases SCL and SDA. It does not by itself establish that the ROM has addressed a device.
 
-IOCR now exposes clock and data on bits 1 and 0, bit 2 high and flyback low until the optional Desktop test submits Return. The PCF8583 model at 7-bit address 0x50 supports pointer writes, sequential data, repeated START and ACK/NACK. Its 256 bytes start at zero on each launch. Calendar registers 1–6 are refreshed from host UTC on reads of the low register block, with hundredths set to zero. There is no settings file, CMOS preset, alarm or persistent state. A synthetic ARM test writes and verifies A5 and 5A and checks rejection of address 0x51. Only the initial IOCR store comes from the hardware observation.
+IOCR now exposes clock and data on bits 1 and 0, bit 2 high and flyback low until the optional Desktop test submits Return. The PCF8583 model at 7-bit address 0x50 supports pointer writes, sequential data, repeated START and ACK/NACK. Its 256 bytes start at zero unless the Apps test seeds MouseStep and the checksum. Calendar registers 1–6 are refreshed from host UTC on reads of the low register block, with hundredths set to zero. There is no settings file, alarm or persistent state. A synthetic ARM test writes and verifies A5 and 5A and checks rejection of address 0x51. Only the initial IOCR store comes from the hardware observation.
 
 ### SA-110 CP15 before address translation
 
@@ -311,7 +334,7 @@ The synthetic test supplies its own command words, including a palette wrap from
 
 ### Risc PC board input
 
-The 4 MiB ROM read IOMD ID bytes E7 and D4, wrote VREFCR = 01 again and reached opcode E4900000 at PC 0x16B4. The board port at 0x03310000 returns 0x70 for byte and word reads. This follows RPCEmu's iomd_mouse_buttons_read with all three active-low buttons released, VGA selected and 16-bit sound indicated. It is a fixed input value. Host mouse events, video output and audio playback are still pending.
+The 4 MiB ROM read IOMD ID bytes E7 and D4, wrote VREFCR = 01 again and reached opcode E4900000 at PC 0x16B4. The board port at 0x03310000 returns 0x70 for byte and word reads. This follows RPCEmu's iomd_mouse_buttons_read with all three active-low buttons released, VGA selected and 16-bit sound indicated. The Apps test can press Select by clearing bit 6. Host mouse events, video output and audio playback are still pending.
 
 The QEMU regression checks the value loaded into r0 by the observed opcode and a separate byte load. It deliberately probes 0x03310004 to verify the port has not been mapped too broadly. That probe is synthetic.
 
@@ -333,7 +356,7 @@ The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Followin
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, unhandled exceptions or the selected instruction limit. Host keyboard input, live VIDC20 scanout, audio playback and DMA data transfers are still missing. The Desktop test uses scripted guest keystrokes and static BMP captures. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, unhandled exceptions or the selected instruction limit. Host keyboard input, live VIDC20 scanout, audio playback and DMA data transfers are still missing. The Desktop and Apps tests use scripted guest input and static BMP captures. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
