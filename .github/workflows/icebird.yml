@@ -718,7 +718,7 @@ jobs:
           assert len(init)*4 < 0x208
           for i,v in enumerate(init):
               word(i*4,v)
-          code = [0xe5c88000,0xe5d81000,0xe35100ff,0x1afffffe,
+          code = [0xe5c88000,0xe5c80000,0xe5d81000,0xe35100ff,0x1afffffe,
                   0xe5d81bff,0xe35100ff,0x1afffffe,0xe5c88400]
           for i,v in enumerate(code):
               word(0x2d5e8+4*i,v)
@@ -788,7 +788,8 @@ jobs:
           ICEBIRD_BMP=frame.bmp qemu-arm -cpu cortex-a9 dist/icebird net.img 100000 > net.log 2>&1 || rc=$?
           cat net.log
           test "$rc" = 3
-          grep -q 'NET empty W8 addr=0302b000 value=5a pc=0382d5e8' net.log
+          grep -q 'NET empty W8 addr=0302b000 value=00 pc=0382d5e8' net.log
+          grep -q 'NET empty W8 addr=0302b000 value=5a pc=0382d5ec' net.log
           grep -q 'NET empty R8 addr=0302bbff value=ff' net.log
           grep -q 'STOP unmapped write detail=0302b400' net.log
           python3 - <<'PY'
