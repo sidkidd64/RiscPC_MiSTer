@@ -25,16 +25,30 @@ static struct {
     unsigned index, writes, colours, controls, bounds;
 } display;
 
+// Register latches only. No DMA transfers or timer events.
+static uint32_t video_addr[4];
+static uint8_t video_ctrl;
+
 static void video_summary(void)
 {
     if (!display.writes) return;
     fprintf(stderr, "VIDC20 writes=%u colours=%u next=%u\n",
             display.writes, display.colours, display.index);
+    if ((display.raw[0x82] && display.raw[0x85]) &&
+        (display.raw[0x92] && display.raw[0x95])) {
+        unsigned left = display.raw[0x82] & 0x3ffe, right = display.raw[0x85] & 0x3ffe;
+        unsigned top = display.raw[0x92] & 0x1fff, bottom = display.raw[0x95] & 0x1fff;
+        if (right > left && bottom > top)
+            fprintf(stderr, "VIDC20 border window=%ux%u colour=%06x\n",
+                    right-left, bottom-top, display.raw[0x40] & 0xffffff);
+    }
     if (display.bounds == 15) {
         unsigned x0 = display.raw[0x83] & 0x3ffe, x1 = display.raw[0x84] & 0x3ffe;
         unsigned y0 = display.raw[0x93] & 0x1fff, y1 = display.raw[0x94] & 0x1fff;
         if (x1 > x0 && y1 > y0)
             fprintf(stderr, "VIDC20 display window=%ux%u\n", x1-x0, y1-y0);
+        else
+            fprintf(stderr, "VIDC20 no active window H=%u..%u V=%u..%u\n", x0,x1,y0,y1);
     }
 }
 
@@ -99,6 +113,16 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     unsigned reg = a & 0x1fc;
     uint8_t value = (uint8_t)data;
     const char *name = NULL;
+    if (reg >= 0x1d0 && reg <= 0x1dc) {
+        static const char *const labels[] = {"VIDCUR","VIDEND","VIDSTART","VIDINIT"};
+        unsigned slot = (reg - 0x1d0) / 4;
+        if (write)
+            video_addr[slot] = data & (slot == 3 ? 0xfffffff0u : 0x1ffffff0u);
+        if (io_count++ < 32)
+            printf("IOMD %c %s addr=%08x latched=%08x pc=%08x\n",
+                   write ? 'W' : 'R', labels[slot], a, video_addr[slot], current);
+        return video_addr[slot];
+    }
     if (write) {
         switch (reg) {
         case 0x014:
@@ -109,6 +133,10 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         case 0x018: name = "IRQMSKA"; bank_a.mask = value; sync_lines(); break;
         case 0x028: name = "IRQMSKB"; bank_b.mask = value; sync_lines(); break;
         case 0x038: name = "FIQMSK"; bank_f.mask = value; sync_lines(); break;
+        case 0x1e0: name = "VIDCR"; video_ctrl = value; break;
+        // Status and request are read-only. Writes do not acknowledge an IRQ.
+        case 0x1f0: name = "DMAST"; break;
+        case 0x1f4: name = "DMARQ"; break;
         case 0x1f8: name = "DMAMSK"; bank_dma.mask = value; sync_lines(); break;
         case 0x080: name = "ROMCR0"; romctl[0] = value; break;
         case 0x084: name = "ROMCR1"; romctl[1] = value; break;
@@ -127,6 +155,7 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         case 0x030: name = "FIQST"; value = bank_f.status; break;
         case 0x034: name = "FIQRQ"; value = pending(bank_f); break;
         case 0x038: name = "FIQMSK"; value = bank_f.mask; break;
+        case 0x1e0: name = "VIDCR"; value = video_ctrl | 0x50; break;
         case 0x1f0: name = "DMAST"; value = bank_dma.status; break;
         case 0x1f4: name = "DMARQ"; value = pending(bank_dma); break;
         case 0x1f8: name = "DMAMSK"; value = bank_dma.mask; break;
@@ -220,7 +249,7 @@ void writememfl(uint32_t a, uint32_t v)
 uint32_t readmemfb(uint32_t a)
 {
     if (a == BOARD_INPUT) return board_input();
-    if (iomd_bank(a)) return io_access(a, 0, 0);
+    if (iomd_bank(a)) return io_access(a, 0, 0) & 0xff;
     return ((unsigned char *)word(a, 0))[a & 3];
 }
 void writememfb(uint32_t a, uint8_t v)
@@ -303,7 +332,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.8 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.9 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
