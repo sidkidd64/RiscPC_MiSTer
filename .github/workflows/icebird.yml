@@ -1,4 +1,4 @@
-name: Icebird v0.0.6 SA-110 reset tracer
+name: Icebird v0.0.7 SA-110 reset tracer
 on:
   push:
     paths:
@@ -135,8 +135,32 @@ jobs:
           grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
           grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
           grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
+      - name: Check Risc PC board input and exact address decoding
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f0004, 0xe1a01000, 0xe59ff000,
+                           0x03310000, 0x16b4, 0)
+          code = [
+              0xe4900000,  # observed LDR r0,[r0],#0
+              0xe3500070, 0x1afffffe,  # check all 32 bits
+              0xe5d12000,  # LDRB r2,[r1]
+              0xe3520070, 0x1afffffe,
+              0xe5913004]  # next word must remain unmapped
+          struct.pack_into('<%dI' % len(code), rom, 0x16b4, *code)
+          with open('board.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird board.img > board.log 2>&1 || rc=$?
+          cat board.log
+          test "$rc" = 3
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016b4' board.log
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016c0' board.log
+          grep -q 'STOP unmapped read detail=03310004 pc=000016cc' board.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.6-armv7
+          name: icebird-v0.0.7-armv7
           path: dist/
           if-no-files-found: error
