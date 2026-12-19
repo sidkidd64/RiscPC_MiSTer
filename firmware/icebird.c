@@ -53,10 +53,14 @@ static void video_summary(void)
     }
 }
 
+static unsigned empty_reads, empty_writes, vram_writes;
 static void timer_summary(void);
 
 static _Noreturn void stop(const char *why, uint32_t detail)
 {
+    if (empty_reads || empty_writes || vram_writes)
+        fprintf(stderr, "Memory SIMM1 empty reads=%u writes=%u VRAM writes=%u\n",
+                empty_reads, empty_writes, vram_writes);
     timer_summary();
     video_summary();
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
@@ -85,7 +89,11 @@ static uint32_t *word(uint32_t a, int writing)
 {
     if (a < ROM_WINDOW && !writing) return image + a / 4;
     if (a - RAM < 128 * MIB) return main_ram + (a - RAM) / 4;
-    if (a - VRAM < 2 * MIB) return video + (a - VRAM) / 4;
+    // The 2 MiB VRAM is repeated across a 16 MiB aperture.
+    if (a - VRAM < 16 * MIB) {
+        if (writing) ++vram_writes;
+        return video + ((a - VRAM) & (2 * MIB - 1)) / 4;
+    }
     stop(writing ? "unmapped write" : "unmapped read", a);
 }
 // Risc PC IOMD1 bank 0, following RPCEmu mem.c and iomd.c.
@@ -361,8 +369,22 @@ static uint32_t board_input(void)
     return value;
 }
 
+// 128 MiB SIMM0 occupies both 64 MiB banks. SIMM1 is absent.
+// Match RPCEmu's different fallback values for byte and word reads.
+static int empty_simm(uint32_t a, int writing, unsigned width)
+{
+    if (a < 0x18000000u || a >= 0x20000000u) return 0;
+    unsigned *count = writing ? &empty_writes : &empty_reads;
+    if ((*count)++ < 4)
+        printf("SIMM1 empty %c%u addr=%08x pc=%08x\n",
+               writing ? 'W' : 'R', width, a, current);
+    return 1;
+}
+
 uint32_t readmemfl(uint32_t a)
 {
+    a &= 0x1fffffffu; // IOMD1 decodes 29 physical address bits.
+    if (empty_simm(a, 0, 32)) return 0;
     if (a == BOARD_INPUT) return board_input();
     return iomd_bank(a) ? io_access(a, 0, 0) : *word(a, 0);
 }
@@ -411,6 +433,8 @@ static void video_write(uint32_t a, uint32_t v)
 
 void writememfl(uint32_t a, uint32_t v)
 {
+    a &= 0x1fffffffu; // IOMD1 decodes 29 physical address bits.
+    if (empty_simm(a, 1, 32)) return;
     if ((a & 0xffc00000u) == 0x03400000u) {
         video_write(a, v);
         return;
@@ -420,12 +444,16 @@ void writememfl(uint32_t a, uint32_t v)
 }
 uint32_t readmemfb(uint32_t a)
 {
+    a &= 0x1fffffffu; // IOMD1 decodes 29 physical address bits.
+    if (empty_simm(a, 0, 8)) return 0xff;
     if (a == BOARD_INPUT) return board_input();
     if (iomd_bank(a)) return io_access(a, 0, 0) & 0xff;
     return ((unsigned char *)word(a, 0))[a & 3];
 }
 void writememfb(uint32_t a, uint8_t v)
 {
+    a &= 0x1fffffffu; // IOMD1 decodes 29 physical address bits.
+    if (empty_simm(a, 1, 8)) return;
     if (iomd_bank(a)) io_access(a, 1, v);
     else ((unsigned char *)word(a, 1))[a & 3] = v;
 }
@@ -545,7 +573,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.13 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.14 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
