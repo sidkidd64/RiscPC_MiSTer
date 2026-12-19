@@ -32,6 +32,51 @@ static struct {
 static uint32_t video_addr[4];
 static uint8_t video_ctrl;
 
+// Diagnostic snapshot of linear indexed VRAM, independent of DMA timing.
+static void preview(void)
+{
+    const char *path = getenv("ICEBIRD_BMP");
+    unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
+    fprintf(stderr, "VIDC20 CTRL=%08x VIDCR=%02x INIT=%08x START=%08x END=%08x\n",
+            ctrl, (unsigned)video_ctrl, video_addr[3], video_addr[2], video_addr[1]);
+    if (!path || !*path) return;
+    unsigned w = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
+    unsigned h = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
+    unsigned bpp = 1u << format, init = video_addr[3] & 0x1fffffffu;
+    unsigned offset = init & (2 * MIB - 1);
+    unsigned end = (video_addr[1] & 0xffffff) + 2048;
+    if (!ctrl || display.bounds != 15 || !w || w > 2048 || !h || h > 2048 ||
+        format > 3 || (w * bpp) % 8 || init - VRAM >= 16 * MIB ||
+        offset + w*h*bpp/8 > 2*MIB || (init & 0xffffff) + w*h*bpp/8 > end) {
+        fprintf(stderr, "BMP skipped: need linear indexed VRAM with valid bounds\n");
+        return;
+    }
+    unsigned stride = (3*w + 3) & ~3u, size = 54 + stride*h;
+    uint8_t header[54] = {'B','M',[10]=54,[14]=40,[26]=1,[28]=24};
+    // Like the guest memory helpers, this targets little-endian hosts.
+    memcpy(header+2, &size, 4);
+    memcpy(header+18, &w, 4);
+    memcpy(header+22, &h, 4);
+    FILE *f = fopen(path, "wbx");
+    if (!f) { perror("BMP create"); return; }
+    int ok = fwrite(header, 1, 54, f) == 54;
+    const unsigned char *src = (const unsigned char *)video + offset;
+    uint8_t row[3*2048] = {0};
+    for (unsigned y = h; ok && y--;) {
+        for (unsigned x = 0; x < w; ++x) {
+            unsigned bit = (y*w+x)*bpp;
+            unsigned idx = (src[bit/8] >> (bit%8)) & ((1u << bpp)-1);
+            uint32_t rgb = display.palette[idx];
+            row[3*x] = rgb >> 16;
+            row[3*x+1] = rgb >> 8;
+            row[3*x+2] = rgb;
+        }
+        ok = fwrite(row, 1, stride, f) == stride;
+    }
+    if (fclose(f) || !ok) fprintf(stderr, "BMP incomplete: %s\n", path);
+    else fprintf(stderr, "BMP preview %ux%u %ubpp path=%s\n", w,h,bpp,path);
+}
+
 static void video_summary(void)
 {
     if (!display.writes) return;
@@ -125,6 +170,7 @@ static _Noreturn void stop(const char *why, uint32_t detail)
     vram_summary();
     timer_summary();
     video_summary();
+    if (display.writes) preview();
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
     fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%u\n",
             why, detail, current, steps);
@@ -665,9 +711,21 @@ void writememfl(uint32_t a, uint32_t v)
         track_store(a, v, 4);
     }
 }
+// Pinned RPCEmu network podule byte decode. No card is installed.
+static int empty_network(uint32_t a, int writing, unsigned value)
+{
+    static unsigned logs;
+    if ((a & 0xfffff400u) != 0x0302b000u) return 0;
+    if (logs++ < 12)
+        printf("NET empty %c8 addr=%08x value=%02x pc=%08x\n",
+               writing ? 'W' : 'R', a, value, current);
+    return 1;
+}
+
 uint32_t readmemfb(uint32_t a)
 {
     a = physical(a, 1);
+    if (empty_network(a, 0, 0xff)) return 0xff;
     if (empty_simm(a, 0, 8)) return 0xff;
     if (a - SIO_BASE < 0x2000) return superio(a, 0, 0);
     if (a == BOARD_INPUT) return board_input();
@@ -677,6 +735,7 @@ uint32_t readmemfb(uint32_t a)
 void writememfb(uint32_t a, uint8_t v)
 {
     a = physical(a, 2);
+    if (empty_network(a, 1, v)) return;
     if (empty_simm(a, 1, 8)) return;
     if (a - SIO_BASE < 0x2000) {
         superio(a, 1, v);
@@ -860,7 +919,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.22 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.23 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
