@@ -1,4 +1,4 @@
-name: Icebird v0.0.27 SA-110 reset tracer
+name: Icebird v0.0.28 SA-110 reset tracer
 on:
   push:
     paths:
@@ -917,6 +917,26 @@ jobs:
           for i,v in enumerate(code):
               word(0x10f364+4*i,v)
           open('mouse.img','wb').write(rom)
+          # Extend the mouse ROM's translations with the 0x033 I/O section.
+          del init[-3:]
+          lit(8,0x10024000+0x33*4)
+          lit(9,0x03300412)
+          init.append(0xe5889000)
+          lit(10,0x033a0000)
+          lit(11,0x033afffc)
+          lit(0,0x123456a5)
+          lit(3,0x03936ab8)
+          init.extend([0xee017f10,0xe1a00000,0xe1a0f003])
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5ca0000, # observed STRB r0,[r10]
+                  0xe5da1000,0xe35100ff,0x1afffffe,
+                  0xe58b0000,0xe59b1000,0xe3510000,0x1afffffe,
+                  0xe5cb0003,0xe5db1003,0xe35100ff,0x1afffffe]
+          for name,probe in [('below',0xe55a1001),('above',0xe5db1004)]:
+              for i,v in enumerate(code+[probe]):
+                  word(0x136ab8+4*i,v)
+              open('io033a-'+name+'.img','wb').write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird gap.img 100000 > gap.log 2>&1 || rc=$?
@@ -1004,8 +1024,23 @@ jobs:
           grep -q 'IOMD R MOUSEY addr=032000a4 value=8001' mouse.log
           grep -q 'IOMD R MOUSEY addr=032000a4 value=00dc' mouse.log
           grep -q 'STOP unsupported IOMD read detail=032001fc pc=0390f3bc' mouse.log
+      - name: Replay translated STRB at 0x03936ab8 and guard both 033A boundaries
+        run: |
+          for probe in below above; do
+            rc=0
+            log="io033a-$probe.log"
+            qemu-arm -cpu cortex-a9 dist/icebird "io033a-$probe.img" 100000 > "$log" 2>&1 || rc=$?
+            cat "$log"
+            test "$rc" = 3
+            grep -q 'IO033A empty W8 addr=033a0000 value=000000a5 pc=03936ab8' "$log"
+            grep -q 'IO033A empty W32 addr=033afffc value=123456a5' "$log"
+            grep -q 'IO033A empty R32 addr=033afffc value=00000000' "$log"
+            grep -q 'IO033A empty R8 addr=033affff value=000000ff' "$log"
+          done
+          grep -q 'STOP unmapped read detail=0339ffff pc=03936ae8' io033a-below.log
+          grep -q 'STOP unmapped read detail=033b0000 pc=03936ae8' io033a-above.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.27-armv7
+          name: icebird-v0.0.28-armv7
           path: dist/
           if-no-files-found: error
