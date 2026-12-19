@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.17 — SA-110 reset tracer
+## v0.0.18 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.17-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.18-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -26,9 +26,15 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
 
+### Extended boot trace and VRAM coverage
+
+The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 100000000. For example, append `100000` to reproduce the previous budget. Progress is printed every million instructions.
+
+At a diagnostic stop, the VRAM range shows the inclusive lowest and highest physical bytes written after folding mirrors. It may contain gaps. The unique byte count excludes repeated writes. The nonzero byte count reflects the final contents of those touched bytes. W32 and W8 count individual word and byte stores, including repeats. Zero stores count writes of a zero value. No pixel format or visible image is inferred from these counts.
+
 ### IRQ delivery
 
-On MiSTer v0.0.16 sent FF to KBDDAT and stopped at step 30,001 with 1,782 VRAM writes. RPCEmu passes 0x1C to its exception hook for IRQ, then fetches at 0x18. The timing suggests a keyboard reply. Check the first IRQ entry for masked source B=80 and look for the KBDDAT read.
+On MiSTer v0.0.16 sent FF to KBDDAT and stopped at step 30,001 with 1,782 VRAM writes. RPCEmu passes 0x1C to its exception hook for IRQ, then fetches at 0x18. The v0.0.17 MiSTer trace confirmed B=80, a branch at vector 0x18 and a KBDDAT read of AA at PC 0x03812048 that dropped the IRQ line.
 
 The tracer now allows RPCEmu to enter IRQ mode and logs the first twelve entries. The QEMU regression installs a small-page IRQ handler in RAM, reads the keyboard reply to clear the interrupt and returns to translated ROM with SUBS pc,lr,#4.
 
@@ -118,7 +124,7 @@ The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Followin
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, exceptions other than IRQ, SWI, FPA or 100,000 instructions. No host keyboard input, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, exceptions other than IRQ, SWI, FPA or the selected instruction limit. No host keyboard input, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
