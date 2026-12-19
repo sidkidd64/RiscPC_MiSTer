@@ -1,4 +1,4 @@
-name: Icebird v0.0.13 SA-110 reset tracer
+name: Icebird v0.0.14 SA-110 reset tracer
 on:
   push:
     paths:
@@ -393,8 +393,53 @@ jobs:
           grep -q 'T0 reload=001f .*expiries=8' timers.log
           grep -q 'T1 reload=0102 .*expiries=1' timers.log
           grep -q 'STOP unsupported IOMD read detail=032001fc' timers.log
+      - name: Replay the empty SIMM1 probe and verify RAM isolation and VRAM aliases
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          literals = {0:0x18000000, 1:0x10000000, 3:0x17fffffc, 4:0x1ffffffc,
+                      5:0x02000000, 6:0x02200000, 7:0x30000000, 15:0x15d90}
+          for i,(reg,value) in enumerate(literals.items()):
+              put(4*i,[0xe59f0078 | reg << 12])
+              put(128+4*i,[value])
+          code = [0xe4902000, 0xe3520000, 0x1afffffe]
+          def write(reg, value, byte=False):
+              code.extend([0xe3a02000 | value, (0xe5c02000 if byte else 0xe5802000) | reg << 16])
+          def check(reg, value, byte=False):
+              code.extend([(0xe5d02000 if byte else 0xe5902000) | reg << 16,
+                           0xe3520000 | value, 0x1afffffe])
+          write(1,42)
+          write(3,77)
+          for reg in (0,4):
+              write(reg,99)
+              write(reg,55,True)
+              check(reg,0)
+              check(reg,255,True)
+          check(1,42)
+          check(3,77)
+          check(7,42)
+          write(5,93)
+          check(6,93)
+          write(6,65,True)
+          check(5,65)
+          code.append(0xe5912000)
+          code.extend([0xe3a00401,0xe5902000])  # deliberate unmapped read at 0x01000000
+          put(0x15d90,code)
+          with open('simm.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird simm.img > simm.log 2>&1 || rc=$?
+          cat simm.log
+          test "$rc" = 3
+          grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
+          grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
+          grep -q 'STOP unmapped read detail=01000000' simm.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.13-armv7
+          name: icebird-v0.0.14-armv7
           path: dist/
           if-no-files-found: error
