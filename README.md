@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.20 — SA-110 reset tracer
+## v0.0.21 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.20-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.21-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,14 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Guest SWI dispatch
+
+The v0.0.20 MiSTer run wrote F0 to the button port and reached EF02001D at 0x03809D04 after 68,725,452 steps. This is [OS_Heap](https://www.riscos.com/support/developers/prm_index/numswilist.html) with the [X bit](https://www.riscos.com/support/developers/prm/swis.html) set. Use the 100 million step command below and report from the first SWI entry through STOP.
+
+SWIs enter the guest supervisor vector at 0x08 via RPCEmu. The ROM implements the service. The first twelve calls log the SWI number, argument registers and vector fetch. The first resume line means the tracer observed the following instruction in the original CPU mode. It does not establish that the call succeeded. The cpsr field is RPCEmu's raw register 16. In 26-bit modes live flags reside in R15. There is no host SWI passthrough.
+
+The synthetic QEMU regression installs a short handler in translated RAM that returns 42 and changes flags before MOVS pc,lr. It checks the return address, restored Z flag, conditional execution and dispatch of both X and ordinary SWIs. It does not exercise the proprietary ROM's heap implementation.
 
 ### Board port byte write
 
@@ -142,7 +150,7 @@ The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Followin
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, exceptions other than IRQ, SWI, FPA or the selected instruction limit. No host keyboard input, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch supports ROM, RAM and VRAM. The harness stops at unsupported accesses, MMU faults, exceptions other than IRQ and SWI, FPA or the selected instruction limit. No host keyboard input, VIDC20 scanout, DMA or desktop boot yet. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
