@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Icebird reset tracer. Only use trusted ROMs. No host SWI passthrough.
+#include <stdarg.h>
+#include "rpcemu.h"
+#include "arm.h"
+#include "arm_common.h"
+#include "cp15.h"
+#include "mem.h"
+
+#define MIB (1024u * 1024u)
+#define RAM 0x10000000u
+#define VRAM 0x02000000u
+static uint32_t *image, *main_ram, *video;
+static unsigned steps, current;
+static uintptr_t slow[1u << 20];
+uintptr_t *vraddrl = slow, *vwaddrl = slow;
+int mmu, memmode, debugger_hook_active;
+
+static _Noreturn void stop(const char *why, uint32_t detail)
+{
+    fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%u\n",
+            why, detail, current, steps);
+    exit(3);
+}
+
+void fatal(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    exit(4);
+}
+void rpclog(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
+static uint32_t *word(uint32_t a, int writing)
+{
+    if (a < ROMSIZE && !writing) return image + a / 4;
+    if (a - RAM < 128 * MIB) return main_ram + (a - RAM) / 4;
+    if (a - VRAM < 2 * MIB) return video + (a - VRAM) / 4;
+    stop(writing ? "unmapped write" : "unmapped read", a);
+}
+uint32_t readmemfl(uint32_t a) { return *word(a, 0); }
+void writememfl(uint32_t a, uint32_t v) { *word(a, 1) = v; }
+uint32_t readmemfb(uint32_t a) { return ((unsigned char *)word(a, 0))[a & 3]; }
+void writememfb(uint32_t a, uint8_t v) { ((unsigned char *)word(a, 1))[a & 3] = v; }
+const uint32_t *getpccache(uint32_t a)
+{
+    // RPCEmu indexes the returned pointer with the absolute PC.
+    if (a >= ROMSIZE) stop("fetch outside ROM", a);
+    return image;
+}
+void mem_set_privilege(int priv) { memmode = priv; }
+uint32_t cp15_read(uint32_t op)
+{
+    if ((op & 0x00ef00ef) == 0) return 0x4401a102;
+    if ((op & 0x00ef00ef) == 0x10000) return 0x70;
+    stop("CP15 read", op);
+}
+void cp15_write(uint32_t op, uint32_t value)
+{
+    fprintf(stderr, "CP15 value=%08x\n", value);
+    stop("CP15 write", op);
+}
+int opSWI(uint32_t op) { stop("SWI", op); }
+void fpaopcode(uint32_t op) { stop("FPA", op); }
+int debugger_bad_mode(uint32_t mode, uint32_t pc) { stop("CPU mode", mode); }
+void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
+{
+    stop("exception vector", vector);
+}
+void debugger_after_instruction(uint32_t pc, uint32_t op) {}
+void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) {}
+int debugger_instruction_hook(uint32_t pc, uint32_t op)
+{
+    current = pc;
+    if (steps < 16) printf("%06u PC=%08x OP=%08x\n", steps, pc, op);
+    steps++;
+    return 0;
+}
+
+static void load_rom(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); exit(1); }
+    size_t n = fread(image, 1, ROMSIZE, f);
+    if ((n != 2*MIB && n != 4*MIB && n != ROMSIZE) ||
+        fgetc(f) != EOF || ferror(f))
+        fatal("Expected one raw little-endian 2, 4 or 8 MiB ROM\n");
+    fclose(f);
+    for (size_t i = n; i < ROMSIZE; i += n)
+        memcpy((char *)image + i, image, n);
+    printf("ROM: %zu MiB\n", n / MIB);
+}
+
+int main(int argc, char **argv)
+{
+    static const uint32_t test[] = {
+        0xe3a00028, 0xe2800002, // r0 = 40 + 2
+        0xe3a01201, 0xe5810000, // store to RAM
+        0xe5912000, 0xe3a03402, // reload, r3 = VRAM
+        0xe5832000, 0xe5934000, // copy to VRAM, reload
+        0xee105f10,             // MRC p15,0,r5,c0,c0,0
+        0xeafffffe              // spin
+    };
+    if (argc != 2) { fprintf(stderr, "Usage: %s --selftest | ROM\n", argv[0]); return 1; }
+    int self = !strcmp(argv[1], "--selftest");
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    image = calloc(1, ROMSIZE);
+    main_ram = calloc(1, 128*MIB);
+    video = calloc(1, 2*MIB);
+    if (!image || !main_ram || !video) fatal("Allocation failed\n");
+    memset(slow, 0xff, sizeof slow);
+    if (self) memcpy(image, test, sizeof test);
+    else load_rom(argv[1]);
+    arm_init();
+    prog32 = 1;
+    arm_reset(CPUModel_SA110);
+    debugger_hook_active = 1;
+    puts("Icebird v0.0.3 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    for (int i = 0; i < (self ? 1 : 500); ++i)
+        if (arm_exec() != 200) stop("early return", current);
+    if (!self) stop("instruction limit", PC);
+    if (steps != 200 || PC != 36 || !arm.arch_v4 || main_ram[0] != 42 ||
+        video[0] != 42 || arm.reg[4] != 42 || arm.reg[5] != 0x4401a102)
+        fatal("Self-test failed: steps=%u pc=%08x r4=%08x r5=%08x\n",
+              steps, PC, arm.reg[4], arm.reg[5]);
+    puts("PASS: 200 instructions, RAM -> VRAM = 42, CP15 ID = 4401a102");
+    free(image); free(main_ram); free(video);
+    return 0;
+}
