@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.22 — SA-110 reset tracer
+## v0.0.23 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.22-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.23-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,18 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Empty network slot and optional VRAM preview
+
+The v0.0.22 MiSTer run configured the 665GT, recorded 212 SWI entries and stopped at step 70,729,920 on STRB r8,[r8] (E5C88000). The destination was 0x0302B000. The [RPCEmu byte read decoder](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/mem.c) identifies an empty network podule. Icebird returns FF and discards byte writes at 0x0302B000–0x0302B3FF and 0x0302B800–0x0302BBFF. Other unmapped accesses still stop.
+
+To request a local BMP at the diagnostic stop, choose an unused filename:
+
+```sh
+ICEBIRD_BMP=/media/fat/icebird23.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
+
+The optional preview uses VIDINIT, display bounds and palette for tightly packed linear 1/2/4/8 bpp VRAM up to 2048 pixels per axis. The export skips unsupported modes or wrapping buffers and never replaces an existing file. It omits DMA timing, blanking, cursor, border and aspect correction. It may show memory even when video output is disabled. Keep previews local. Report the first NET line and the final VIDC20, BMP and STOP lines.
 
 ### StrongARM Risc PC Super I/O configuration
 
