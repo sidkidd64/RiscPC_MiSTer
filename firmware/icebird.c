@@ -798,6 +798,97 @@ static uint8_t parallel_io(unsigned port, int write, uint8_t v)
     return v;
 }
 
+// Two detached 16550s. Transmission completes immediately. Only COM1
+// drives the Risc PC serial interrupt, gated by OUT2 and the IOMD mask.
+struct uart {
+    uint8_t dll, dlm, ier, lcr, mcr, scr, fifo, tx_pending, overrun;
+    uint8_t rx[16], head, count;
+};
+static unsigned uart_reason(const struct uart *u)
+{
+    if ((u->ier & 4) && u->overrun) return 6;
+    if ((u->ier & 1) && u->count) return 4;
+    if ((u->ier & 2) && u->tx_pending) return 2;
+    return 1;
+}
+
+static uint8_t uart_io(unsigned port, int write, uint8_t v)
+{
+    static struct uart uart[2] = {{.dll=12}, {.dll=12}};
+    static unsigned logs;
+    unsigned n = port >= 0x3f8 ? 0 : 1;
+    struct uart *u = &uart[n];
+    unsigned reg = port & 7;
+    int dlab = u->lcr & 0x80;
+    if (write) {
+        switch (reg) {
+        case 0:
+            if (dlab) { u->dll = v; break; }
+            if (u->mcr & 0x10) {
+                if (u->count == (u->fifo ? 16 : 1)) u->overrun = 1;
+                else {
+                    u->rx[(u->head + u->count) & 15] = v;
+                    ++u->count;
+                }
+            }
+            u->tx_pending = !!(u->ier & 2);
+            break;
+        case 1:
+            if (dlab) { u->dlm = v; break; }
+            if (!(v & 2)) u->tx_pending = 0;
+            else if (!(u->ier & 2)) u->tx_pending = 1;
+            u->ier = v & 15;
+            break;
+        case 2:
+            if ((v & 2) || u->fifo != (v & 1))
+                u->head = u->count = u->overrun = 0;
+            u->fifo = v & 1;
+            break;
+        case 3: u->lcr = v; break;
+        case 4: u->mcr = v & 31; break;
+        case 7: u->scr = v; break;
+        }
+    } else {
+        switch (reg) {
+        case 0:
+            if (dlab) v = u->dll;
+            else if (u->count) {
+                v = u->rx[u->head];
+                u->head = (u->head + 1) & 15;
+                --u->count;
+            } else v = 0;
+            break;
+        case 1: v = dlab ? u->dlm : u->ier; break;
+        case 2:
+            v = uart_reason(u);
+            if (v == 2) u->tx_pending = 0;
+            if (u->fifo) v |= 0xc0;
+            break;
+        case 3: v = u->lcr; break;
+        case 4: v = u->mcr; break;
+        case 5:
+            v = 0x60 | !!u->count | (u->overrun << 1);
+            u->overrun = 0;
+            break;
+        case 6:
+            v = (u->mcr & 0x10) ? ((u->mcr & 2) << 3) |
+                ((u->mcr & 1) << 5) | ((u->mcr & 12) << 4) : 0;
+            break;
+        case 7: v = u->scr; break;
+        }
+    }
+    if (!n) {
+        if ((u->mcr & 8) && uart_reason(u) != 1) bank_b.status |= IOMD_IRQB_SERIAL;
+        else bank_b.status &= ~IOMD_IRQB_SERIAL;
+        sync_lines();
+    }
+    if (logs++ < 48)
+        printf("COM%u %c port=%03x value=%02x pc=%08x dlab=%u IRQB=%02x\n",
+               n+1, write ? 'W' : 'R', port, (unsigned)v, current,
+               (unsigned)!!dlab, (unsigned)bank_b.status);
+    return v;
+}
+
 static uint8_t superio(uint32_t a, int write, uint8_t v)
 {
     static uint8_t regs[16] = {0x3b, 0x9e, 0xdc, 0x78, [6] = 0xff,
@@ -805,6 +896,11 @@ static uint8_t superio(uint32_t a, int write, uint8_t v)
     enum { NORMAL, KEY, CONFIG };
     static unsigned mode, index, logs;
     unsigned port = (a - SIO_BASE) >> 2;
+    if ((port & 0x6f8u) == 0x2f8u) {
+        if (write && mode == KEY) mode = NORMAL;
+        if (write && mode == CONFIG) return 0;
+        return uart_io(port, write, v);
+    }
     // Only the four 8-port groups at 278, 378, 678 and 778.
     if ((port & 0x2f8u) == 0x278u) {
         if (write && mode == KEY) mode = NORMAL;
@@ -1202,7 +1298,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.31 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.32 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
