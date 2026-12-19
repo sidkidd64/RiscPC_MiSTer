@@ -16,6 +16,8 @@
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
 static unsigned gap_reads, steps, current, last_op, irq_entries;
+static unsigned fpa_traps, fpa_pending, fpa_resume, fpa_mode;
+static int watch_fpa;
 static unsigned swi_entries, swi_pending, first_swi_resume, first_swi_mode;
 static int watch_first_swi;
 static uintptr_t slow[1u << 20];
@@ -182,6 +184,8 @@ static _Noreturn void stop(const char *why, uint32_t detail)
                 empty_reads, empty_writes, vram_writes);
     fprintf(stderr, "RAM W32=%u W8=%u zero32=%u unique_words=%u last_pa=%08x last_pc=%08x\n",
             ram_w32, ram_w8, ram_zero32, ram_words, ram_last, ram_pc);
+    if (fpa_traps)
+        fprintf(stderr, "FPA traps=%u first_resume_seen=%u\n", fpa_traps, !watch_fpa);
     if (swi_entries)
         fprintf(stderr, "SWI entries=%u first_resume_seen=%u\n", swi_entries, !watch_first_swi);
     if (gap_reads) fprintf(stderr, "GAP reads=%u\n", gap_reads);
@@ -1033,11 +1037,25 @@ int opSWI(uint32_t op)
     exception(SUPERVISOR, 0x0c, 4);
     return 0;
 }
-void fpaopcode(uint32_t op) { stop("FPA", op); }
+// No external FPA fitted. Let guest software handle the missing coprocessor.
+void fpaopcode(uint32_t op)
+{
+    if (++fpa_traps == 1) {
+        fpa_resume = current + 4;
+        fpa_mode = arm.mode;
+        watch_fpa = 1;
+    }
+    if (fpa_traps <= 12)
+        printf("FPA trap=%u op=%08x pc=%08x mode=%02x vector=00000004\n",
+               fpa_traps, op, current, arm.mode);
+    fpa_pending = 1;
+    arm_exception_undefined();
+}
 int debugger_bad_mode(uint32_t mode, uint32_t pc) { stop("CPU mode", mode); }
 void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
 {
     // RPCEmu passes vector + 4 before switching modes and saving LR/SPSR.
+    if (mode == UNDEFINED && vector == 8 && fpa_pending) return;
     if (mode == SUPERVISOR && vector == 0x0c && swi_pending) return;
     if (mode == IRQ && vector == 0x1c && (arm.event & 1)) {
         if (++irq_entries <= 12)
@@ -1054,6 +1072,16 @@ void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) 
 int debugger_instruction_hook(uint32_t pc, uint32_t op)
 {
     if (steps && steps % 100 == 0) tick_timers();
+    if (fpa_pending) {
+        fpa_pending = 0;
+        if (fpa_traps <= 12)
+            printf("FPA fetch pc=%08x op=%08x lr=%08x mode=%02x\n",
+                   pc, op, arm.reg[14], arm.mode);
+    }
+    if (watch_fpa && pc == fpa_resume && arm.mode == fpa_mode) {
+        watch_fpa = 0;
+        printf("FPA first resume pc=%08x r4=%08x mode=%02x\n", pc, arm.reg[4], arm.mode);
+    }
     if (swi_pending) {
         swi_pending = 0;
         if (swi_entries <= 12)
@@ -1121,7 +1149,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.29 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.30 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
