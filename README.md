@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.25 — SA-110 reset tracer
+## v0.0.26 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.25-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.26-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,18 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Timer IRQ and IOMD request banks
+
+The v0.0.25 MiSTer run recorded 1,024 gap reads and 2,551 SWIs. The second IRQ showed A=20 (timer 0) and reached conditional LDRB at PC 0x01F017A4, reading IRQRQD at 0x03200074. The preview remained black. Nonzero VRAM data started at 0x02028000.
+
+The [pinned RPCEmu model](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/iomd.c) labels banks C and D as ARM7500/FE but exposes their request registers on the Risc PC path too. Icebird starts C and D with status 00 and 18, respectively, and masks both off. Request reads apply the mask. D request writes leave the event levels unchanged. Icebird recomputes the IRQ line immediately on D mask writes. No new external event sources are simulated.
+
+Run with a fresh preview filename and report from IRQ entry=2 through STOP.
+
+```sh
+ICEBIRD_BMP=/media/fat/icebird26.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
 
 ### Data reads between ROM and VRAM
 
@@ -178,7 +190,7 @@ The QEMU regression checks the value loaded into r0 by the observed opcode and a
 
 The 4 MiB ROM on MiSTer wrote VREFCR = 01 at PC 0x15D8 and read IRQSTA at PC 0x15E8. The expected initial status is 0x90 (power-on reset 0x10 and permanent force bit 0x80). All masks start at zero. IRQRQA reads return masked status. Writing ones clears the corresponding status bits except the force bit.
 
-The tracer models status, request and mask registers for IRQA, IRQB, FIQ and DMA. In the IOMD log, lines=0 means neither CPU line is asserted, 1 means IRQ, 2 means FIQ and 3 means both. These are line levels before the CPU's own interrupt masks. FIQ still stops the tracer. The synthetic regression recreates the two observed accesses and then exercises acknowledgement and masking with test instructions.
+The tracer models status, request and mask registers for IRQA, IRQB, IRQC, IRQD, FIQ and DMA. In the IOMD log, lines=0 means neither CPU line is asserted, 1 means IRQ, 2 means FIQ and 3 means both. These are line levels before the CPU's own interrupt masks. FIQ still stops the tracer. The synthetic regression recreates the two observed accesses and then exercises acknowledgement and masking with test instructions.
 
 ### IOMD reset registers
 
