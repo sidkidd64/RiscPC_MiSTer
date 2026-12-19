@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.8 — SA-110 reset tracer
+## v0.0.9 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.8-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.9-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -26,9 +26,15 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
 
+### DMA register writes and border-only video
+
+The 4 MiB ROM sent 29 VIDC20 commands and reached STRB r12,[r12,#0x1F4] at PC 0x1553C. Following RPCEmu, writes to DMAST and DMARQ are logged and ignored. They neither change DMAMSK nor acknowledge an interrupt. VIDCUR, VIDEND, VIDSTART, VIDINIT and VIDCR support register readback with IOMD masks. The tracer does not transfer video data.
+
+The observed border spans 768−128 by 513−33, or 640 by 480. The vertical display end (32) precedes its start (33), so RPCEmu would show only the border. The last border colour was 0x707070. A later trace may program different bounds. The QEMU regression replays these bounds and the observed store, adds synthetic readback tests and deliberately stops on 0x032001FC.
+
 ### VIDC20 command trace
 
-On the DE10-Nano the 4 MiB ROM reached STRNE r0,[r1],#0 at PC 0x16C8 with a write to 0x03400000. The previous trace did not record r0. The destination alone cannot identify the command.
+On the DE10-Nano the 4 MiB ROM reached STRNE r0,[r1],#0 at PC 0x16C8 with a write to 0x03400000. The v0.0.7 trace did not record r0. The destination alone cannot identify the command.
 
 Following [RPCEmu's decoder](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/vidc20.c), word stores in 0x03400000–0x037FFFFF select registers through the data word. The tracer logs the first 64 control and four palette data writes, tracks the palette index and stores raw register values. At a stop, it reports counts and a display window if all four display bounds form a valid rectangle. This is diagnostic state only. It does not generate pixels, sound or timing events.
 
