@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.9 — SA-110 reset tracer
+## v0.0.10 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.9-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.10-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,12 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### IOMD I/O timing and external DMA control
+
+The 4 MiB ROM on MiSTer advanced past DMARQ and set both ROM control registers to 0x02 and VREFCR to 0x41. At PC 0x155A8 it issued STRB r0,[r12,#0xC4] with value 0x14. The tracer now stores the low byte of writes to IOTCR (0x032000C4), ECTCR (0x032000C8) and DMAEXT (0x032000CC) independently, following the original Risc PC variant in RPCEmu. These registers support readback only in terms of device behaviour. Bus wait states and external DMA transfers are still pending.
+
+The regression reconstructs the last four observed stores and adds synthetic writes to ECTCR and DMAEXT. The guest verifies all three registers and VREFCR using both word and byte loads before deliberately stopping at 0x032001FC.
 
 ### DMA register writes and border-only video
 
