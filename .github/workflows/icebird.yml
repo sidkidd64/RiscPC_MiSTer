@@ -1,4 +1,4 @@
-name: Icebird v0.0.7 SA-110 reset tracer
+name: Icebird v0.0.8 SA-110 reset tracer
 on:
   push:
     paths:
@@ -159,8 +159,35 @@ jobs:
           grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016b4' board.log
           grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016c0' board.log
           grep -q 'STOP unmapped read detail=03310004 pc=000016cc' board.log
+      - name: Replay conditional VIDC20 store and check palette wrap and display bounds
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x03400000, 0x2000, 0x16c0)
+          words = [0x100000ff, 0x00112233, 0x00445566,
+                   0x83000020, 0x840002a0, 0x93000010, 0x940001f0, 0xe0000060]
+          code = [0xe4920004, 0xe3500000, 0x14810000]  # STRNE at 0x16c8
+          code += [0xe4920004, 0xe5810000] * (len(words)-1)
+          code += [0xe5913000]  # port is write-only
+          for addr, data in [(0x16c0, code), (0x2000, words)]:
+              struct.pack_into('<%dI' % len(data), rom, addr, *data)
+          with open('video.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird video.img > video.log 2>&1 || rc=$?
+          cat video.log
+          test "$rc" = 3
+          grep -q 'VIDC20 W PALADDR addr=03400000 value=100000ff pc=000016c8' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00112233 .*index=255' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00445566 .*index=0' video.log
+          grep -q 'VIDC20 writes=8 colours=2 next=1' video.log
+          grep -q 'VIDC20 display window=640x480' video.log
+          grep -q 'STOP unmapped read detail=03400000' video.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.7-armv7
+          name: icebird-v0.0.8-armv7
           path: dist/
           if-no-files-found: error
