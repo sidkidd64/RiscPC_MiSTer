@@ -1,4 +1,4 @@
-name: Icebird v0.0.25 SA-110 reset tracer
+name: Icebird v0.0.26 SA-110 reset tracer
 on:
   push:
     paths:
@@ -900,8 +900,74 @@ jobs:
           grep -q 'GAP R8 va=01ffffff pa=01ffffff value=000000ff' gap.log
           grep -q 'GAP reads=3' gap.log
           grep -q 'STOP unmapped write detail=01000020 pc=03816bb0' gap.log
+      - name: Replay IRQRQD in a translated timer IRQ handler
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4<<20)
+          def word(a,v):
+              struct.pack_into('<I',rom,a,v)
+          word(0,0xea00003e) # start at 0x100
+          word(0x18,0xe1a0f004) # IRQ vector to translated handler
+          code = []
+          def lit(r,v):
+              word(0x100+4*len(code)+0x208,v)
+              code.append(0xe59f0200 | r<<12)
+          for slot,desc in [(0,0x402),(0x1f,0x00100402),(0x32,0x03200412)]:
+              lit(0,0x10024000+slot*4)
+              lit(1,desc)
+              code.append(0xe5801000)
+          lit(0,0x10024000)
+          lit(1,1)
+          code.extend([0xee020f10,0xee031f10])
+          lit(3,0x03200000)
+          lit(4,0x01f017a0)
+          lit(7,0x127d)
+          code.extend([0xee017f10,0xe1a00000,0xe1a00000])
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c31000|reg])
+          def check(reg,v):
+              code.extend([0xe5d30000|reg,0xe3500000|v,0x1afffffe])
+          write(0x40,4)
+          write(0x44,0)
+          write(0x48,0)
+          write(0x18,0x20)
+          code.extend([0xe321f053,0xe3a06000,0xe3560001,0x1afffffd,
+                       0xe593007c]) # intentional unsupported read after return
+          for i,v in enumerate(code):
+              word(0x100+4*i,v)
+          code = [0xe1530003,0x05d30074,0xe3500000,0x1afffffe]
+          check(0x14,0x20)
+          write(0x14,0x20)
+          check(0x14,0)
+          check(0x70,0x18)
+          write(0x78,8)
+          check(0x74,8)
+          write(0x74,8)
+          check(0x74,8)
+          write(0x78,0)
+          check(0x74,0)
+          write(0x68,255)
+          check(0x68,255)
+          check(0x60,0)
+          check(0x64,0)
+          code.extend([0xe3a06001,0xe25ef004])
+          for i,v in enumerate(code):
+              word(0x1017a0+4*i,v)
+          open('irqd.img','wb').write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird irqd.img 100000 > irqd.log 2>&1 || rc=$?
+          cat irqd.log
+          test "$rc" = 3
+          grep -q 'IRQ entry=1 .*pending A=20 B=00 DMA=00 D=00' irqd.log
+          grep -q 'IRQRQD addr=03200074 value=00 pc=01f017a4 lines=1' irqd.log
+          grep -q 'IOMD W IRQRQA .*value=20 .*lines=0' irqd.log
+          grep -q 'IOMD R IRQRQD .*value=08 .*lines=1' irqd.log
+          grep -q 'IOMD W IRQMSKD .*value=00 .*lines=0' irqd.log
+          grep -q 'STOP unsupported IOMD read detail=0320007c pc=00000' irqd.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.25-armv7
+          name: icebird-v0.0.26-armv7
           path: dist/
           if-no-files-found: error
