@@ -1,4 +1,4 @@
-name: Icebird v0.0.26 SA-110 reset tracer
+name: Icebird v0.0.27 SA-110 reset tracer
 on:
   push:
     paths:
@@ -890,6 +890,33 @@ jobs:
           for i,v in enumerate(code):
               word(0x16b74+4*i,v)
           open('gap.img','wb').write(rom)
+          # Reuse the section builder with translated ROM and IOMD.
+          init = []
+          for slot,desc in [(0,0x402),(0x39,0x0010081e),(0x32,0x03200412)]:
+              lit(0,0x10024000+slot*4)
+              lit(1,desc)
+              init.append(0xe5801000)
+          lit(0,0x10024000)
+          lit(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          for reg,val in [(0,0),(14,0x03200000),(1,0x1234fedc),(2,0xfedc),
+                          (4,0x8001),(7,0x127d),(3,0x0390f364)]:
+              lit(reg,val)
+          init.extend([0xee017f10,0xe1a00000,0xe1a0f003])
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe58e00a0, # observed STR r0,[lr,#0xa0]
+                  0xe59e50a4,0xe3550000,0x1afffffe,
+                  0xe58e10a0,0xe58e40a4,
+                  0xe59e50a0,0xe1550002,0x1afffffe,
+                  0xe5de50a0,0xe35500dc,0x1afffffe,
+                  0xe59e50a4,0xe1550004,0x1afffffe,
+                  0xe5ce10a4,0xe59e50a4,0xe35500dc,0x1afffffe,
+                  0xe59e50a0,0xe1550002,0x1afffffe,
+                  0xe59e51fc] # deliberate stop
+          for i,v in enumerate(code):
+              word(0x10f364+4*i,v)
+          open('mouse.img','wb').write(rom)
           PY
           rc=0
           qemu-arm -cpu cortex-a9 dist/icebird gap.img 100000 > gap.log 2>&1 || rc=$?
@@ -966,8 +993,19 @@ jobs:
           grep -q 'IOMD R IRQRQD .*value=08 .*lines=1' irqd.log
           grep -q 'IOMD W IRQMSKD .*value=00 .*lines=0' irqd.log
           grep -q 'STOP unsupported IOMD read detail=0320007c pc=00000' irqd.log
+      - name: Replay translated mouse counter store and check width and axis isolation
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird mouse.img 100000 > mouse.log 2>&1 || rc=$?
+          cat mouse.log
+          test "$rc" = 3
+          grep -q 'IOMD W MOUSEX addr=032000a0 value=0000 pc=0390f364' mouse.log
+          grep -q 'IOMD R MOUSEX addr=032000a0 value=fedc' mouse.log
+          grep -q 'IOMD R MOUSEY addr=032000a4 value=8001' mouse.log
+          grep -q 'IOMD R MOUSEY addr=032000a4 value=00dc' mouse.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0390f3bc' mouse.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.26-armv7
+          name: icebird-v0.0.27-armv7
           path: dist/
           if-no-files-found: error
