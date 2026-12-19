@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.19 — SA-110 reset tracer
+## v0.0.20 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.19-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.20-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,12 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Board port byte write
+
+On MiSTer v0.0.19 touched 33,554,430 of the 33,554,432 RAM word slots, received I2C acknowledgements at address 0x50 and reached STRB r1,[r0],#0 at PC 0x03812520 after 66,282,521 steps. Use the 100 million step command below to reach this point.
+
+Following the [pinned RPCEmu byte write path](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/mem.c), byte writes at physical 0x03310000 leave the button inputs unchanged. The tracer logs the first eight. The synthetic translated test uses 0xA5 as test data, checks both read widths and expects diagnostic stops on a word store and an adjacent byte store. The original trace did not record the outgoing byte.
 
 ### RAM write progress
 
