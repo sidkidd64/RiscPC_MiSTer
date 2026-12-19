@@ -1,4 +1,4 @@
-name: Icebird v0.0.8 SA-110 reset tracer
+name: Icebird v0.0.9 SA-110 reset tracer
 on:
   push:
     paths:
@@ -186,8 +186,44 @@ jobs:
           grep -q 'VIDC20 writes=8 colours=2 next=1' video.log
           grep -q 'VIDC20 display window=640x480' video.log
           grep -q 'STOP unmapped read detail=03400000' video.log
+      - name: Replay blanked video bounds and STRB at 0x1553c
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc008, 0xe59f1008, 0xe59f2008, 0xe59ff008,
+                  0x03200000, 0x03400000, 0x2000, 0x1553c])
+          words = [0x82000080,0x83000080,0x84000300,0x85000300,
+                   0x92000021,0x93000021,0x94000020,0x95000201,0x40707070]
+          put(0x2000, words + [0xe200012f])
+          code = [0xe5ccc1f4]  # STRB r12,[r12,#0x1f4]
+          code += [0xe4920004,0xe5810000] * len(words)
+          code += [0xe3a030ff,0xe5cc31f8,0xe5cc31f0,0xe5cc31f4,
+                   0xe5dc41f0,0xe5dc41f4,0xe5dc41f8,
+                   0xe5920000,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe3a03020,0xe5cc31e0,0xe5dc41e0,0xe59c41fc]
+          put(0x1553c, code)
+          with open('dma.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird dma.img > dma.log 2>&1 || rc=$?
+          cat dma.log
+          test "$rc" = 3
+          grep -q 'IOMD W DMARQ addr=032001f4 value=00 pc=0001553c' dma.log
+          grep -q 'IOMD R DMAST .*value=00' dma.log
+          grep -q 'IOMD R DMARQ .*value=00' dma.log
+          grep -q 'IOMD R DMAMSK .*value=ff' dma.log
+          grep -q 'IOMD R VIDSTART .*latched=02000120' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=e2000120' dma.log
+          grep -q 'IOMD R VIDCR .*value=70' dma.log
+          grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
+          grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' dma.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.8-armv7
+          name: icebird-v0.0.9-armv7
           path: dist/
           if-no-files-found: error
