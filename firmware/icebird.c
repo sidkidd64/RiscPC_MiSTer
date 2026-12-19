@@ -50,10 +50,68 @@ static uint32_t *word(uint32_t a, int writing)
     if (a - VRAM < 2 * MIB) return video + (a - VRAM) / 4;
     stop(writing ? "unmapped write" : "unmapped read", a);
 }
-uint32_t readmemfl(uint32_t a) { return *word(a, 0); }
-void writememfl(uint32_t a, uint32_t v) { *word(a, 1) = v; }
-uint32_t readmemfb(uint32_t a) { return ((unsigned char *)word(a, 0))[a & 3]; }
-void writememfb(uint32_t a, uint8_t v) { ((unsigned char *)word(a, 1))[a & 3] = v; }
+// Risc PC IOMD1 bank 0, following RPCEmu mem.c and iomd.c.
+// Word and byte accesses both address an 8-bit register every 4 bytes.
+static uint8_t romctl[2] = {0x40, 0x40}, vrefcr;
+static unsigned io_count;
+
+static int iomd_bank(uint32_t a)
+{
+    return (a & 0xffc70000u) == 0x03000000u;
+}
+
+static uint32_t io_access(uint32_t a, int write, uint32_t data)
+{
+    unsigned reg = a & 0x1fc;
+    uint8_t value = (uint8_t)data;
+    const char *name = NULL;
+    if (write) {
+        switch (reg) {
+        case 0x080: name = "ROMCR0"; romctl[0] = value; break;
+        case 0x084: name = "ROMCR1"; romctl[1] = value; break;
+        case 0x088: name = "DRAMCR"; break; // Timing not simulated
+        case 0x08c: name = "VREFCR"; vrefcr = value; break;
+        case 0x090: name = "FSIZE"; break; // No flyback timing yet
+        }
+    } else {
+        switch (reg) {
+        case 0x080: name = "ROMCR0"; value = romctl[0]; break;
+        case 0x084: name = "ROMCR1"; value = romctl[1]; break;
+        case 0x08c: name = "VREFCR"; value = vrefcr; break;
+        case 0x094: name = "ID0"; value = 0xe7; break;
+        case 0x098: name = "ID1"; value = 0xd4; break;
+        case 0x09c: name = "VERSION"; value = 0; break;
+        }
+    }
+    if (!name) {
+        if (write) fprintf(stderr, "IOMD write data=%08x\n", data);
+        stop(write ? "unsupported IOMD write" : "unsupported IOMD read", a);
+    }
+    if (io_count++ < 32)
+        printf("IOMD %c %s addr=%08x value=%02x pc=%08x\n",
+               write ? 'W' : 'R', name, a, (unsigned)value, current);
+    return value;
+}
+
+uint32_t readmemfl(uint32_t a)
+{
+    return iomd_bank(a) ? io_access(a, 0, 0) : *word(a, 0);
+}
+void writememfl(uint32_t a, uint32_t v)
+{
+    if (iomd_bank(a)) io_access(a, 1, v);
+    else *word(a, 1) = v;
+}
+uint32_t readmemfb(uint32_t a)
+{
+    if (iomd_bank(a)) return io_access(a, 0, 0);
+    return ((unsigned char *)word(a, 0))[a & 3];
+}
+void writememfb(uint32_t a, uint8_t v)
+{
+    if (iomd_bank(a)) io_access(a, 1, v);
+    else ((unsigned char *)word(a, 1))[a & 3] = v;
+}
 const uint32_t *getpccache(uint32_t a)
 {
     // RPCEmu indexes the returned pointer with the absolute PC.
@@ -129,7 +187,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.4 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.5 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
