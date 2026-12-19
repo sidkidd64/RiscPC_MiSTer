@@ -693,7 +693,7 @@ jobs:
           out(1)
           expect(0x71)
           out(0xaa)
-          out(0x0c,0xfc8)  # deliberately unsupported FDC register
+          out(0x0c,0xfe0)  # deliberately unsupported serial port
           for i,v in enumerate(code):
               word(0x29010+4*i,v)
           with open('sio.img','wb') as f:
@@ -796,8 +796,8 @@ jobs:
           grep -q 'SuperIO W port=3f0 value=55 pc=03829010 mode=key' sio.log
           grep -q 'SuperIO R port=3f1 value=65 .*mode=config index=d' sio.log
           grep -q 'SuperIO R port=3f1 value=71 .*mode=config index=1' sio.log
-          grep -q 'SuperIO W port=3f2 value=0c' sio.log
-          grep -q 'STOP unmapped write detail=03010fc8' sio.log
+          grep -q 'SuperIO W port=3f8 value=0c' sio.log
+          grep -q 'STOP unmapped write detail=03010fe0' sio.log
       - name: Replay network slot probe and validate 640x256 BMP pixel order
         run: |
           rc=0
