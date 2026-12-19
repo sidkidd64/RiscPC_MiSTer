@@ -1,4 +1,4 @@
-name: Icebird v0.0.12 SA-110 reset tracer
+name: Icebird v0.0.13 SA-110 reset tracer
 on:
   push:
     paths:
@@ -339,8 +339,62 @@ jobs:
           grep -q 'I2C address=50 R ACK' iocr.log
           grep -q 'I2C address=51 W NACK' iocr.log
           grep -q 'STOP unsupported IOMD read detail=032001fc' iocr.log
+      - name: Replay T0LOW at 0x12294 and exercise both IOMD timers
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a0001f, 0xe59ff000, 0x03200000, 0x12294])
+          code = [0xe5c10040]
+          def write(reg, value=0):
+              code.extend([0xe3a00000 | value, 0xe5c10000 | reg])
+          def check(reg, expected):
+              code.extend([0xe5d12000 | reg, 0xe3520000 | expected, 0x1afffffe])
+          def until(step):
+              assert len(code)+3 <= step
+              code.extend([0xe1a00000]*(step-len(code)-3))
+          write(0x44)
+          write(0x48)
+          write(0x50,2)
+          write(0x54,1)
+          write(0x58)
+          write(0x18,0x60)
+          write(0x4c)
+          write(0x5c)
+          check(0x40,30)
+          check(0x54,1)
+          until(3000)
+          check(0x14,0)
+          check(0x40,30)
+          until(3100)
+          check(0x14,0x20)
+          write(0x14,0x20)
+          check(0x14,0)
+          write(0x5c)
+          check(0x50,226)
+          check(0x54,0)
+          until(25800)
+          check(0x14,0x60)
+          write(0x14,0x60)
+          check(0x14,0)
+          code.append(0xe59121fc)
+          put(0x12294,code)
+          with open('timers.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timers.img > timers.log 2>&1 || rc=$?
+          cat timers.log
+          test "$rc" = 3
+          grep -q 'IOMD W T0LOW addr=03200040 value=1f pc=00012294' timers.log
+          grep -q 'IRQRQA .*value=60 .*lines=1' timers.log
+          grep -q 'T0 reload=001f .*expiries=8' timers.log
+          grep -q 'T1 reload=0102 .*expiries=1' timers.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timers.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.12-armv7
+          name: icebird-v0.0.13-armv7
           path: dist/
           if-no-files-found: error
