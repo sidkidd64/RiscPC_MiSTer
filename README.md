@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.33 — SA-110 reset tracer
+## v0.0.34 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.33-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.34-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,20 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### First visible boot text and longer traces
+
+The v0.0.33 MiSTer run reached its 100 million instruction limit with 50,243 SWIs, 58 IRQs and 24 silent SD0 buffer switches. The 640×256 preview showed the RISC OS memory and StrongARM banner in 675 white pixels. The desktop has yet to be verified.
+
+To keep the 100 million instruction image for comparison and continue the same boot, choose a fresh filename ending in `.bmp` and run
+
+```sh
+ICEBIRD_SHOTS=1 ICEBIRD_BMP=/media/fat/icebird34.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 500000000
+```
+
+With a supported display mode, this saves `icebird34-100M.bmp`, `icebird34-200M.bmp`, `icebird34-300M.bmp` and `icebird34-400M.bmp` as the guest reaches each checkpoint. The final image uses `icebird34.bmp` even on an earlier diagnostic stop. Existing files are never overwritten. Omit `ICEBIRD_SHOTS` for the final image only. Previews still require linear indexed VRAM at 1, 2, 4 or 8 bits per pixel.
+
+Progress lines include cumulative SWI entries and sound buffer switches. The tracer logs the first direct call to each of [Wimp_Initialise, Wimp_Poll and Wimp_PollIdle](https://www.riscos.com/support/developers/prm_index/alphaswilist.html) and counts both plain and [X forms](https://www.riscos.com/support/developers/prm/swis.html). These counters record attempts. Check the images for visible desktop activity. Report the first Wimp lines and the log from 100 million steps through STOP.
 
 ### Sound DMA channel 0
 
@@ -192,7 +206,7 @@ The synthetic QEMU test clears 128 MiB using STMIA, writes one byte through a mi
 
 ### Extended boot trace and VRAM coverage
 
-The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 100000000. For example, append `100000` to reproduce the previous budget. Progress is printed at 1 and 2 million instructions, then at multiples of 5 million.
+The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 500000000. For example, append `100000` to reproduce the previous budget. Progress is printed at 1 and 2 million instructions, then every 5 million through 100 million and every 25 million after that.
 
 At a diagnostic stop, the VRAM range shows the inclusive lowest and highest physical bytes written after folding mirrors. It may contain gaps. The unique byte count excludes repeated writes. The nonzero byte count reflects the final contents of those touched bytes. W32 and W8 count individual word and byte stores, including repeats. Zero stores count writes of a zero value. No pixel format or visible image is inferred from these counts.
 

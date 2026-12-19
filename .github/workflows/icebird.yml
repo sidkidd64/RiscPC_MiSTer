@@ -1,4 +1,4 @@
-name: Icebird v0.0.33 SA-110 reset tracer
+name: Icebird v0.0.34 SA-110 reset tracer
 on:
   push:
     paths:
@@ -48,7 +48,7 @@ jobs:
           test "$rc" = 3
           grep -q 'STOP instruction limit .*pc=00000004 steps=10000000$' trace.txt
           grep -q 'Progress steps=1000000 pc=' trace.txt
-          for n in 0 201 100000200 -200 200x; do
+          for n in 0 201 500000200 -200 200x; do
             rc=0
             run_trace sample.img "$n" || rc=$?
             test "$rc" = 1
@@ -1343,8 +1343,53 @@ jobs:
           grep -q 'SD0 done=B page=10002000 .*frames=64 rate=44100 status=06 lines=1' sd0.log
           grep -q 'SD0 control=00 status=00 rate=44100 swaps=2 frames=192 skipped=0' sd0.log
           grep -q 'STOP unsupported IOMD read detail=03200198' sd0.log
+      - name: Trace Wimp calls via the guest SWI vector and distinguish the X bit
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(open('swi.img','rb').read())
+          # Replace the deliberate store after two OS_Heap calls, then put it back.
+          assert struct.unpack_from('<I',rom,0x9d20)[0] == 0xe5830000
+          ops = [0xef0400c0,0xef0600c7,0xef0400c7,0xef0600e1,0xef0400c1,0xe5830000]
+          struct.pack_into('<6I',rom,0x9d20,*ops)
+          open('wimp.img','wb').write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird wimp.img 100000 > wimp.log 2>&1 || rc=$?
+          cat wimp.log
+          test "$rc" = 3
+          test "$(grep -c '^Wimp_.* first call' wimp.log)" = 3
+          grep -q '^Wimp_Initialise first call pc=03809d20' wimp.log
+          grep -q '^Wimp_Poll first call pc=03809d24' wimp.log
+          grep -q '^Wimp_PollIdle first call pc=03809d2c' wimp.log
+          grep -q '^Wimp calls Initialise=1 Poll=2 PollIdle=1$' wimp.log
+          grep -q '^SWI entries=7 first_resume_seen=1' wimp.log
+          grep -q '^STOP unmapped write detail=00009d00 pc=03809d34' wimp.log
+      - name: Run 500 million instructions and compare four checkpoints and the final BMP
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(open('net.img','rb').read())
+          # Keep the existing red pixel fixture running after the network probe.
+          assert struct.unpack_from('<I',rom,0x2d608)[0] == 0xe5c88400
+          struct.pack_into('<I',rom,0x2d608,0xeafffffe)
+          open('long.img','wb').write(rom)
+          PY
+          rc=0
+          ICEBIRD_SHOTS=1 ICEBIRD_BMP=long.bmp qemu-arm -cpu cortex-a9 dist/icebird long.img 500000000 > long.log 2>&1 || rc=$?
+          tail -n 55 long.log
+          test "$rc" = 3
+          grep -q '^STOP instruction limit .*pc=0382d608 steps=500000000$' long.log
+          grep -q '^Progress steps=125000000 .* SWIs=0 swaps=0$' long.log
+          test "$(grep -c '^BMP checkpoint steps=' long.log)" = 4
+          for n in 100 200 300 400; do
+            cmp frame.bmp "long-${n}M.bmp"
+          done
+          test ! -e long-500M.bmp
+          cmp frame.bmp long.bmp
+          echo 'PASS: four BMP checkpoints and final frame match at 500M'
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.33-armv7
+          name: icebird-v0.0.34-armv7
           path: dist/
           if-no-files-found: error

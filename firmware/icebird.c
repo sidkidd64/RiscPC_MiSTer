@@ -15,7 +15,9 @@
 #define RAM 0x10000000u
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
-static unsigned gap_reads, steps, current, last_op, irq_entries;
+static unsigned long long gap_reads;
+static unsigned steps, current, last_op, irq_entries, irq_fetch_logged;
+static unsigned wimp_init, wimp_poll, wimp_idle;
 static unsigned fpa_traps, fpa_pending, fpa_resume, fpa_mode;
 static int watch_fpa;
 static unsigned swi_entries, swi_pending, first_swi_resume, first_swi_mode;
@@ -27,7 +29,8 @@ int mmu, memmode, debugger_hook_active;
 // VIDC20 write port. The data word, not the address, selects the register.
 static struct {
     uint32_t palette[256], raw[256];
-    unsigned index, writes, colours, controls, bounds;
+    unsigned index, bounds;
+    unsigned long long writes, colours, controls;
 } display;
 
 // Register latches only. No DMA transfers or timer events.
@@ -35,9 +38,8 @@ static uint32_t video_addr[4];
 static uint8_t video_ctrl;
 
 // Diagnostic snapshot of linear indexed VRAM, independent of DMA timing.
-static void preview(void)
+static void preview(const char *path)
 {
-    const char *path = getenv("ICEBIRD_BMP");
     unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
     fprintf(stderr, "VIDC20 CTRL=%08x VIDCR=%02x INIT=%08x START=%08x END=%08x\n",
             ctrl, (unsigned)video_ctrl, video_addr[3], video_addr[2], video_addr[1]);
@@ -90,10 +92,31 @@ static void preview(void)
     }
 }
 
+// Checkpoints are opt-in. The final stop always keeps the original filename.
+static void checkpoint(void)
+{
+    const char *enabled = getenv("ICEBIRD_SHOTS");
+    const char *base = getenv("ICEBIRD_BMP");
+    if (!enabled || strcmp(enabled, "1") || !base || !*base) return;
+    char path[4096];
+    size_t n = strlen(base);
+    if (n <= 4 || n >= sizeof path || strcmp(base + n - 4, ".bmp")) {
+        fprintf(stderr, "BMP checkpoint skipped (expected a .bmp path)\n");
+        return;
+    }
+    int len = snprintf(path, sizeof path, "%.*s-%uM.bmp", (int)(n-4), base, steps/1000000);
+    if (len < 0 || (size_t)len >= sizeof path) {
+        fprintf(stderr, "BMP checkpoint skipped (path too long)\n");
+        return;
+    }
+    fprintf(stderr, "BMP checkpoint steps=%u\n", steps);
+    preview(path);
+}
+
 static void video_summary(void)
 {
     if (!display.writes) return;
-    fprintf(stderr, "VIDC20 writes=%u colours=%u next=%u\n",
+    fprintf(stderr, "VIDC20 writes=%llu colours=%llu next=%u\n",
             display.writes, display.colours, display.index);
     if ((display.raw[0x82] && display.raw[0x85]) &&
         (display.raw[0x92] && display.raw[0x95])) {
@@ -113,10 +136,11 @@ static void video_summary(void)
     }
 }
 
-static unsigned empty_reads, empty_writes, vram_writes;
+// Block transfers can access up to 16 words per instruction.
+static unsigned long long empty_reads, empty_writes, vram_writes, zero_stores;
 // One bit per physical VRAM byte. Mirrors share the same coverage.
 static uint8_t touched[2 * MIB / 8];
-static unsigned zero_stores, byte_stores, last_store_pc;
+static unsigned byte_stores, last_store_pc;
 static void track_vram(uint32_t a, uint32_t value, unsigned width)
 {
     if (a - VRAM >= 16 * MIB) return;
@@ -149,12 +173,13 @@ static void vram_summary(void)
     fprintf(stderr, "VRAM range=%08x..%08x unique_bytes=%u nonzero_bytes=%u\n",
             VRAM + lo, VRAM + hi, count, nonzero);
     if (nonzero) fprintf(stderr, "VRAM nonzero first=%08x last=%08x\n", VRAM+first, VRAM+last);
-    fprintf(stderr, "VRAM W32=%u W8=%u zero_stores=%u last_pc=%08x\n",
+    fprintf(stderr, "VRAM W32=%llu W8=%u zero_stores=%llu last_pc=%08x\n",
             vram_writes - byte_stores, byte_stores, zero_stores, last_store_pc);
 }
 // One bit per physical 32-bit RAM slot. Byte writes touch their containing slot.
 static uint8_t ram_seen[128 * MIB / 32];
-static unsigned ram_words, ram_w32, ram_w8, ram_zero32, ram_last, ram_pc;
+static unsigned ram_words, ram_w8, ram_last, ram_pc;
+static unsigned long long ram_w32, ram_zero32;
 static void track_store(uint32_t a, uint32_t value, unsigned width)
 {
     if (a - RAM >= 128 * MIB) {
@@ -181,20 +206,23 @@ static void sound_summary(void);
 static _Noreturn void stop(const char *why, uint32_t detail)
 {
     if (empty_reads || empty_writes || vram_writes)
-        fprintf(stderr, "Memory SIMM1 empty reads=%u writes=%u VRAM writes=%u\n",
+        fprintf(stderr, "Memory SIMM1 empty reads=%llu writes=%llu VRAM writes=%llu\n",
                 empty_reads, empty_writes, vram_writes);
-    fprintf(stderr, "RAM W32=%u W8=%u zero32=%u unique_words=%u last_pa=%08x last_pc=%08x\n",
+    fprintf(stderr, "RAM W32=%llu W8=%u zero32=%llu unique_words=%u last_pa=%08x last_pc=%08x\n",
             ram_w32, ram_w8, ram_zero32, ram_words, ram_last, ram_pc);
     if (fpa_traps)
         fprintf(stderr, "FPA traps=%u first_resume_seen=%u\n", fpa_traps, !watch_fpa);
     if (swi_entries)
         fprintf(stderr, "SWI entries=%u first_resume_seen=%u\n", swi_entries, !watch_first_swi);
-    if (gap_reads) fprintf(stderr, "GAP reads=%u\n", gap_reads);
+    if (swi_entries)
+        fprintf(stderr, "Wimp calls Initialise=%u Poll=%u PollIdle=%u\n",
+                wimp_init, wimp_poll, wimp_idle);
+    if (gap_reads) fprintf(stderr, "GAP reads=%llu\n", gap_reads);
     vram_summary();
     timer_summary();
     sound_summary();
     video_summary();
-    if (display.writes) preview();
+    if (display.writes) preview(getenv("ICEBIRD_BMP"));
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
     fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%u\n",
             why, detail, current, steps);
@@ -766,7 +794,7 @@ static uint32_t board_input(void)
 static int empty_simm(uint32_t a, int writing, unsigned width)
 {
     if (a < 0x18000000u || a >= 0x20000000u) return 0;
-    unsigned *count = writing ? &empty_writes : &empty_reads;
+    unsigned long long *count = writing ? &empty_writes : &empty_reads;
     if ((*count)++ < 4)
         printf("SIMM1 empty %c%u addr=%08x pc=%08x\n",
                writing ? 'W' : 'R', width, a, current);
@@ -824,8 +852,10 @@ static uint32_t physical(uint32_t va, unsigned kind)
         stop("MMU fault", va);
     }
     pa &= 0x1fffffffu;
-    if (translations[kind]++ < 6)
+    if (translations[kind] < 6) {
+        ++translations[kind];
         printf("MMU %s va=%08x pa=%08x L1=%08x L2=%08x\n", op, va, pa, l1, l2);
+    }
     return pa;
 }
 
@@ -1238,19 +1268,20 @@ void cp15_write(uint32_t op, uint32_t value)
     if (reg == 15 && crm == 1 && opc2 == 2) return; // clock switching
     if (crm || opc2) stop("CP15 selector", op);
     switch (reg) {
-    case 1:
-        if (value & 1) {
+    case 1: {
+        static unsigned mmu_logs;
+        int trace_enable = (value & 1) && mmu_logs++ < 16;
+        if (trace_enable)
             fprintf(stderr, "CP15 TTBR=%08x DACR=%08x\n", sysreg[2], sysreg[3]);
-
-        }
         // Keep the SA-110 reset bits and little-endian, unaligned access model.
         if ((value & 0x70) != 0x70 || (value & ~0x137du))
             stop("unsupported CP15 control", value);
         sysreg[1] = value;
         prog32 = 1;
         mmu = value & 1;
-        if (mmu) printf("MMU enabled pc=%08x control=%08x\n", current, value);
+        if (trace_enable) printf("MMU enabled pc=%08x control=%08x\n", current, value);
         return;
+    }
     case 2: sysreg[2] = value & ~0x3fffu; return;
     case 3: case 5: case 6: sysreg[reg] = value; return;
     default: stop("CP15 write", op);
@@ -1259,6 +1290,15 @@ void cp15_write(uint32_t op, uint32_t value)
 // Follow the guest exception path only. No host services or SWI shortcuts.
 int opSWI(uint32_t op)
 {
+    // Count direct Wimp attempts (including X forms), never assume success.
+    const char *name = NULL;
+    switch ((op & 0xffffffu) & ~0x20000u) {
+    case 0x400c0: if (++wimp_init == 1) name = "Initialise"; break;
+    case 0x400c7: if (++wimp_poll == 1) name = "Poll"; break;
+    case 0x400e1: if (++wimp_idle == 1) name = "PollIdle"; break;
+    }
+    if (name)
+        printf("Wimp_%s first call pc=%08x steps=%u\n", name, current, steps);
     if (++swi_entries == 1) {
         first_swi_resume = current + 4;
         first_swi_mode = arm.mode;
@@ -1327,9 +1367,12 @@ int debugger_instruction_hook(uint32_t pc, uint32_t op)
         watch_first_swi = 0;
         printf("SWI first resume pc=%08x r0=%08x cpsr=%08x\n", pc, arm.reg[0], arm.reg[16]);
     }
-    if (pc == 0x18 && irq_entries && irq_entries <= 12 && arm.mode == (0x10 | IRQ))
+    if (pc == 0x18 && irq_entries != irq_fetch_logged && irq_entries <= 12 &&
+        arm.mode == (0x10 | IRQ)) {
+        irq_fetch_logged = irq_entries;
         printf("IRQ fetch pc=%08x op=%08x lr=%08x spsr=%08x\n",
                pc, op, arm.reg[14], arm.spsr[IRQ]);
+    }
     current = pc;
     last_op = op;
     if (steps < 16) printf("%06u PC=%08x OP=%08x\n", steps, pc, op);
@@ -1367,8 +1410,8 @@ int main(int argc, char **argv)
         strspn(argv[2], "0123456789") == strlen(argv[2]))
         limit = strtoul(argv[2], NULL, 10);
     else if (argc != 2) limit = 0;
-    if (!limit || limit > 100000000 || limit % 200) {
-        fprintf(stderr, "Usage: %s --selftest | ROM [steps (200..100000000 in multiples of 200)]\n", argv[0]);
+    if (!limit || limit > 500000000 || limit % 200) {
+        fprintf(stderr, "Usage: %s --selftest | ROM [steps (200..500000000 in multiples of 200)]\n", argv[0]);
         return 1;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1384,16 +1427,20 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.33 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
-    unsigned prev_writes = 0, prev_words = 0;
+    puts("Icebird v0.0.34 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    unsigned long long prev_writes = 0;
+    unsigned prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
         if (arm_exec() != 200) stop("early return", current);
-        if (steps == 1000000 || steps == 2000000 || steps % 5000000 == 0) {
-            unsigned writes = ram_w32 + ram_w8;
-            printf("Progress steps=%u pc=%08x VRAM writes=%u IRQs=%u RAM stores=+%u new_words=+%u last_pa=%08x last_pc=%08x\n",
+        if (steps < limit && steps % 100000000 == 0 && display.writes)
+            checkpoint();
+        unsigned interval = steps <= 100000000 ? 5000000 : 25000000;
+        if (steps == 1000000 || steps == 2000000 || steps % interval == 0) {
+            unsigned long long writes = ram_w32 + ram_w8;
+            printf("Progress steps=%u pc=%08x VRAM writes=%llu IRQs=%u RAM stores=+%llu new_words=+%u last_pa=%08x last_pc=%08x SWIs=%u swaps=%u\n",
                    steps, current, vram_writes, irq_entries, writes - prev_writes,
-                   ram_words - prev_words, ram_last, ram_pc);
+                   ram_words - prev_words, ram_last, ram_pc, swi_entries, sd0.swaps);
             prev_writes = writes;
             prev_words = ram_words;
         }
