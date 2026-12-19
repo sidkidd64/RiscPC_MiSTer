@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.4 — SA-110 reset tracer
+## v0.0.5 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.4-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.5-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -26,13 +26,19 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
 
+### IOMD reset registers
+
+The 4 MiB hardware trace reached STR r2,[r1] at PC 0x15D8, targeting 0x0320008C (VREFCR). The tracer now models the low-byte latches for VREFCR and ROMCR0/1 and returns Risc PC chip ID bytes E7/D4 and version 0. It accepts DRAMCR and FSIZE writes without simulating their timing, following the [RPCEmu IOMD implementation](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/iomd.c). The first 32 supported IOMD accesses are logged. Other registers stop the trace.
+
+The synthetic test supplies its own R2 value, checks readback and deliberately reads an unsupported register at 0x032000A4. This final stop is a test assertion and does not predict the real ROM's next access.
+
 ### ROM mirror regression
 
-The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Following RPCEmu's physical read mapping, the high 8 MiB of the 16 MiB ROM window repeat the low half. Thus the read returns the word at offset 0x65C. The cloud tests use synthetic 2, 4 and 8 MiB images with a load at the observed PC followed by a branch into the mirror. The real ROM's next instruction remains a hardware test.
+The first hardware trace stopped at PC 0x680 on a read from 0x0080065C. Following RPCEmu's physical read mapping, the high 8 MiB of the 16 MiB ROM window repeat the low half. Thus the read returns the word at offset 0x65C. The cloud tests use synthetic 2, 4 and 8 MiB images with a load at the observed PC followed by a branch into the mirror. The 4 MiB hardware run progressed beyond that read to the VREFCR write.
 
 ### Scope
 
-The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch is limited to ROM. The harness stops at unsupported accesses, CP15 writes, exceptions, SWI, FPA or 100,000 instructions. Only CP15 ID and reset control reads are modelled. No MMU translation, IOMD, VIDC20, DMA or desktop boot yet. No FPGA bitstream is included.
+The headless harness runs RPCEmu Extended's C interpreter with CPUModel_SA110, starting at address zero. Data accesses use a minimal physical map (ROM at zero repeated through 16 MiB, 2 MiB VRAM at 0x02000000 and 128 MiB RAM at 0x10000000). All are ordinary process memory. Instruction fetch is limited to ROM. The harness stops at unsupported accesses, CP15 writes, exceptions, SWI, FPA or 100,000 instructions. Only CP15 ID and reset control reads are modelled. No MMU translation, IOMD timers or interrupts, VIDC20, DMA or desktop boot yet. No FPGA bitstream is included.
 
 ### Sources and reproduction
 
