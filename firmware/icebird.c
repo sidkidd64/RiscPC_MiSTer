@@ -176,6 +176,7 @@ static void track_store(uint32_t a, uint32_t value, unsigned width)
 }
 
 static void timer_summary(void);
+static void sound_summary(void);
 
 static _Noreturn void stop(const char *why, uint32_t detail)
 {
@@ -191,6 +192,7 @@ static _Noreturn void stop(const char *why, uint32_t detail)
     if (gap_reads) fprintf(stderr, "GAP reads=%u\n", gap_reads);
     vram_summary();
     timer_summary();
+    sound_summary();
     video_summary();
     if (display.writes) preview();
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
@@ -510,10 +512,89 @@ static uint8_t floppy_io(unsigned port, int write, uint8_t v)
     return v;
 }
 
+// IOMD sound DMA channel 0, with a silent sink. RPCEmu uses a 2 MHz
+// timebase and polls sound every 2 ms. No physical audio output here.
+static struct {
+    uint32_t addr[4];
+    uint8_t status, control, initialized;
+    unsigned hz, phase, logs, swaps, frames, skipped;
+    int count;
+} sd0 = {
+    .status = IOMD_DMA_STATUS_INTERRUPT | IOMD_DMA_STATUS_OVERRUN,
+    .hz = 41666, .count = 100000
+};
+
+static void sound_summary(void)
+{
+    if (!sd0.logs) return;
+    fprintf(stderr, "SD0 control=%02x status=%02x rate=%u swaps=%u frames=%u skipped=%u\n",
+            (unsigned)sd0.control, (unsigned)sd0.status, sd0.hz,
+            sd0.swaps, sd0.frames, sd0.skipped);
+}
+
+static uint32_t sound_io(unsigned reg, int write, uint32_t data)
+{
+    static const char *const labels[] = {
+        "SD0CURA", "SD0ENDA", "SD0CURB", "SD0ENDB", "SD0CR", "SD0ST"
+    };
+    unsigned slot = (reg - 0x180) / 4;
+    if (!write) {
+        // Address readback is zero on the standard (non-Kinetic) Risc PC.
+        data = slot == 5 ? sd0.status : 0;
+    } else if (slot < 4) {
+        sd0.addr[slot] = data;
+        sd0.status &= IOMD_DMA_STATUS_BUFFER;
+        bank_dma.status &= ~IOMD_IRQDMA_SOUND_0;
+        sync_lines();
+    } else if (slot == 4) {
+        sd0.control = data & 0xff;
+        if (data & 0x80) {
+            sd0.initialized = 1;
+            sd0.status = IOMD_DMA_STATUS_INTERRUPT | IOMD_DMA_STATUS_OVERRUN;
+            bank_dma.status |= IOMD_IRQDMA_SOUND_0;
+            sync_lines();
+        }
+    }
+    if (sd0.logs++ < 36)
+        printf("IOMD %c %s value=%08x pc=%08x status=%02x DMA=%02x lines=%u\n",
+               write ? 'W' : 'R', labels[slot], data, current, (unsigned)sd0.status,
+               (unsigned)bank_dma.status, (unsigned)(arm.event & 3));
+    return data;
+}
+
+static void sound_tick(void)
+{
+    if (++sd0.phase < 4000) return;
+    sd0.phase = 0;
+    if (!sd0.initialized || !(sd0.control & 0x20)) return;
+    sd0.count -= 4000;
+    if (sd0.count >= 0) return;
+    unsigned slot = (sd0.status & IOMD_DMA_STATUS_BUFFER) * 2;
+    uint32_t page = sd0.addr[slot] & 0xfffff000u;
+    unsigned start = sd0.addr[slot] & 0xff0;
+    unsigned end = (sd0.addr[slot+1] & 0xff0) + 16;
+    unsigned frames = end > start ? (end - start) / 4 : 0;
+    // At most one completion per poll. Bound the backlog on short buffers.
+    int period = frames ? (int)(frames * 2000000u / sd0.hz) : 4000;
+    sd0.count += period;
+    if (sd0.count < -4000) sd0.count = -4000;
+    if (frames && page - RAM < 128*MIB) sd0.frames += frames;
+    else ++sd0.skipped;
+    sd0.status |= IOMD_DMA_STATUS_INTERRUPT | IOMD_DMA_STATUS_OVERRUN;
+    sd0.status ^= IOMD_DMA_STATUS_BUFFER;
+    bank_dma.status |= IOMD_IRQDMA_SOUND_0;
+    sync_lines();
+    if (++sd0.swaps <= 8)
+        printf("SD0 done=%c page=%08x start=%03x end=%04x frames=%u rate=%u status=%02x lines=%u\n",
+               slot ? 'B' : 'A', page, start, end, frames, sd0.hz,
+               (unsigned)sd0.status, (unsigned)(arm.event & 3));
+}
+
 static void tick_timers(void)
 {
     keyboard_tick();
     fdc_tick();
+    sound_tick();
     for (unsigned i = 0; i < 2; ++i) {
         struct countdown *t = &clocks[i];
         if (t->count || !t->reload) {
@@ -583,6 +664,7 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     }
     if (reg == 4 || reg == 8) return keyboard_io(reg, write, value);
     if (reg >= 0x040 && reg <= 0x05c) return timer_io(a, write, value);
+    if (reg >= 0x180 && reg <= 0x194) return sound_io(reg, write, data);
     if (reg >= 0x1d0 && reg <= 0x1dc) {
         static const char *const labels[] = {"VIDCUR","VIDEND","VIDSTART","VIDINIT"};
         unsigned slot = (reg - 0x1d0) / 4;
@@ -1030,6 +1112,10 @@ static void video_write(uint32_t a, uint32_t v)
         return;
     }
     display.raw[slot] = v;
+    if (group == 11 && (display.raw[0xb1] & 2)) {
+        unsigned clock = (display.raw[0xb1] & 1) ? 250000 : 176400;
+        sd0.hz = clock / ((display.raw[0xb0] & 255) + 2);
+    }
     switch (slot) {
     case 0x10: display.index = v & 255; break;
     case 0x83: display.bounds |= 1; break;
@@ -1298,7 +1384,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.32 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.33 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
