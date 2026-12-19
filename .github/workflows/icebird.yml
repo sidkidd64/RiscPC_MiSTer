@@ -1,4 +1,4 @@
-name: Icebird v0.0.18 SA-110 reset tracer
+name: Icebird v0.0.19 SA-110 reset tracer
 on:
   push:
     paths:
@@ -464,6 +464,26 @@ jobs:
           grep -q 'VRAM range=02000000..021fffff unique_bytes=2097152 nonzero_bytes=1' clear.log
           grep -q 'VRAM W32=524288 W8=1 zero_stores=524288 last_pc=00000020' clear.log
           grep -q 'STOP instruction limit .*steps=1600000$' clear.log
+      - name: Distinguish a 128 MiB RAM clear from a stationary loop
+        run: |
+          python3 - <<'PY'
+          import struct
+          # Five instructions per iteration. Each million samples the same PC.
+          code = [0xe3a00201,0xe3a01306] + [0xe3a00000 | r<<12 for r in range(2,10)]
+          code += [0xe1500001,0x0a000002,0xe1a00000,0xe8a003fc,0xeafffffa]
+          # Overwrite byte 3 via RAM mirror and then spin.
+          code += [0xe3a02203,0xe5c21003,0xeafffffe]
+          with open('ramclear.img','wb') as f:
+              f.write(struct.pack('<18I',*code).ljust(2<<20,b'\0'))
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird ramclear.img 30000000 > ramclear.log 2>&1 || rc=$?
+          cat ramclear.log
+          test "$rc" = 3
+          grep -Fq 'Progress steps=2000000 pc=00000038 VRAM writes=0 IRQs=0 RAM stores=+1600000 new_words=+1600000' ramclear.log
+          grep -Fq 'Progress steps=30000000 pc=00000044 VRAM writes=0 IRQs=0 RAM stores=+0 new_words=+0' ramclear.log
+          grep -Fq 'RAM W32=33554432 W8=1 zero32=33554432 unique_words=33554432 last_pa=10000003 last_pc=00000040' ramclear.log
+          grep -q 'STOP instruction limit .*steps=30000000$' ramclear.log
       - name: Replay MMU activation and execute translated RAM code
         run: |
           python3 - <<'PY'
@@ -623,6 +643,6 @@ jobs:
           grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.18-armv7
+          name: icebird-v0.0.19-armv7
           path: dist/
           if-no-files-found: error
