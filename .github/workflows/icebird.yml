@@ -1,4 +1,4 @@
-name: Icebird v0.0.15 SA-110 reset tracer
+name: Icebird v0.0.16 SA-110 reset tracer
 on:
   push:
     paths:
@@ -490,8 +490,79 @@ jobs:
           grep -q 'MMU write va=20010004 pa=10010004' walk.log
           grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
           grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
+      - name: Replay translated ROM branch and exercise IOMD keyboard startup
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(reg, value):
+              word(len(init)*4+0x208, value)
+              init.append(0xe59f0200 | reg << 12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x32,0x03200412),
+                            (0x900,0x10000412)]:
+              literal(0,0x10024000+4*slot)
+              literal(1,desc)
+              init.append(0xe5801000)
+          literal(0,0x10024000)
+          literal(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          literal(0,0x03200000)
+          literal(1,8)
+          literal(2,0x03815c44)
+          literal(3,0x03811fb8)
+          literal(4,0x90024000)
+          literal(5,0x10018011)
+          literal(7,0x127d)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          word(0x15c34,0xee017f10)
+          word(0x15c38,0xe1a00000)
+          word(0x15c3c,0xe1a0f002)
+          word(0x15c44,0xe5845000)
+          word(0x15c48,0xe1a0f003)
+          code = [0xe5c01008]  # observed STRB r1,[r0,#8]
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c01000|reg])
+          def check(reg,v):
+              code.extend([0xe5d01000|reg,0xe3510000|v,0x1afffffe])
+          def wait_ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          write(0x28,0x80)
+          wait_ticks(1)
+          check(8,0x88)
+          check(0x24,0)
+          for cmd,reply,ticks in [(255,170,20),(244,250,4)]:
+              write(4,cmd)
+              wait_ticks(ticks)
+              check(8,0xac)
+              check(0x24,0x80)
+              check(4,reply)
+              check(0x24,0)
+          write(8,0)
+          check(8,0)
+          check(0x20,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('kbd.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
+          cat kbd.log
+          test "$rc" = 3
+          grep -q 'MMU fetch va=03815c44 pa=00015c44' kbd.log
+          grep -q 'MMU write va=90024000 pa=10024000' kbd.log
+          grep -q 'IOMD W KBDCR value=08 pc=03811fb8' kbd.log
+          grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
+          grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.15-armv7
+          name: icebird-v0.0.16-armv7
           path: dist/
           if-no-files-found: error
