@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.13 — SA-110 reset tracer
+## v0.0.14 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.13-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.14-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -26,9 +26,15 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
 
+### SIMM detection
+
+The v0.0.13 hardware run reached LDR r2,[r0],#0 at PC 0x15D90 with r0 = 0x18000000 after 1,404 steps. The 128 MiB configuration fills SIMM0 (0x10000000 through 0x17FFFFFF). SIMM1 is absent. Following [RPCEmu memory decoding](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/mem.c), data reads at 0x18000000 through 0x1FFFFFFF return zero for words and 0xFF for bytes. Writes are discarded. Physical data addresses use 29 bits. The 2 MiB VRAM repeats throughout 0x02000000 through 0x02FFFFFF. The memory summary counts accesses, including any test patterns written by firmware.
+
+The synthetic regression checks both ends of each SIMM, a high RAM alias and a VRAM mirror. Its stop at 0x01000000 is a deliberate check of the unmapped range.
+
 ### IOMD timers
 
-The 4 MiB ROM on MiSTer wrote 0x1F to T0LOW at PC 0x12294 after masking IRQA, FIQ and DMA and setting IRQMSKB to 0x80. The high byte and GO command were not observed in that run.
+The 4 MiB ROM on MiSTer wrote 0x1F to T0LOW at PC 0x12294 after masking IRQA, FIQ and DMA and setting IRQMSKB to 0x80. The next run recorded T0HIGH = 0x4E and T0GO. Timer 0 was loaded with 0x4E1F (19,999 ticks) and had not expired when the ROM probed SIMM1.
 
 Both timer banks (0x040–0x04C and 0x050–0x05C) implement byte-wise reload setup, GO, LAT and stable low/high reads of the snapshot. GO sets the counter to reload minus one. Underflow with nonzero reload sets IRQA bit 5 or 6 and reloads the counter. Zero reload wraps silently. The first 24 timer accesses and final counters are logged separately.
 
