@@ -331,14 +331,16 @@ static uint8_t read_iocr(void)
 // Power-on state of the Risc PC IOMD. Peripheral event sources come later.
 struct irq_bank { uint8_t status, mask; };
 static struct irq_bank bank_a = { IOMD_IRQA_FORCE_BIT | IOMD_IRQA_POWER_ON_RESET, 0 };
-static struct irq_bank bank_b, bank_dma;
+static struct irq_bank bank_b, bank_c, bank_dma;
+// RPCEmu reset levels. Both event inputs are masked at power-on.
+static struct irq_bank bank_d = { IOMD_IRQD_EVENT_1 | IOMD_IRQD_EVENT_2, 0 };
 static struct irq_bank bank_f = { IOMD_FIQ_FORCE_BIT, 0 };
 
 static uint8_t pending(struct irq_bank b) { return b.status & b.mask; }
 
 static void sync_lines(void)
 {
-    unsigned irq = pending(bank_a) || pending(bank_b) || pending(bank_dma);
+    unsigned irq = pending(bank_a) || pending(bank_b) || pending(bank_d) || pending(bank_dma);
     arm.event = (arm.event & ~3u) | irq | (pending(bank_f) ? 2u : 0u);
 }
 
@@ -489,6 +491,9 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
             bank_a.status = (bank_a.status & ~value) | IOMD_IRQA_FORCE_BIT;
             sync_lines();
             break;
+        case 0x068: name = "IRQMSKC"; bank_c.mask = value; break;
+        case 0x074: name = "IRQRQD"; break; // RPCEmu leaves the event levels unchanged.
+        case 0x078: name = "IRQMSKD"; bank_d.mask = value; sync_lines(); break;
         case 0x018: name = "IRQMSKA"; bank_a.mask = value; sync_lines(); break;
         case 0x028: name = "IRQMSKB"; bank_b.mask = value; sync_lines(); break;
         case 0x038: name = "FIQMSK"; bank_f.mask = value; sync_lines(); break;
@@ -509,6 +514,12 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     } else {
         switch (reg) {
         case 0x000: name = "IOCR"; value = read_iocr(); break;
+        case 0x060: name = "IRQSTC"; value = bank_c.status; break;
+        case 0x064: name = "IRQRQC"; value = pending(bank_c); break;
+        case 0x068: name = "IRQMSKC"; value = bank_c.mask; break;
+        case 0x070: name = "IRQSTD"; value = bank_d.status; break;
+        case 0x074: name = "IRQRQD"; value = pending(bank_d); break;
+        case 0x078: name = "IRQMSKD"; value = bank_d.mask; break;
         case 0x010: name = "IRQSTA"; value = bank_a.status; break;
         case 0x014: name = "IRQRQA"; value = pending(bank_a); break;
         case 0x018: name = "IRQMSKA"; value = bank_a.mask; break;
@@ -537,7 +548,10 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         if (write) fprintf(stderr, "IOMD write data=%08x\n", data);
         stop(write ? "unsupported IOMD write" : "unsupported IOMD read", a);
     }
-    if (io_count++ < 32)
+    static unsigned irq_cd_logs, timer_ack_logs;
+    int cd = reg >= 0x060 && reg <= 0x078;
+    int ack = write && reg == 0x014 && (value & 0x60);
+    if (cd ? irq_cd_logs++ < 16 : ack ? timer_ack_logs++ < 8 : io_count++ < 32)
         printf("IOMD %c %s addr=%08x value=%02x pc=%08x lines=%u\n",
                write ? 'W' : 'R', name, a, (unsigned)value, current, (unsigned)(arm.event & 3));
     return value;
@@ -899,9 +913,9 @@ void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
     if (mode == SUPERVISOR && vector == 0x0c && swi_pending) return;
     if (mode == IRQ && vector == 0x1c && (arm.event & 1)) {
         if (++irq_entries <= 12)
-            printf("IRQ entry=%u vector=00000018 pc=%08x pending A=%02x B=%02x DMA=%02x cpsr=%08x\n",
+            printf("IRQ entry=%u vector=00000018 pc=%08x pending A=%02x B=%02x DMA=%02x D=%02x cpsr=%08x\n",
                    irq_entries, current, pending(bank_a), pending(bank_b),
-                   pending(bank_dma), arm.reg[16]);
+                   pending(bank_dma), pending(bank_d), arm.reg[16]);
         return;
     }
     printf("Exception mode=%x hook=%08x cpsr=%08x\n", mode, vector, arm.reg[16]);
@@ -979,7 +993,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.25 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.26 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
