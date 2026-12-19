@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def apps_guest(code, load, expect, valid):
+def apps_guest(code, load, expect, valid, rom, paint):
     # Synthetic bar with simple blocks of the measured pixel counts. No
     # OS artwork is used. Change one pixel in the negative test.
     load(5, 0x02000000 + 222*80)
@@ -37,6 +37,8 @@ def apps_guest(code, load, expect, valid):
 
     # Act like a guest driver. Sample both wrapping counters and move the
     # actual VIDC registers by signed dx and -dy/2, without host assistance.
+    skip = len(code)
+    code.append(0)  # Branch around this reusable click subroutine.
     loop = len(code)
     load(12, 10000)
     code.extend([0xe25cc001, 0x1afffffd,
@@ -52,10 +54,100 @@ def apps_guest(code, load, expect, valid):
     # Detect release via a word and a byte, then mark the response frame.
     code.extend([0xe59a1000, 0xe3510070, 0x1afffffc, 0xe5da1000])
     expect(1, 0x70)
-    code.extend([0xef0600c1, 0xef0400c5, 0xe3a010ff, 0xe5c21008, 0xeafffffe])
+    code.append(0xe1a0f00e)  # MOV pc,lr
+    code[skip] = 0xea000000 | (len(code)-skip-2)
+
+    def click():
+        load(0, 0x03200000)
+        code.append(0xeb000000 | ((loop-len(code)-2) & 0xffffff))
+
+    click()
+    code.extend([0xef0600c1, 0xef0400c5, 0xe3a010ff, 0xe5c21008])
+    if paint is not None:
+        paint_guest(code, load, click, rom, paint)
+    code.append(0xeafffffe)
 
 
-def fixture(star=True, apps=None):
+def paint_guest(code, load, click, rom, valid):
+    # Synthetic pixel counts for the file, then a different bar icon and
+    # dialog position. The guest controls what appears after each release.
+    def row(x, y, width):
+        load(5, 0x02000000 + 80*y + x//8)
+        for i in range(0, width, 8):
+            bits = (1 << min(8, width-i))-1
+            code.extend([0xe3a01000 | bits, 0xe5c51000 | (i//8)])
+
+    for y in (10, 75, 46, 47, 48, 65, 66, 67):
+        row(120, y, 48)
+    row(120, 49, 27)
+    row(120, 68, 3 if valid else 2)
+
+    click()
+    # Selecting the file changes its appearance. Neither axis may move
+    # between the two clicks. Spin on mismatch, so no task starts.
+    code.extend([0xe3a01000, 0xe5c51000, 0xe1a04006, 0xe1a05007])
+    click()
+    code.extend([0xe1560004, 0x1afffffe, 0xe1570005, 0x1afffffe])
+
+    # Keep code and hardware identity mapped. Access the data blocks via
+    # a separate ROM alias like the one used by the desktop.
+    for section in (0, 0x20, 0x32, 0x33, 0x34, 0x38, 0x100):
+        load(0, 0x10024000 + 4*section)
+        load(1, ((section if section != 0x38 else 0) << 20) | 0xc02)
+        code.append(0xe5801000)
+    load(0, 0x10024000)
+    load(1, 1)
+    load(7, 0x127d)
+    code.extend([0xee020f10, 0xee031f10, 0xee017f10])
+    alias = 0x03800000
+
+    # Mock Wimp data blocks. The SWI vector simply returns to the guest.
+    for addr, label in [(0x8000, b'Paint'), (0x8010, b'!paint'),
+                        (0x8020, b'Create new sprite\r'), (0x8040, b'OK\r'),
+                        (0x8050, b'newsprite')]:
+        rom[addr:addr+len(label)] = label
+    struct.pack_into('<9i', rom, 0x8100, -1, 0, 0, 64, 64, 0x310a, alias+0x8010, 1, 1)
+    load(0, 310)
+    load(1, 0x4b534154)  # TASK
+    # Bad pointers must not cause MMU faults or issue IOMD reads. The
+    # third call is the only one with a readable Paint task name.
+    for addr in (0x07000000, 0x032001c8, alias+0x8000):
+        load(2, addr)
+        code.append(0xef0600c0)  # XWimp_Initialise
+    load(1, alias+0x8100)
+    code.append(0xef0600c2)  # XWimp_CreateIcon
+    for y in range(230, 246):
+        row(504, y, 32)
+    click()
+
+    box = (338, 300, 902, 820, 0, 8)
+    struct.pack_into('<6i', rom, 0x8200, *box)
+    struct.pack_into('<I12xI8xI4iII', rom, 0x8200+56, 0x101, alias+0x8020, 35,
+                     430, -496, 536, -428, 0x1701313d, alias+0x8040)
+    struct.pack_into('<8i', rom, 0x8800, 0x1234, *box, -1)
+    struct.pack_into('<8i', rom, 0x8820, 0x1235, *box, -1)
+    load(0, 0x1234)  # handle returned by XWimp_CreateWindow
+    load(1, alias+0x8200)
+    code.append(0xef0600c1)
+    load(1, alias+0x8800)
+    code.append(0xef0600c5)
+    for y in range(164, 172):
+        row(400, y, 16)
+    click()
+
+    # Exercise the StrongARM indirect SWI veneer, then mark the response.
+    for reg, value in [(0, 0x10f), (1, 0x10010000), (2, alias+0x8050), (3, 0),
+                       (4, 640), (5, 256), (6, 0), (12, 0x2002e)]:
+        load(reg, value)
+    code.append(0xef020071)  # XOS_CallASWIR12, SpriteOp 15 (create)
+    load(0, 0x118)
+    code.append(0xef020071)  # SpriteOp 24 (select)
+    load(1, alias+0x8820)
+    code.append(0xef0600c5)
+    row(128, 0, 8)
+
+
+def fixture(star=True, apps=None, paint=None):
     rom = bytearray(4 << 20)
     struct.pack_into('<I', rom, 0, 0xea00003e)   # branch to 0x100
     struct.pack_into('<I', rom, 8, 0xe1b0f00e)   # synthetic SWI return
@@ -160,16 +252,17 @@ def fixture(star=True, apps=None):
     if apps is None:
         code.append(0xe59021c8)  # adjacent register unsupported on Risc PC
     else:
-        apps_guest(code, load, expect, apps)
+        apps_guest(code, load, expect, apps, rom, paint)
     struct.pack_into('<%dI' % len(code), rom, 0x100, *code)
     return rom
 
 
-def run(root, enabled, star, steps, apps=None):
+def run(root, enabled, star, steps, apps=None, paint=None):
     path = root / 'guest.img'
-    path.write_bytes(fixture(star, apps))
+    path.write_bytes(fixture(star, apps if paint is None else True, paint))
     env = dict(os.environ, ICEBIRD_DESKTOP=str(enabled), ICEBIRD_SHOTS='1',
                ICEBIRD_APPS='1' if apps is not None else '0',
+               ICEBIRD_PAINT='1' if paint is not None else '0',
                ICEBIRD_BMP=str(root / 'guest.bmp'), ICEBIRD_MONO='0')
     proc = subprocess.run(sys.argv[1:] + [str(path), str(steps)], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -177,6 +270,12 @@ def run(root, enabled, star, steps, apps=None):
     print(proc.stdout, end='')
     assert proc.returncode == 3
     return proc.stdout
+
+
+def red_pixels(root, stage):
+    b = (root / ('guest-' + stage + '.bmp')).read_bytes()
+    return [(x,y) for y in range(256) for x in range(640)
+            if b[54+3*((255-y)*640+x):57+3*((255-y)*640+x)] == b'\0\0\xff']
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -228,14 +327,42 @@ with tempfile.TemporaryDirectory() as work:
         assert 'Apps phase=done' in log and 'MouseStep=2' in log
         assert 'Apps after press Wimp_CreateWindow=1 Wimp_OpenWindow=1 VRAM stores=1' in log
 
-        def pixels(stage, colour):
-            b = (root / ('guest-' + stage + '.bmp')).read_bytes()
-            return [(x,y) for y in range(256) for x in range(640)
-                    if b[54+3*((255-y)*640+x):57+3*((255-y)*640+x)] == colour]
-        red = bytes.fromhex('0000ff')
-        assert pixels('before', red) == [(321, 127)]
-        tip, = pixels('target', red)
+        assert red_pixels(root, 'before') == [(321, 127)]
+        tip, = red_pixels(root, 'target')
         assert abs(tip[0]-26) <= 4 and abs(tip[1]-238) <= 3
-        assert pixels('after', red) == [tip]
+        assert red_pixels(root, 'after') == [tip]
         assert (root / 'guest-after.bmp').read_bytes()[-1920+192:-1920+216] == bytes(24)
     print('PASS: icon guard, guest cursor feedback, single Select click and response capture')
+
+    # PAINT alone must launch Desktop and Apps. A one-pixel mismatch in
+    # the file label suppresses the double-click and every later action.
+    for valid in (False, True):
+        root = Path(work) / ('paint-%d' % valid)
+        root.mkdir()
+        log = run(root, 0, True, 800000000 if valid else 400000000, paint=valid)
+        assert 'STOP instruction limit' in log
+        assert log.count('Apps Select down') == log.count('Apps Select up') == 1
+        assert (root / 'guest-after.bmp').exists()
+        if not valid:
+            assert 'Paint phase=waiting target=Paint file moves=0' in log
+            assert 'Paint file Select down' not in log
+            assert not (root / 'guest-paint-target.bmp').exists()
+            continue
+        for stage, count in [('file', 2), ('bar', 1), ('OK', 1)]:
+            assert log.count('Paint %s Select down' % stage) == count
+            assert log.count('Paint %s Select up' % stage) == count
+            assert log.count('Paint %s guest read Select down' % stage) == count
+            assert log.count('Paint %s guest read Select up' % stage) == count
+        presses = [int(line.split('steps=')[1].split()[0]) for line in log.splitlines()
+                   if line.startswith('Paint file Select down')]
+        assert presses[1] - presses[0] == 32000000
+        for stage, x, y in [('target', 142, 54), ('bar', 520, 238), ('ok', 410, 168)]:
+            tip, = red_pixels(root, 'paint-' + stage)
+            assert abs(tip[0]-x) <= 4 and abs(tip[1]-y) <= 3, (stage, tip)
+        assert log.count('Paint task initialised') == 1
+        assert 'Paint sprite created 640x256' in log and 'Paint phase=done' in log
+        assert 'created=1 selected=1 opens=1 errors=0' in log
+        assert (root / 'guest-paint-dialog.bmp').exists()
+        result = (root / 'guest-paint-result.bmp').read_bytes()
+        assert result[-1920+384:-1920+408] == bytes(24)
+    print('PASS: Paint label guard, double-click, bar, dialog OK and indirect sprite creation')

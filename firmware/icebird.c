@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Icebird reset tracer. Only use trusted ROMs. No host SWI passthrough.
 #include <stdarg.h>
+#include <strings.h>
 #include <time.h>
 #include "rpcemu.h"
 #include "arm.h"
@@ -792,18 +793,28 @@ static void sound_tick(void)
                (unsigned)sd0.status, (unsigned)(arm.event & 3));
 }
 
-// Optional one-shot Apps test for the observed 640x256 desktop. Feed only
-// the two quadrature counters and the physical Select switch. The guest
-// owns the pointer position, shape, framebuffer and event dispatch.
-enum apps_phase { APPS_OFF, APPS_WAIT, APPS_MOVE, APPS_DOWN, APPS_UP, APPS_DONE };
-static struct {
-    uint16_t position[2];
-    enum apps_phase phase;
+// One gesture at a time. Only the guest moves the visible cursor and
+// dispatches events. The counters persist across targets.
+enum pointer_phase { OFF, WAITING, MOVING, DOWN, UP, DONE, BLOCKED };
+enum target { APPS_ICON, PAINT_FILE, PAINT_BAR, PAINT_OK };
+static const char *const targets[] = {"Apps", "Paint file", "Paint bar", "Paint OK"};
+static const char *const shots[] = {"target", "paint-target", "paint-bar", "paint-ok"};
+static uint16_t position[2];
+static struct gesture {
+    enum pointer_phase phase;
     unsigned match, started, moves, last_move, axes, settled;
-    unsigned pressed, released, down_reads, up_reads, creates, opens;
+    unsigned pressed, released, down_reads, up_reads, clicks, creates, opens;
     unsigned long long stores;
-    int x, y;
-} mouse;
+    int x, y, tx, ty;
+} mouse, apps_result;
+static struct {
+    enum target target;
+    unsigned enabled, init, icon, dialog, visible, created, selected, opens, errors;
+    unsigned width, height, area, name, created_frame;
+    int ox, oy, x, y;
+    // At most one synchronous Wimp or SpriteOp return is of interest.
+    unsigned resume, mode, call, block;
+} paint;
 
 static unsigned black_pixels(const uint8_t *src, unsigned row, unsigned first, unsigned bytes)
 {
@@ -815,10 +826,14 @@ static unsigned black_pixels(const uint8_t *src, unsigned row, unsigned first, u
 
 // Count pixels in the raw icon and label separately. The hardware pointer
 // cannot cover them in VRAM. A different mode or layout must never click.
+static int mono_desktop(void)
+{
+    return boot_layout() && (display.palette[0] & 0xffffff) == 0xffffff &&
+           !(display.palette[1] & 0xffffff) && (video_ctrl & 0x20);
+}
+
 static int apps_icon(void)
 {
-    if (!boot_layout() || (display.palette[0] & 0xffffff) != 0xffffff ||
-        (display.palette[1] & 0xffffff) || !(video_ctrl & 0x20)) return 0;
     const uint8_t *src = (const uint8_t *)video;
     if (black_pixels(src,222,1,5) != 40 || black_pixels(src,255,1,5) != 40 ||
         black_pixels(src,245,1,5) != 0 || black_pixels(src,244,1,5) != 34) return 0;
@@ -826,6 +841,70 @@ static int apps_icon(void)
     for (unsigned y = 230; y <= 244; ++y) icon += black_pixels(src,y,1,5);
     for (unsigned y = 246; y <= 253; ++y) label += black_pixels(src,y,1,5);
     return icon == 222 && label == 114;
+}
+
+static int ink(int x, int y)
+{
+    const uint8_t *src = (const uint8_t *)video;
+    return (src[y*80+x/8] >> (x%8)) & 1;
+}
+
+// v0.0.37 Apps directory, second icon in the second row. The region
+// immediately left of Display must still be empty before launching Paint.
+static int paint_file(void)
+{
+    const uint8_t *src = (const uint8_t *)video;
+    if (!apps_icon() || black_pixels(src,10,15,6) != 48 ||
+        black_pixels(src,75,15,6) != 48) return 0;
+    unsigned icon = 0, label = 0;
+    for (unsigned y = 45; y <= 62; ++y) icon += black_pixels(src,y,15,6);
+    for (unsigned y = 64; y <= 73; ++y) label += black_pixels(src,y,15,6);
+    for (unsigned y = 224; y <= 253; ++y)
+        if (black_pixels(src,y,56,13)) return 0;
+    return icon == 171 && label == 147;
+}
+
+static int pointer_target(int *tx, int *ty)
+{
+    if (!mono_desktop()) return 0;
+    switch (paint.target) {
+    case APPS_ICON:
+        *tx = 26;
+        *ty = 238;
+        return (wimp_poll || wimp_idle) && apps_icon();
+    case PAINT_FILE:
+        *tx = 142;
+        *ty = 54;
+        return paint_file();
+    case PAINT_BAR: {
+        // Require the new right-hand icon and the two matching guest calls.
+        if (!paint.init || !paint.icon || !apps_icon()) return 0;
+        int left = 552, right = 0, top = 254, bottom = 0, pixels = 0;
+        for (int y = 224; y <= 253; ++y)
+            for (int x = 448; x < 552; ++x) {
+                if (!ink(x,y)) continue;
+                if (x < left) left = x;
+                if (x > right) right = x;
+                if (y < top) top = y;
+                if (y > bottom) bottom = y;
+                ++pixels;
+            }
+        *tx = (left+right+1)/2;
+        *ty = (top+bottom+1)/2;
+        return pixels >= 48 && right-left >= 12 && right-left <= 52 && bottom-top >= 7;
+    }
+    case PAINT_OK: {
+        if (!paint.visible) return 0;
+        *tx = paint.x;
+        *ty = paint.y;
+        // Require the button to have been painted, not just requested.
+        unsigned pixels = 0;
+        for (int y = *ty-4; y <= *ty+4; ++y)
+            for (int x = *tx-10; x <= *tx+10; ++x) pixels += ink(x,y);
+        return pixels >= 8 && pixels < 180;
+    }
+    }
+    return 0;
 }
 
 // The arrow in this mode has transparent padding before the tip.
@@ -850,39 +929,105 @@ static int mouse_delta(int error)
     return error;
 }
 
-// Once per 50 Hz diagnostic flyback. Release is unconditional even if a
-// new window hides the icon or changes the screen mode while Select is down.
-static void apps_frame(void)
+static void press_select(void)
 {
-    if (mouse.phase == APPS_OFF || mouse.phase == APPS_DONE) return;
-    if (mouse.phase == APPS_DOWN) {
-        unsigned held = frame_edges - mouse.pressed;
-        if (held >= 4 && (mouse.down_reads || held >= 10)) {
-            mouse.phase = APPS_UP;
-            mouse.released = frame_edges;
-            printf("Apps Select up steps=%u down_reads=%u\n", steps, mouse.down_reads);
+    mouse.pressed = frame_edges;
+    mouse.stores = vram_writes;
+    mouse.phase = DOWN;
+    mouse.down_reads = mouse.up_reads = 0;
+    ++mouse.clicks;
+    printf("%s Select down steps=%u tip=%d,%d click=%u\n",
+           targets[paint.target], steps, mouse.x, mouse.y, mouse.clicks);
+}
+
+static void next_target(void)
+{
+    if (paint.target == APPS_ICON) {
+        apps_result = mouse;
+        apps_result.phase = DONE;
+        apps_result.stores = vram_writes - mouse.stores;
+    }
+    ++paint.target;
+    mouse = (struct gesture){.phase = WAITING};
+}
+
+static void after_release(void)
+{
+    unsigned gap = frame_edges - mouse.released;
+    if (paint.target == APPS_ICON) {
+        if (gap < 25) return;
+        checkpoint("after");
+        if (!paint.enabled) {
+            mouse.phase = DONE;
+            return;
+        }
+    }
+    if (!mouse.down_reads || !mouse.up_reads) {
+        if (gap >= 10) mouse.phase = BLOCKED;
+        return;
+    }
+    if (paint.target == PAINT_FILE && mouse.clicks == 1) {
+        // Wimp can change the pointer and invert the icon after click one.
+        // Lock both counters through the pair. Never send a late second click.
+        if (gap < 4) return;
+        if (gap > 10 || !mono_desktop()) mouse.phase = BLOCKED;
+        else press_select();
+        return;
+    }
+    if (paint.target == PAINT_OK) {
+        if (gap >= 25 && paint.created && paint.selected && paint.opens &&
+            frame_edges - paint.created_frame >= 15) {
+            checkpoint("paint-result");
+            mouse.phase = DONE;
         }
         return;
     }
-    if (mouse.phase == APPS_UP) {
-        if (frame_edges - mouse.released >= 25) {
-            mouse.phase = APPS_DONE;
-            checkpoint("after");
+    if (gap >= 5) next_target();
+}
+
+// Once per 50 Hz diagnostic flyback. Release is unconditional even if a
+// new window hides the icon or changes the screen mode while Select is down.
+static void pointer_frame(void)
+{
+    if (mouse.phase == OFF || mouse.phase == DONE || mouse.phase == BLOCKED) return;
+    if (mouse.phase == DOWN) {
+        unsigned held = frame_edges - mouse.pressed;
+        if (held >= 4 && (mouse.down_reads || held >= 10)) {
+            mouse.phase = UP;
+            mouse.released = frame_edges;
+            printf("%s Select up steps=%u down_reads=%u\n",
+                   targets[paint.target], steps, mouse.down_reads);
         }
+        return;
+    }
+    if (paint.enabled && (desktop.errors || paint.errors)) {
+        mouse.phase = BLOCKED;
+        checkpoint("paint-error");
+        return;
+    }
+    if (mouse.phase == UP) {
+        after_release();
         return;
     }
 
-    int x, y;
-    if (!(wimp_poll || wimp_idle) || !apps_icon() || !arrow_tip(&x, &y)) {
+    int x, y, tx, ty;
+    if (!pointer_target(&tx, &ty) || !arrow_tip(&x, &y)) {
         mouse.match = mouse.settled = 0;
         return;
     }
+    if (mouse.tx != tx || mouse.ty != ty) {
+        mouse.tx = tx;
+        mouse.ty = ty;
+        mouse.match = mouse.settled = 0;
+    }
     if (++mouse.match < 3) return;
-    if (mouse.phase == APPS_WAIT) {
-        mouse.phase = APPS_MOVE;
+    if (mouse.phase == WAITING) {
+        mouse.phase = MOVING;
         mouse.started = frame_edges;
-        printf("Apps icon matched steps=%u tip=%d,%d target=26,238\n", steps, x, y);
-        checkpoint("before");
+        printf("%s icon matched steps=%u tip=%d,%d target=%d,%d\n",
+               targets[paint.target], steps, x, y, tx, ty);
+        if (paint.target == APPS_ICON) checkpoint("before");
+        if (paint.target == PAINT_OK) checkpoint("paint-dialog");
     }
 
     // Avoid accumulating deltas while the guest is busy. Allow several
@@ -892,21 +1037,16 @@ static void apps_frame(void)
     if (mouse.moves && same && frame_edges - mouse.last_move < 4) return;
     mouse.x = x;
     mouse.y = y;
-    int ex = 26 - x, ey = 238 - y;
+    int ex = tx - x, ey = ty - y;
     if (abs(ex) <= 4 && abs(ey) <= 3) {
         mouse.settled = same ? mouse.settled+1 : 1;
-        if (mouse.settled < 4 || !mouse.moves) return;
-        // Let the welcome panel clear. If it persists for five seconds,
-        // try the single click only while the Apps icon remains visible.
+        if (mouse.settled < 4 || (!mouse.moves && paint.target == APPS_ICON)) return;
         const uint8_t *src = (const uint8_t *)video;
-        if (frame_edges - mouse.started < 250 &&
+        if (paint.target == APPS_ICON && frame_edges - mouse.started < 250 &&
             black_pixels(src,61,18,44) == 352 && !black_pixels(src,64,18,44))
             return;
-        checkpoint("target");
-        mouse.pressed = frame_edges;
-        mouse.stores = vram_writes;
-        mouse.phase = APPS_DOWN;
-        printf("Apps Select down steps=%u tip=%d,%d\n", steps, x, y);
+        checkpoint(shots[paint.target]);
+        press_select();
         return;
     }
 
@@ -916,26 +1056,34 @@ static void apps_frame(void)
     // pointer after each movement instead of assuming a fixed pixel gain.
     int dx = abs(ex) <= 4 ? 0 : mouse_delta(ex/2);
     int dy = abs(ey) <= 3 ? 0 : mouse_delta(ey);
-    mouse.position[0] = (uint16_t)(mouse.position[0] + dx);
-    mouse.position[1] = (uint16_t)(mouse.position[1] - dy);
+    position[0] = (uint16_t)(position[0] + dx);
+    position[1] = (uint16_t)(position[1] - dy);
     mouse.axes = 0;
     mouse.last_move = frame_edges;
     ++mouse.moves;
     if (mouse.moves <= 4 || mouse.moves % 8 == 0)
-        printf("Apps move=%u tip=%d,%d delta=%d,%d counters=%04x,%04x\n",
-               mouse.moves, x, y, dx, -dy, mouse.position[0], mouse.position[1]);
+        printf("%s move=%u tip=%d,%d delta=%d,%d counters=%04x,%04x\n",
+               targets[paint.target], mouse.moves, x, y, dx, -dy, position[0], position[1]);
 }
 
 static void apps_summary(void)
 {
-    static const char *const phases[] = {"off","waiting","moving","down","up","done"};
-    if (mouse.phase == APPS_OFF) return;
+    static const char *const phases[] = {"off","waiting","moving","down","up","done","blocked"};
+    if (mouse.phase == OFF) return;
+    const struct gesture *a = paint.target == APPS_ICON ? &mouse : &apps_result;
     fprintf(stderr, "Apps phase=%s moves=%u tip=%d,%d axes=%u down_reads=%u up_reads=%u MouseStep=%u\n",
-            phases[mouse.phase], mouse.moves, mouse.x, mouse.y, mouse.axes,
-            mouse.down_reads, mouse.up_reads, bus.ram[0x12]);
-    if (mouse.pressed)
+            phases[a->phase], a->moves, a->x, a->y,
+            a->axes, a->down_reads, a->up_reads, bus.ram[0x12]);
+    if (a->pressed)
         fprintf(stderr, "Apps after press Wimp_CreateWindow=%u Wimp_OpenWindow=%u VRAM stores=%llu\n",
-                mouse.creates, mouse.opens, vram_writes - mouse.stores);
+                a->creates, a->opens, a == &mouse ? vram_writes - a->stores : a->stores);
+    if (!paint.enabled) return;
+    fprintf(stderr, "Paint phase=%s target=%s moves=%u tip=%d,%d clicks=%u down_reads=%u up_reads=%u\n",
+            phases[mouse.phase], targets[paint.target], mouse.moves, mouse.x, mouse.y, mouse.clicks,
+            mouse.down_reads, mouse.up_reads);
+    fprintf(stderr, "Paint init=%u icon=%u dialog=%08x visible=%u created=%u selected=%u opens=%u errors=%u\n",
+            paint.init, paint.icon, paint.dialog, paint.visible, paint.created, paint.selected,
+            paint.opens, paint.errors);
 }
 
 static void tick_timers(void)
@@ -953,7 +1101,7 @@ static void tick_timers(void)
                 cursor.addr = cursor.init;
                 ++cursor.reloads;
             }
-            apps_frame();
+            pointer_frame();
             bank_a.status |= IOMD_IRQA_FLYBACK;
             sync_lines();
         } else if (frame_ticks == 2000) {
@@ -1020,13 +1168,13 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     if (reg == 0x0a0 || reg == 0x0a4) {
         static unsigned logs;
         unsigned axis = (reg - 0x0a0) / 4;
-        if (write) mouse.position[axis] = (uint16_t)data;
-        else if (mouse.phase == APPS_MOVE) mouse.axes |= 1u << axis;
+        if (write) position[axis] = (uint16_t)data;
+        else if (mouse.phase == MOVING) mouse.axes |= 1u << axis;
         if (logs++ < 16)
             printf("IOMD %c MOUSE%c addr=%08x value=%04x pc=%08x\n",
                    write ? 'W' : 'R', axis ? 'Y' : 'X', a,
-                   (unsigned)mouse.position[axis], current);
-        return mouse.position[axis];
+                   (unsigned)position[axis], current);
+        return position[axis];
     }
     if (reg == 4 || reg == 8) return keyboard_io(reg, write, value);
     if (reg >= 0x040 && reg <= 0x05c) return timer_io(a, write, value);
@@ -1129,11 +1277,11 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
 #define BOARD_INPUT 0x03310000u
 static uint32_t board_input(void)
 {
-    const uint32_t value = mouse.phase == APPS_DOWN ? 0x30 : 0x70;
-    if (mouse.phase == APPS_DOWN && ++mouse.down_reads == 1)
-        printf("Apps guest read Select down value=30 pc=%08x steps=%u\n", current, steps);
-    if ((mouse.phase == APPS_UP || mouse.phase == APPS_DONE) && ++mouse.up_reads == 1)
-        printf("Apps guest read Select up value=70 pc=%08x steps=%u\n", current, steps);
+    const uint32_t value = mouse.phase == DOWN ? 0x30 : 0x70;
+    if (mouse.phase == DOWN && ++mouse.down_reads == 1)
+        printf("%s guest read Select down value=30 pc=%08x steps=%u\n", targets[paint.target], current, steps);
+    if ((mouse.phase == UP || mouse.phase == DONE) && ++mouse.up_reads == 1)
+        printf("%s guest read Select up value=70 pc=%08x steps=%u\n", targets[paint.target], current, steps);
     if (io_count++ < 32)
         printf("BOARD R BUTTONS addr=%08x value=%08x pc=%08x\n",
                BOARD_INPUT, value, current);
@@ -1156,9 +1304,18 @@ static int empty_simm(uint32_t a, int writing, unsigned width)
 static uint32_t sysreg[7] = { [0] = 0x4401a102, [1] = 0x70 };
 static unsigned translations[3];
 
-static uint32_t descriptor(uint32_t pa)
+// A diagnostic translation must never touch a device, signal a fault or
+// change the guest's fault registers, even for an invalid indirect pointer.
+enum { PEEK = 3 };
+static int plain_memory(uint32_t pa)
+{
+    return pa < ROM_WINDOW || pa - RAM < 128*MIB || pa - VRAM < 16*MIB;
+}
+
+static uint32_t descriptor(uint32_t pa, unsigned kind)
 {
     pa &= 0x1fffffffu;
+    if (kind == PEEK && !plain_memory(pa)) return 0;
     if (pa >= 0x18000000u) return 0;
     return *word(pa, 0);
 }
@@ -1166,13 +1323,13 @@ static uint32_t descriptor(uint32_t pa)
 static uint32_t physical(uint32_t va, unsigned kind)
 {
     if (!mmu) return va & 0x1fffffffu;
-    uint32_t l1 = descriptor(sysreg[2] | ((va >> 18) & 0x3ffc));
+    uint32_t l1 = descriptor(sysreg[2] | ((va >> 18) & 0x3ffc), kind);
     unsigned domain = (l1 >> 5) & 15, access = (sysreg[3] >> (2 * domain)) & 3;
     uint32_t l2 = 0, pa = 0;
     unsigned ap = 0, fault = 0;
     int page = (l1 & 3) == 1;
     if (page) {
-        l2 = descriptor((l1 & 0xfffffc00u) | ((va >> 10) & 0x3fc));
+        l2 = descriptor((l1 & 0xfffffc00u) | ((va >> 10) & 0x3fc), kind);
         if ((l2 & 3) == 1 || (l2 & 3) == 2) {
             unsigned bits = (l2 & 3) == 1 ? 16 : 12;
             uint32_t mask = (1u << bits) - 1;
@@ -1194,6 +1351,7 @@ static uint32_t physical(uint32_t va, unsigned kind)
                     (!ap && !write && (sr == 2 || (sr == 1 && memmode)));
         if (!allow) fault = page ? 15 : 13;
     }
+    if (kind == PEEK) return fault ? UINT32_MAX : pa & 0x1fffffffu;
     const char *op = kind == 0 ? "fetch" : kind == 1 ? "read" : "write";
     if (fault) {
         sysreg[5] = (domain << 4) | fault;
@@ -1638,6 +1796,158 @@ void cp15_write(uint32_t op, uint32_t value)
     default: stop("CP15 write", op);
     }
 }
+// Passive SWI tracing for the English 3.7 Paint task. Copy only fixed-size
+// arguments, rechecking translations across page and subpage boundaries.
+static int inspect(uint32_t va, void *dest, unsigned bytes)
+{
+    if (!va || bytes > UINT32_MAX - va) return 0;
+    for (unsigned i = 0; i < bytes; ++i) {
+        uint32_t pa = physical(va+i, PEEK);
+        if (!plain_memory(pa)) return 0;
+        ((uint8_t *)dest)[i] = *word(pa,0) >> (8*(pa & 3));
+    }
+    return 1;
+}
+
+static int guest_label(uint32_t addr, const char *label)
+{
+    char text[24];
+    unsigned n = strlen(label);
+    return n < sizeof text && inspect(addr,text,n+1) &&
+           !strncasecmp(text,label,n) && (unsigned char)text[n] <= ' ';
+}
+
+// Window definition followed by the first icon. In the 3.7 Paint create
+// template the title and the OK label are both indirected.
+static int create_dialog(uint32_t addr)
+{
+    int32_t w[28];
+    if (!inspect(addr,w,sizeof w) || w[21] < 1 ||
+        !(w[14] & 0x100) || !guest_label(w[18],"Create new sprite") ||
+        !(w[26] & 0x100) || !guest_label(w[27],"OK")) return 0;
+    if (w[22] < 0 || w[24] > 1280 || w[23] < -1024 || w[25] > 0 ||
+        w[24] <= w[22] || w[25] <= w[23]) return 0;
+    paint.ox = (w[22]+w[24])/2;
+    paint.oy = (w[23]+w[25])/2;
+    return 1;
+}
+
+static void dialog_position(void)
+{
+    // RISC OS 3.7 writes the clipped visible area and scroll offsets back
+    // into the OpenWindow block. OS units are 2 across and 4 up per pixel.
+    int32_t b[7];
+    paint.visible = 0;
+    if (!inspect(paint.block,b,sizeof b) || (uint32_t)b[0] != paint.dialog) return;
+    int64_t x = (int64_t)b[1] - b[5] + paint.ox;
+    int64_t y = (int64_t)b[4] - b[6] + paint.oy;
+    if (x < b[1] || x >= b[3] || y < b[2] || y >= b[4] ||
+        x < 20 || x >= 1260 || y < 16 || y >= 1008) return;
+    paint.x = x/2;
+    paint.y = 255 - y/4;
+    paint.visible = 1;
+    printf("Paint dialog visible OK=%d,%d steps=%u\n", paint.x, paint.y, steps);
+}
+
+static void paint_swi(unsigned number)
+{
+    // The StrongARM RISC_OSLib veneers commonly use OS_CallASWIR12.
+    if (number == 0x6f || number == 0x71)
+        number = arm.reg[number == 0x6f ? 10 : 12] & ~0x20000u;
+    if (number == 0x400df) {
+        if (!paint.errors++) printf("Paint Wimp_ReportError steps=%u\n", steps);
+        return;
+    }
+    if (paint.resume || paint.errors) return;
+    uint32_t block = arm.reg[1], h, icon[7];
+    if (paint.target == PAINT_FILE && mouse.clicks < 2) return;
+    switch (number) {
+    case 0x400c0: // Wimp_Initialise
+        if (paint.init || !guest_label(arm.reg[2],"Paint")) return;
+        break;
+    case 0x400c2: // Wimp_CreateIcon, indirect sprite on the right
+        if (!paint.init || paint.icon || !inspect(block,icon,sizeof icon) ||
+            icon[0] != UINT32_MAX || (icon[5] & 0x102) != 0x102 ||
+            !guest_label(icon[6],"!paint")) return;
+        break;
+    case 0x400c1: // Wimp_CreateWindow
+        if (paint.target < PAINT_BAR || (paint.target == PAINT_BAR && !mouse.pressed) ||
+            paint.dialog || !create_dialog(block)) return;
+        break;
+    case 0x400c5: // Wimp_OpenWindow
+        if (!paint.dialog || !inspect(block,&h,sizeof h) ||
+            (h != paint.dialog && !paint.selected)) return;
+        break;
+    case 0x400c3: // Wimp_DeleteWindow
+    case 0x400c6: // Wimp_CloseWindow
+        if (paint.dialog && inspect(block,&h,sizeof h) && h == paint.dialog)
+            paint.visible = 0;
+        return;
+    case 0x2e: // OS_SpriteOp in Paint's private area
+        if (paint.target != PAINT_OK || !mouse.pressed || paint.selected) return;
+        if (arm.reg[0] == 0x10f && !paint.created) {
+            printf("Paint sprite request %ux%u mode=%08x steps=%u\n",
+                   arm.reg[4], arm.reg[5], arm.reg[6], steps);
+            if (!guest_label(arm.reg[2],"newsprite")) return;
+            paint.width = arm.reg[4];
+            paint.height = arm.reg[5];
+            paint.area = block;
+            paint.name = arm.reg[2];
+        } else if (arm.reg[0] != 0x118 || !paint.created ||
+                   block != paint.area || arm.reg[2] != paint.name) return;
+        break;
+    default:
+        return;
+    }
+    paint.resume = current + 4;
+    paint.mode = arm.mode;
+    paint.call = number;
+    paint.block = block;
+}
+
+static void paint_return(void)
+{
+    paint.resume = 0;
+    if (arm.reg[cpsr] & VFLAG) {
+        ++paint.errors;
+        printf("Paint SWI error number=%05x steps=%u\n", paint.call, steps);
+        return;
+    }
+    switch (paint.call) {
+    case 0x400c0:
+        paint.init = 1;
+        printf("Paint task initialised steps=%u\n", steps);
+        break;
+    case 0x400c2:
+        paint.icon = 1;
+        printf("Paint icon created steps=%u\n", steps);
+        break;
+    case 0x400c1:
+        paint.dialog = arm.reg[0];
+        printf("Paint Create new sprite handle=%08x steps=%u\n", paint.dialog, steps);
+        break;
+    case 0x400c5: {
+        uint32_t h;
+        if (!inspect(paint.block,&h,sizeof h)) return;
+        if (h == paint.dialog) dialog_position();
+        else if (paint.selected && ++paint.opens == 1)
+            printf("Paint window opened after sprite steps=%u\n", steps);
+        break;
+    }
+    case 0x2e:
+        if (!paint.created) {
+            paint.created = 1;
+            paint.created_frame = frame_edges;
+            printf("Paint sprite created %ux%u name=newsprite steps=%u\n",
+                   paint.width, paint.height, steps);
+        } else {
+            paint.selected = 1;
+            printf("Paint sprite selected steps=%u\n", steps);
+        }
+        break;
+    }
+}
+
 // Follow the guest exception path only. No host services or SWI shortcuts.
 int opSWI(uint32_t op)
 {
@@ -1652,7 +1962,9 @@ int opSWI(uint32_t op)
         if (number == 0x400df && ++desktop.errors == 1) event = "Wimp_ReportError";
         if (event) printf("Desktop %s pc=%08x steps=%u\n", event, current, steps);
     }
-    if (mouse.pressed) {
+    if (paint.target != APPS_ICON && mouse.phase != DONE && mouse.phase != BLOCKED)
+        paint_swi(number);
+    if (paint.target == APPS_ICON && mouse.pressed) {
         if (number == 0x400c1 && ++mouse.creates == 1)
             printf("Apps Wimp_CreateWindow pc=%08x steps=%u\n", current, steps);
         if (number == 0x400c5 && ++mouse.opens == 1)
@@ -1715,6 +2027,7 @@ void debugger_after_instruction(uint32_t pc, uint32_t op) {}
 void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) {}
 int debugger_instruction_hook(uint32_t pc, uint32_t op)
 {
+    if (paint.resume && pc == paint.resume && arm.mode == paint.mode) paint_return();
     if (steps && steps % 100 == 0) tick_timers();
     if (fpa_pending) {
         fpa_pending = 0;
@@ -1796,18 +2109,21 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.37 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.38 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     const char *autostart = getenv("ICEBIRD_DESKTOP");
     const char *apps = getenv("ICEBIRD_APPS");
-    if (!self && apps && !strcmp(apps, "1")) {
-        mouse.phase = APPS_WAIT;
+    const char *launch = getenv("ICEBIRD_PAINT");
+    paint.enabled = !self && launch && !strcmp(launch, "1");
+    if (paint.enabled || (!self && apps && !strcmp(apps, "1"))) {
+        mouse.phase = WAITING;
         // Only this test seeds the otherwise blank, volatile PCF8583.
         // Logical CMOS byte 194 maps to 0x12, checksum is 1 + data sum.
         bus.ram[0x12] = 2;
         bus.ram[0x3f] = 1 + bus.ram[0x12];
         puts("Apps waiting for icon bar, temporary MouseStep=2");
+        if (paint.enabled) puts("Paint waiting for Apps, double-click and new sprite");
     }
-    desktop.enabled = mouse.phase != APPS_OFF || (!self && autostart && !strcmp(autostart, "1"));
+    desktop.enabled = mouse.phase != OFF || (!self && autostart && !strcmp(autostart, "1"));
     if (desktop.enabled) puts("Desktop waiting for 640x256 Supervisor prompt");
     unsigned long long prev_writes = 0;
     unsigned prev_words = 0;

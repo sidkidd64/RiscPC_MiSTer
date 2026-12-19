@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.37 — SA-110 reset tracer
+## v0.0.38 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.37-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.38-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,32 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Double-click !Paint and create a blank sprite
+
+The v0.0.37 MiSTer captures showed an open Apps directory after 14 pointer adjustments and a single Select click. The following test uses that English RISC OS 3.7 layout at 640×256 in two colours. Use a fresh BMP name for each run. Existing captures are never overwritten.
+
+```sh
+ICEBIRD_PAINT=1 ICEBIRD_SHOTS=1 ICEBIRD_BMP=/media/fat/icebird38.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 2000000000
+```
+
+`ICEBIRD_PAINT=1` includes the Desktop and Apps tests. With only `ICEBIRD_APPS=1` the sequence still ends after opening Apps. The [Paint tutorial](https://www.riscos.com/support/users/userguide3/book2ab/e_2a.html) describes the sequence. Icebird keeps the proposed name `newsprite`, dimensions and colours. The sprite lives in guest memory until the tracer exits. There is no save to disc.
+
+| Capture suffix | What to check |
+| --- | --- |
+| `-after.bmp` | Apps directory open with !Paint in the second row |
+| `-paint-target.bmp` | Arrow over !Paint before the double-click |
+| `-paint-bar.bmp` | Arrow over the new Paint icon to the left of Display |
+| `-paint-dialog.bmp` | Create new sprite dialog |
+| `-paint-ok.bmp` | Arrow over the OK button |
+| `-paint-result.bmp` | Screen after sprite creation, selection and a window open |
+| `icebird38.bmp` | Final screen, also written if a stage is still waiting |
+
+Two Select presses start eight flybacks apart under normal sampling (160 ms of emulated time). Both counters stay still between presses. Icebird checks the file and label before the first press, since selection can change both the icon and the pointer. The next click requires a successful Paint task initialisation, creation of the right-hand !paint icon and new pixels in the previously blank part of the bar. The final click uses the first button in the English Create new sprite window and the visible bounds and scroll offsets returned by [Wimp_OpenWindow](https://github.com/stardot/RiscOS_371/blob/master/Sources/OS_Core/Desktop/Wimp/s/Wimp02#L3554-L3565). These checks are specific to this ROM family and screen layout.
+
+The tracer observes direct calls and [StrongARM SWI veneers](https://www.riscos.com/support/developers/strongarm/sasupport.htm). It checks the return PC, mode and overflow flag. It never issues Wimp calls for the guest. The [Paint sprite creation path](https://github.com/stardot/RiscOS_371/blob/master/Sources/Lib/RISC_OSLib/rlib/c/sprite#L316-L341) uses OS_SpriteOp 15 followed by 24 for the same sprite area and name. Look for `Paint sprite created`, `Paint sprite selected`, `Paint window opened after sprite` and `Paint phase=done`. Confirm the editor visually in the final BMP. If a check fails, keep the lines starting with `Paint`, the STOP line and the latest images. A reported error can also produce `-paint-error.bmp`.
+
+The automated ARM test supplies synthetic icons, a mock window and SWI responses. It checks click timing, cursor feedback, translated arguments and image checkpoints without shipping any OS ROM or user captures. The actual application needs a separate MiSTer run.
 
 ### Move the pointer and click Apps once
 
