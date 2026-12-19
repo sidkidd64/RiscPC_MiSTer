@@ -1,4 +1,4 @@
-name: Icebird v0.0.17 SA-110 reset tracer
+name: Icebird v0.0.18 SA-110 reset tracer
 on:
   push:
     paths:
@@ -46,7 +46,587 @@ jobs:
           run_trace sample.img > trace.txt 2>&1 || rc=$?
           cat trace.txt
           test "$rc" = 3
-          grep -q 'STOP instruction limit .*pc=00000004 steps=100000' trace.txt
+          grep -q 'STOP instruction limit .*pc=00000004 steps=10000000
+      - name: Reproduce the MiSTer ROM read at PC 0x680 and fetch through its mirror
+        run: |
+          python3 - <<'PY'
+          import struct
+          for size in (2, 4, 8):
+              rom = bytearray(size << 20)
+              def word(offset, data):
+                  struct.pack_into('<I', rom, offset, data)
+              word(0, 0xe59ff000)       # ldr pc,[pc]
+              word(8, 0x67c)
+              word(0x67c, 0xe59f0004)   # ldr r0,[pc,#4]
+              word(0x680, 0xe590f000)   # ldr pc,[r0]
+              word(0x688, 0x0080065c)
+              word(0x65c, 0x00800690)
+              word(0x690, 0xeafffffe)   # loop at mirrored PC
+              with open(f'mirror{size}.img', 'wb') as f:
+                  f.write(rom)
+          PY
+          for size in 2 4 8; do
+            rc=0
+            qemu-arm -cpu cortex-a9 dist/icebird "mirror$size.img" 100000 > mirror.log 2>&1 || rc=$?
+            cat mirror.log
+            test "$rc" = 3
+            grep -q 'PC=00000680 OP=e590f000' mirror.log
+            grep -q 'STOP instruction limit .*pc=00800690 steps=100000.log
+          done
+      - name: Replay STR r2 at 0x15d8 and verify IOMD readback and strict stop
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 0x123456a5, 0x15d8)
+          struct.pack_into('<10I', rom, 0x15d8,
+                           0xe5812000,  # STR r2,[r1] as seen on DE10-Nano
+                           0xe5913000,  # LDR r3,[r1]
+                           0xe35300a5,  # CMP r3,#0xa5
+                           0x1afffffe,  # spin on mismatch
+                           0xe5d14008,  # LDRB r4,[r1,#8] (ID0)
+                           0xe35400e7,
+                           0x1afffffe,
+                           0xe5c14000,  # STRB r4,[r1]
+                           0xe5d15000,  # LDRB r5,[r1]
+                           0xe5916018)  # unsupported register 0xa4
+          with open('iomd.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iomd.img > iomd.log 2>&1 || rc=$?
+          cat iomd.log
+          test "$rc" = 3
+          grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
+          grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
+      - name: Replay VREFCR and IRQSTA trace and test IRQ acknowledgement
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 1, 0x15d8)
+          code = [
+              0xe5812000,  # observed STR r2,[r1]
+              0xe241107c, 0xe1a00001, 0xe1a00000,  # synthetic setup
+              0xe5911000,  # observed LDR r1,[r1] at 0x15e8
+              0xe3510090, 0x1afffffe,  # require power-on and force bits
+              0xe5903004,  # masked request initially zero
+              0xe3a02010, 0xe5c02008, 0xe5903004,  # unmask reset
+              0xe3a020ff, 0xe5802004, 0xe5903000,  # clear all except force
+              0xe5802028, 0xe5802008,  # assert FIQ then IRQ
+              0xe3a02000, 0xe5802008, 0xe5802028,  # release IRQ then FIQ
+              0xe5903094]  # strict stop on unsupported mouse register
+          struct.pack_into('<%dI' % len(code), rom, 0x15d8, *code)
+          with open('irq.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird irq.img > irq.log 2>&1 || rc=$?
+          cat irq.log
+          test "$rc" = 3
+          grep -q 'IRQSTA addr=03200010 value=90 pc=000015e8 lines=0' irq.log
+          grep -q 'IRQRQA .*value=00 .*lines=0' irq.log
+          grep -q 'IRQRQA .*value=10 .*lines=1' irq.log
+          grep -q 'IRQSTA .*value=80 .*lines=0' irq.log
+          grep -q 'IRQMSKA .*value=ff .*lines=3' irq.log
+          grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
+          grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
+      - name: Check Risc PC board input and exact address decoding
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f0004, 0xe1a01000, 0xe59ff000,
+                           0x03310000, 0x16b4, 0)
+          code = [
+              0xe4900000,  # observed LDR r0,[r0],#0
+              0xe3500070, 0x1afffffe,  # check all 32 bits
+              0xe5d12000,  # LDRB r2,[r1]
+              0xe3520070, 0x1afffffe,
+              0xe5913004]  # next word must remain unmapped
+          struct.pack_into('<%dI' % len(code), rom, 0x16b4, *code)
+          with open('board.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird board.img > board.log 2>&1 || rc=$?
+          cat board.log
+          test "$rc" = 3
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016b4' board.log
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016c0' board.log
+          grep -q 'STOP unmapped read detail=03310004 pc=000016cc' board.log
+      - name: Replay conditional VIDC20 store and check palette wrap and display bounds
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x03400000, 0x2000, 0x16c0)
+          words = [0x100000ff, 0x00112233, 0x00445566,
+                   0x83000020, 0x840002a0, 0x93000010, 0x940001f0, 0xe0000060]
+          code = [0xe4920004, 0xe3500000, 0x14810000]  # STRNE at 0x16c8
+          code += [0xe4920004, 0xe5810000] * (len(words)-1)
+          code += [0xe5913000]  # port is write-only
+          for addr, data in [(0x16c0, code), (0x2000, words)]:
+              struct.pack_into('<%dI' % len(data), rom, addr, *data)
+          with open('video.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird video.img > video.log 2>&1 || rc=$?
+          cat video.log
+          test "$rc" = 3
+          grep -q 'VIDC20 W PALADDR addr=03400000 value=100000ff pc=000016c8' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00112233 .*index=255' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00445566 .*index=0' video.log
+          grep -q 'VIDC20 writes=8 colours=2 next=1' video.log
+          grep -q 'VIDC20 display window=640x480' video.log
+          grep -q 'STOP unmapped read detail=03400000' video.log
+      - name: Replay blanked video bounds and STRB at 0x1553c
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc008, 0xe59f1008, 0xe59f2008, 0xe59ff008,
+                  0x03200000, 0x03400000, 0x2000, 0x1553c])
+          words = [0x82000080,0x83000080,0x84000300,0x85000300,
+                   0x92000021,0x93000021,0x94000020,0x95000201,0x40707070]
+          put(0x2000, words + [0xe200012f])
+          code = [0xe5ccc1f4]  # STRB r12,[r12,#0x1f4]
+          code += [0xe4920004,0xe5810000] * len(words)
+          code += [0xe3a030ff,0xe5cc31f8,0xe5cc31f0,0xe5cc31f4,
+                   0xe5dc41f0,0xe5dc41f4,0xe5dc41f8,
+                   0xe5920000,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe3a03020,0xe5cc31e0,0xe5dc41e0,0xe59c41fc]
+          put(0x1553c, code)
+          with open('dma.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird dma.img > dma.log 2>&1 || rc=$?
+          cat dma.log
+          test "$rc" = 3
+          grep -q 'IOMD W DMARQ addr=032001f4 value=00 pc=0001553c' dma.log
+          grep -q 'IOMD R DMAST .*value=00' dma.log
+          grep -q 'IOMD R DMARQ .*value=00' dma.log
+          grep -q 'IOMD R DMAMSK .*value=ff' dma.log
+          grep -q 'IOMD R VIDSTART .*latched=02000120' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=e2000120' dma.log
+          grep -q 'IOMD R VIDCR .*value=70' dma.log
+          grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
+          grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' dma.log
+      - name: Replay IOMD setup at 0x15594 and verify independent control latches
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc004, 0xe59f1004, 0xe59ff004, 0x03200000, 0x123456ab, 0x15590])
+          code = [
+              0xe3a00002, 0xe5cc0080, 0xe5cc0084,  # ROMCR0/1
+              0xe3a00041, 0xe5cc008c,              # VREFCR
+              0xe3a00014, 0xe5cc00c4,              # observed STRB at 0x155a8
+              0xe58c10c8, 0xe3a02035, 0xe5cc20cc]  # synthetic word and byte stores
+          for reg, expected in [(0xc4,0x14),(0xc8,0xab),(0xcc,0x35),(0x8c,0x41)]:
+              for load in (0xe59c3000, 0xe5dc3000):
+                  code.extend([load | reg, 0xe3530000 | expected, 0x1afffffe])
+          code.append(0xe59c31fc)  # deliberate unsupported read
+          put(0x15590, code)
+          with open('timing.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timing.img > timing.log 2>&1 || rc=$?
+          cat timing.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOTCR addr=032000c4 value=14 pc=000155a8' timing.log
+          grep -q 'IOMD R ECTCR addr=032000c8 value=ab' timing.log
+          grep -q 'IOMD R DMAEXT addr=032000cc value=35' timing.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timing.log
+      - name: Replay SA-110 control write and check the MMU boundary
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f0004, 0xe59f1004, 0xe59ff004, 0x10007fff, 0x107c, 0x155d0])
+          put(0x155d0, [
+              0xe3a02070, 0xee012f10,  # observed MCR p15,0,r2,c1,c0,0
+              0xee113f10, 0xe3530070, 0x1afffffe,
+              0xee011f10, 0xee113f10, 0xe1530001, 0x1afffffe,
+              0xee020f10, 0xee123f10,  # TTBR alignment
+              0xee032f10, 0xee133f10,  # DACR
+              0xee072f17, 0xee082f17,  # cache and TLB maintenance
+              0xe3a02071, 0xee012f10]) # empty L1 must fault on the next fetch
+          with open('cp15.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird cp15.img > cp15.log 2>&1 || rc=$?
+          cat cp15.log
+          test "$rc" = 3
+          grep -q 'CP15 W c1 value=00000070 pc=000155d4' cp15.log
+          grep -q 'CP15 R c1 value=0000107c' cp15.log
+          grep -q 'CP15 R c2 value=10004000' cp15.log
+          grep -q 'CP15 R c3 value=00000070' cp15.log
+          grep -q 'CP15 TTBR=10004000 DACR=00000070' cp15.log
+          grep -q 'MMU fault fetch va=00015614 fsr=05' cp15.log
+      - name: Replay IOCR store and bit-bang CMOS through ARM byte accesses
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a000ff, 0xe59ff000, 0x03200000, 0x12274])
+          code = [0xe5c10000, 0xe5d12000, 0xe352007f, 0x1afffffe]
+          def drive(*values):
+              for v in values:
+                  code.extend([0xe3a00000 | v, 0xe5c10000])
+          def sample(bit):
+              code.extend([0xe5d12000, 0xe2022001, 0xe3520000 | bit, 0x1afffffe])
+          def start():
+              drive(1,3,2,0)
+          def stop():
+              drive(0,2,3)
+          def send(v, nack=0):
+              for n in reversed(range(8)):
+                  bit = (v >> n) & 1
+                  drive(bit,bit+2,bit)
+              drive(1,3)
+              sample(nack)
+              drive(1)
+          def receive(expected, last):
+              for n in reversed(range(8)):
+                  drive(3)
+                  sample((expected >> n) & 1)
+                  drive(1)
+              drive(last,last+2,last)
+          start()
+          for v in [0xa0,0x40,0xa5,0x5a]:
+              send(v)
+          stop()
+          start()
+          send(0xa0)
+          send(0x40)
+          start()
+          send(0xa1)
+          receive(0xa5,0)
+          receive(0x5a,1)
+          stop()
+          start()
+          send(0xa2,1)
+          stop()
+          code.append(0xe59121fc)
+          put(0x12274,code)
+          with open('iocr.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iocr.img > iocr.log 2>&1 || rc=$?
+          cat iocr.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOCR addr=03200000 value=ff pc=00012274' iocr.log
+          grep -q 'I2C address=50 R ACK' iocr.log
+          grep -q 'I2C address=51 W NACK' iocr.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' iocr.log
+      - name: Replay T0LOW at 0x12294 and exercise both IOMD timers
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a0001f, 0xe59ff000, 0x03200000, 0x12294])
+          code = [0xe5c10040]
+          def write(reg, value=0):
+              code.extend([0xe3a00000 | value, 0xe5c10000 | reg])
+          def check(reg, expected):
+              code.extend([0xe5d12000 | reg, 0xe3520000 | expected, 0x1afffffe])
+          def until(step):
+              assert len(code)+3 <= step
+              code.extend([0xe1a00000]*(step-len(code)-3))
+          write(0x44)
+          write(0x48)
+          write(0x50,2)
+          write(0x54,1)
+          write(0x58)
+          write(0x18,0x60)
+          write(0x4c)
+          write(0x5c)
+          check(0x40,30)
+          check(0x54,1)
+          until(3000)
+          check(0x14,0)
+          check(0x40,30)
+          until(3100)
+          check(0x14,0x20)
+          write(0x14,0x20)
+          check(0x14,0)
+          write(0x5c)
+          check(0x50,226)
+          check(0x54,0)
+          until(25800)
+          check(0x14,0x60)
+          write(0x14,0x60)
+          check(0x14,0)
+          code.append(0xe59121fc)
+          put(0x12294,code)
+          with open('timers.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timers.img > timers.log 2>&1 || rc=$?
+          cat timers.log
+          test "$rc" = 3
+          grep -q 'IOMD W T0LOW addr=03200040 value=1f pc=00012294' timers.log
+          grep -q 'IRQRQA .*value=60 .*lines=1' timers.log
+          grep -q 'T0 reload=001f .*expiries=8' timers.log
+          grep -q 'T1 reload=0102 .*expiries=1' timers.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timers.log
+      - name: Replay the empty SIMM1 probe and verify RAM isolation and VRAM aliases
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          literals = {0:0x18000000, 1:0x10000000, 3:0x17fffffc, 4:0x1ffffffc,
+                      5:0x02000000, 6:0x02200000, 7:0x30000000, 15:0x15d90}
+          for i,(reg,value) in enumerate(literals.items()):
+              put(4*i,[0xe59f0078 | reg << 12])
+              put(128+4*i,[value])
+          code = [0xe4902000, 0xe3520000, 0x1afffffe]
+          def write(reg, value, byte=False):
+              code.extend([0xe3a02000 | value, (0xe5c02000 if byte else 0xe5802000) | reg << 16])
+          def check(reg, value, byte=False):
+              code.extend([(0xe5d02000 if byte else 0xe5902000) | reg << 16,
+                           0xe3520000 | value, 0x1afffffe])
+          write(1,42)
+          write(3,77)
+          for reg in (0,4):
+              write(reg,99)
+              write(reg,55,True)
+              check(reg,0)
+              check(reg,255,True)
+          check(1,42)
+          check(3,77)
+          check(7,42)
+          write(5,93)
+          check(6,93)
+          write(6,65,True)
+          check(5,65)
+          code.append(0xe5912000)
+          code.extend([0xe3a00401,0xe5902000])  # deliberate unmapped read at 0x01000000
+          put(0x15d90,code)
+          with open('simm.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird simm.img > simm.log 2>&1 || rc=$?
+          cat simm.log
+          test "$rc" = 3
+          grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
+          grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
+          grep -q 'STOP unmapped read detail=01000000' simm.log
+          grep -q 'VRAM range=02000000..02000003 unique_bytes=4 nonzero_bytes=1' simm.log
+          grep -q 'VRAM W32=1 W8=1 zero_stores=0' simm.log
+      - name: Clear 2 MiB VRAM then write the last byte through a mirror
+        run: |
+          python3 - <<'PY'
+          import struct
+          code = [0xe3a03402,0xe3a01000,0xe59f2018, # r3=VRAM, r1=0, r2=word count
+                  0xe4831004,0xe2522001,0x1afffffc, # STR, SUBS, BNE
+                  0xe3a010ff,0xe59f3008,0xe5c31000,0xeafffffe,
+                  524288,0x02ffffff]
+          with open('clear.img','wb') as f:
+              f.write(struct.pack('<12I',*code).ljust(2<<20,b'\0'))
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird clear.img 1600000 > clear.log 2>&1 || rc=$?
+          cat clear.log
+          test "$rc" = 3
+          grep -q 'VRAM range=02000000..021fffff unique_bytes=2097152 nonzero_bytes=1' clear.log
+          grep -q 'VRAM W32=524288 W8=1 zero_stores=524288 last_pc=00000020' clear.log
+          grep -q 'STOP instruction limit .*steps=1600000
+      - name: Replay MMU activation and execute translated RAM code
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(code, base, reg, value):
+              word(base + len(code)*4 + 0x208, value)
+              code.append(0xe59f0200 | reg << 12)
+          def setup(reg, value):
+              literal(init, 0, reg, value)
+          for addr, value in [
+              (0x10024000, 0x00000002), # ROM section, AP=0, R=1
+              (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024080, 0x10000c02), # executable alias in 26-bit reset PC range
+              (0x10024800, 0x10028001), # 20000000 -> coarse table
+              (0x10028000, 0x10002ff2), # 4 KiB
+              (0x10028040, 0x10010ff1), # first subpage of 64 KiB
+              (0x10001000, 0xe5832000)]: # STR r2,[r3] to read-only ROM
+              setup(0,addr)
+              setup(1,value)
+              init.append(0xe5801000)
+          setup(0,0x10024000)
+          setup(1,1)
+          setup(3,0)
+          setup(7,0x127d)
+          init.extend([0xee020f10,0xee031f10])
+          setup(15,0x15c34)
+          code = [0xee017f10]
+          for va, alias, byte in [(0x20000000,0x40002000,False),(0x20010004,0x40010004,True)]:
+              literal(code,0x15c34,0,va)
+              literal(code,0x15c34,1,alias)
+              code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
+                           0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
+          literal(code,0x15c34,15,0x02001000)
+          for base,seq in [(0,init),(0x15c34,code)]:
+              for i,v in enumerate(seq):
+                  word(base+4*i,v)
+          with open('walk.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird walk.img > walk.log 2>&1 || rc=$?
+          cat walk.log
+          test "$rc" = 3
+          grep -q 'MMU enabled pc=00015c34 control=0000127d' walk.log
+          grep -q 'MMU write va=20000000 pa=10002000' walk.log
+          grep -q 'MMU write va=20010004 pa=10010004' walk.log
+          grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
+      - name: Replay translated ROM branch and exercise IOMD keyboard startup
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(reg, value):
+              word(len(init)*4+0x208, value)
+              init.append(0xe59f0200 | reg << 12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x32,0x03200412),
+                            (0x900,0x10000412)]:
+              literal(0,0x10024000+4*slot)
+              literal(1,desc)
+              init.append(0xe5801000)
+          literal(0,0x10024000)
+          literal(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          literal(0,0x03200000)
+          literal(1,8)
+          literal(2,0x03815c44)
+          literal(3,0x03811fb8)
+          literal(4,0x90024000)
+          literal(5,0x10018011)
+          literal(7,0x127d)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          word(0x15c34,0xee017f10)
+          word(0x15c38,0xe1a00000)
+          word(0x15c3c,0xe1a0f002)
+          word(0x15c44,0xe5845000)
+          word(0x15c48,0xe1a0f003)
+          code = [0xe5c01008]  # observed STRB r1,[r0,#8]
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c01000|reg])
+          def check(reg,v):
+              code.extend([0xe5d01000|reg,0xe3510000|v,0x1afffffe])
+          def wait_ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          write(0x28,0x80)
+          wait_ticks(1)
+          check(8,0x88)
+          check(0x24,0)
+          for cmd,reply,ticks in [(255,170,20),(244,250,4)]:
+              write(4,cmd)
+              wait_ticks(ticks)
+              check(8,0xac)
+              check(0x24,0x80)
+              check(4,reply)
+              check(0x24,0)
+          write(8,0)
+          check(8,0)
+          check(0x20,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('kbd.img','wb') as f:
+              f.write(rom)
+          # Second image maps VA 0 to RAM and services the reset reply by IRQ.
+          init.pop()  # replace the jump with setup followed by the same jump
+          for addr,value in [(0x10018000,0x10008ffe),
+                             (0x10008018,0xe5d06004), # LDRB r6,[r0,#4]
+                             (0x1000801c,0xe25ef004)]: # SUBS pc,lr,#4
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c01008,0xe3a06000]
+          write(0x28,0x80)
+          wait_ticks(1)
+          write(4,255)
+          code.extend([0xe321f053, # SVC32 with IRQ enabled
+                       0xe35600aa,0x1afffffd]) # wait until handler reads AA
+          check(0x24,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('rxirq.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
+          cat kbd.log
+          test "$rc" = 3
+          grep -q 'MMU fetch va=03815c44 pa=00015c44' kbd.log
+          grep -q 'MMU write va=90024000 pa=10024000' kbd.log
+          grep -q 'IOMD W KBDCR value=08 pc=03811fb8' kbd.log
+          grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
+          grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
+      - name: Deliver keyboard IRQ through translated RAM and return to ROM
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird rxirq.img > rxirq.log 2>&1 || rc=$?
+          cat rxirq.log
+          test "$rc" = 3
+          test "$(grep -c 'IRQ entry=' rxirq.log)" = 1
+          grep -q 'IRQ entry=1 vector=00000018 .*pending A=00 B=80 DMA=00' rxirq.log
+          grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
+          grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-v0.0.18-armv7
+          path: dist/
+          if-no-files-found: error
+ trace.txt
+          grep -q 'Progress steps=1000000 pc=' trace.txt
+          for n in 0 201 100000200 -200 200x; do
+            rc=0
+            run_trace sample.img "$n" || rc=$?
+            test "$rc" = 1
+          done
       - name: Reproduce the MiSTer ROM read at PC 0x680 and fetch through its mirror
         run: |
           python3 - <<'PY'
@@ -597,6 +1177,2907 @@ jobs:
           grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.17-armv7
+          name: icebird-v0.0.18-armv7
+          path: dist/
+          if-no-files-found: error
+ mirror.log
+          done
+      - name: Replay STR r2 at 0x15d8 and verify IOMD readback and strict stop
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 0x123456a5, 0x15d8)
+          struct.pack_into('<10I', rom, 0x15d8,
+                           0xe5812000,  # STR r2,[r1] as seen on DE10-Nano
+                           0xe5913000,  # LDR r3,[r1]
+                           0xe35300a5,  # CMP r3,#0xa5
+                           0x1afffffe,  # spin on mismatch
+                           0xe5d14008,  # LDRB r4,[r1,#8] (ID0)
+                           0xe35400e7,
+                           0x1afffffe,
+                           0xe5c14000,  # STRB r4,[r1]
+                           0xe5d15000,  # LDRB r5,[r1]
+                           0xe5916018)  # unsupported register 0xa4
+          with open('iomd.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iomd.img > iomd.log 2>&1 || rc=$?
+          cat iomd.log
+          test "$rc" = 3
+          grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
+          grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
+      - name: Replay VREFCR and IRQSTA trace and test IRQ acknowledgement
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 1, 0x15d8)
+          code = [
+              0xe5812000,  # observed STR r2,[r1]
+              0xe241107c, 0xe1a00001, 0xe1a00000,  # synthetic setup
+              0xe5911000,  # observed LDR r1,[r1] at 0x15e8
+              0xe3510090, 0x1afffffe,  # require power-on and force bits
+              0xe5903004,  # masked request initially zero
+              0xe3a02010, 0xe5c02008, 0xe5903004,  # unmask reset
+              0xe3a020ff, 0xe5802004, 0xe5903000,  # clear all except force
+              0xe5802028, 0xe5802008,  # assert FIQ then IRQ
+              0xe3a02000, 0xe5802008, 0xe5802028,  # release IRQ then FIQ
+              0xe5903094]  # strict stop on unsupported mouse register
+          struct.pack_into('<%dI' % len(code), rom, 0x15d8, *code)
+          with open('irq.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird irq.img > irq.log 2>&1 || rc=$?
+          cat irq.log
+          test "$rc" = 3
+          grep -q 'IRQSTA addr=03200010 value=90 pc=000015e8 lines=0' irq.log
+          grep -q 'IRQRQA .*value=00 .*lines=0' irq.log
+          grep -q 'IRQRQA .*value=10 .*lines=1' irq.log
+          grep -q 'IRQSTA .*value=80 .*lines=0' irq.log
+          grep -q 'IRQMSKA .*value=ff .*lines=3' irq.log
+          grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
+          grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
+      - name: Check Risc PC board input and exact address decoding
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f0004, 0xe1a01000, 0xe59ff000,
+                           0x03310000, 0x16b4, 0)
+          code = [
+              0xe4900000,  # observed LDR r0,[r0],#0
+              0xe3500070, 0x1afffffe,  # check all 32 bits
+              0xe5d12000,  # LDRB r2,[r1]
+              0xe3520070, 0x1afffffe,
+              0xe5913004]  # next word must remain unmapped
+          struct.pack_into('<%dI' % len(code), rom, 0x16b4, *code)
+          with open('board.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird board.img > board.log 2>&1 || rc=$?
+          cat board.log
+          test "$rc" = 3
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016b4' board.log
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016c0' board.log
+          grep -q 'STOP unmapped read detail=03310004 pc=000016cc' board.log
+      - name: Replay conditional VIDC20 store and check palette wrap and display bounds
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x03400000, 0x2000, 0x16c0)
+          words = [0x100000ff, 0x00112233, 0x00445566,
+                   0x83000020, 0x840002a0, 0x93000010, 0x940001f0, 0xe0000060]
+          code = [0xe4920004, 0xe3500000, 0x14810000]  # STRNE at 0x16c8
+          code += [0xe4920004, 0xe5810000] * (len(words)-1)
+          code += [0xe5913000]  # port is write-only
+          for addr, data in [(0x16c0, code), (0x2000, words)]:
+              struct.pack_into('<%dI' % len(data), rom, addr, *data)
+          with open('video.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird video.img > video.log 2>&1 || rc=$?
+          cat video.log
+          test "$rc" = 3
+          grep -q 'VIDC20 W PALADDR addr=03400000 value=100000ff pc=000016c8' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00112233 .*index=255' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00445566 .*index=0' video.log
+          grep -q 'VIDC20 writes=8 colours=2 next=1' video.log
+          grep -q 'VIDC20 display window=640x480' video.log
+          grep -q 'STOP unmapped read detail=03400000' video.log
+      - name: Replay blanked video bounds and STRB at 0x1553c
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc008, 0xe59f1008, 0xe59f2008, 0xe59ff008,
+                  0x03200000, 0x03400000, 0x2000, 0x1553c])
+          words = [0x82000080,0x83000080,0x84000300,0x85000300,
+                   0x92000021,0x93000021,0x94000020,0x95000201,0x40707070]
+          put(0x2000, words + [0xe200012f])
+          code = [0xe5ccc1f4]  # STRB r12,[r12,#0x1f4]
+          code += [0xe4920004,0xe5810000] * len(words)
+          code += [0xe3a030ff,0xe5cc31f8,0xe5cc31f0,0xe5cc31f4,
+                   0xe5dc41f0,0xe5dc41f4,0xe5dc41f8,
+                   0xe5920000,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe3a03020,0xe5cc31e0,0xe5dc41e0,0xe59c41fc]
+          put(0x1553c, code)
+          with open('dma.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird dma.img > dma.log 2>&1 || rc=$?
+          cat dma.log
+          test "$rc" = 3
+          grep -q 'IOMD W DMARQ addr=032001f4 value=00 pc=0001553c' dma.log
+          grep -q 'IOMD R DMAST .*value=00' dma.log
+          grep -q 'IOMD R DMARQ .*value=00' dma.log
+          grep -q 'IOMD R DMAMSK .*value=ff' dma.log
+          grep -q 'IOMD R VIDSTART .*latched=02000120' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=e2000120' dma.log
+          grep -q 'IOMD R VIDCR .*value=70' dma.log
+          grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
+          grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' dma.log
+      - name: Replay IOMD setup at 0x15594 and verify independent control latches
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc004, 0xe59f1004, 0xe59ff004, 0x03200000, 0x123456ab, 0x15590])
+          code = [
+              0xe3a00002, 0xe5cc0080, 0xe5cc0084,  # ROMCR0/1
+              0xe3a00041, 0xe5cc008c,              # VREFCR
+              0xe3a00014, 0xe5cc00c4,              # observed STRB at 0x155a8
+              0xe58c10c8, 0xe3a02035, 0xe5cc20cc]  # synthetic word and byte stores
+          for reg, expected in [(0xc4,0x14),(0xc8,0xab),(0xcc,0x35),(0x8c,0x41)]:
+              for load in (0xe59c3000, 0xe5dc3000):
+                  code.extend([load | reg, 0xe3530000 | expected, 0x1afffffe])
+          code.append(0xe59c31fc)  # deliberate unsupported read
+          put(0x15590, code)
+          with open('timing.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timing.img > timing.log 2>&1 || rc=$?
+          cat timing.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOTCR addr=032000c4 value=14 pc=000155a8' timing.log
+          grep -q 'IOMD R ECTCR addr=032000c8 value=ab' timing.log
+          grep -q 'IOMD R DMAEXT addr=032000cc value=35' timing.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timing.log
+      - name: Replay SA-110 control write and check the MMU boundary
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f0004, 0xe59f1004, 0xe59ff004, 0x10007fff, 0x107c, 0x155d0])
+          put(0x155d0, [
+              0xe3a02070, 0xee012f10,  # observed MCR p15,0,r2,c1,c0,0
+              0xee113f10, 0xe3530070, 0x1afffffe,
+              0xee011f10, 0xee113f10, 0xe1530001, 0x1afffffe,
+              0xee020f10, 0xee123f10,  # TTBR alignment
+              0xee032f10, 0xee133f10,  # DACR
+              0xee072f17, 0xee082f17,  # cache and TLB maintenance
+              0xe3a02071, 0xee012f10]) # empty L1 must fault on the next fetch
+          with open('cp15.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird cp15.img > cp15.log 2>&1 || rc=$?
+          cat cp15.log
+          test "$rc" = 3
+          grep -q 'CP15 W c1 value=00000070 pc=000155d4' cp15.log
+          grep -q 'CP15 R c1 value=0000107c' cp15.log
+          grep -q 'CP15 R c2 value=10004000' cp15.log
+          grep -q 'CP15 R c3 value=00000070' cp15.log
+          grep -q 'CP15 TTBR=10004000 DACR=00000070' cp15.log
+          grep -q 'MMU fault fetch va=00015614 fsr=05' cp15.log
+      - name: Replay IOCR store and bit-bang CMOS through ARM byte accesses
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a000ff, 0xe59ff000, 0x03200000, 0x12274])
+          code = [0xe5c10000, 0xe5d12000, 0xe352007f, 0x1afffffe]
+          def drive(*values):
+              for v in values:
+                  code.extend([0xe3a00000 | v, 0xe5c10000])
+          def sample(bit):
+              code.extend([0xe5d12000, 0xe2022001, 0xe3520000 | bit, 0x1afffffe])
+          def start():
+              drive(1,3,2,0)
+          def stop():
+              drive(0,2,3)
+          def send(v, nack=0):
+              for n in reversed(range(8)):
+                  bit = (v >> n) & 1
+                  drive(bit,bit+2,bit)
+              drive(1,3)
+              sample(nack)
+              drive(1)
+          def receive(expected, last):
+              for n in reversed(range(8)):
+                  drive(3)
+                  sample((expected >> n) & 1)
+                  drive(1)
+              drive(last,last+2,last)
+          start()
+          for v in [0xa0,0x40,0xa5,0x5a]:
+              send(v)
+          stop()
+          start()
+          send(0xa0)
+          send(0x40)
+          start()
+          send(0xa1)
+          receive(0xa5,0)
+          receive(0x5a,1)
+          stop()
+          start()
+          send(0xa2,1)
+          stop()
+          code.append(0xe59121fc)
+          put(0x12274,code)
+          with open('iocr.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iocr.img > iocr.log 2>&1 || rc=$?
+          cat iocr.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOCR addr=03200000 value=ff pc=00012274' iocr.log
+          grep -q 'I2C address=50 R ACK' iocr.log
+          grep -q 'I2C address=51 W NACK' iocr.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' iocr.log
+      - name: Replay T0LOW at 0x12294 and exercise both IOMD timers
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a0001f, 0xe59ff000, 0x03200000, 0x12294])
+          code = [0xe5c10040]
+          def write(reg, value=0):
+              code.extend([0xe3a00000 | value, 0xe5c10000 | reg])
+          def check(reg, expected):
+              code.extend([0xe5d12000 | reg, 0xe3520000 | expected, 0x1afffffe])
+          def until(step):
+              assert len(code)+3 <= step
+              code.extend([0xe1a00000]*(step-len(code)-3))
+          write(0x44)
+          write(0x48)
+          write(0x50,2)
+          write(0x54,1)
+          write(0x58)
+          write(0x18,0x60)
+          write(0x4c)
+          write(0x5c)
+          check(0x40,30)
+          check(0x54,1)
+          until(3000)
+          check(0x14,0)
+          check(0x40,30)
+          until(3100)
+          check(0x14,0x20)
+          write(0x14,0x20)
+          check(0x14,0)
+          write(0x5c)
+          check(0x50,226)
+          check(0x54,0)
+          until(25800)
+          check(0x14,0x60)
+          write(0x14,0x60)
+          check(0x14,0)
+          code.append(0xe59121fc)
+          put(0x12294,code)
+          with open('timers.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timers.img > timers.log 2>&1 || rc=$?
+          cat timers.log
+          test "$rc" = 3
+          grep -q 'IOMD W T0LOW addr=03200040 value=1f pc=00012294' timers.log
+          grep -q 'IRQRQA .*value=60 .*lines=1' timers.log
+          grep -q 'T0 reload=001f .*expiries=8' timers.log
+          grep -q 'T1 reload=0102 .*expiries=1' timers.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timers.log
+      - name: Replay the empty SIMM1 probe and verify RAM isolation and VRAM aliases
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          literals = {0:0x18000000, 1:0x10000000, 3:0x17fffffc, 4:0x1ffffffc,
+                      5:0x02000000, 6:0x02200000, 7:0x30000000, 15:0x15d90}
+          for i,(reg,value) in enumerate(literals.items()):
+              put(4*i,[0xe59f0078 | reg << 12])
+              put(128+4*i,[value])
+          code = [0xe4902000, 0xe3520000, 0x1afffffe]
+          def write(reg, value, byte=False):
+              code.extend([0xe3a02000 | value, (0xe5c02000 if byte else 0xe5802000) | reg << 16])
+          def check(reg, value, byte=False):
+              code.extend([(0xe5d02000 if byte else 0xe5902000) | reg << 16,
+                           0xe3520000 | value, 0x1afffffe])
+          write(1,42)
+          write(3,77)
+          for reg in (0,4):
+              write(reg,99)
+              write(reg,55,True)
+              check(reg,0)
+              check(reg,255,True)
+          check(1,42)
+          check(3,77)
+          check(7,42)
+          write(5,93)
+          check(6,93)
+          write(6,65,True)
+          check(5,65)
+          code.append(0xe5912000)
+          code.extend([0xe3a00401,0xe5902000])  # deliberate unmapped read at 0x01000000
+          put(0x15d90,code)
+          with open('simm.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird simm.img > simm.log 2>&1 || rc=$?
+          cat simm.log
+          test "$rc" = 3
+          grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
+          grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
+          grep -q 'STOP unmapped read detail=01000000' simm.log
+      - name: Replay MMU activation and execute translated RAM code
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(code, base, reg, value):
+              word(base + len(code)*4 + 0x208, value)
+              code.append(0xe59f0200 | reg << 12)
+          def setup(reg, value):
+              literal(init, 0, reg, value)
+          for addr, value in [
+              (0x10024000, 0x00000002), # ROM section, AP=0, R=1
+              (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024080, 0x10000c02), # executable alias in 26-bit reset PC range
+              (0x10024800, 0x10028001), # 20000000 -> coarse table
+              (0x10028000, 0x10002ff2), # 4 KiB
+              (0x10028040, 0x10010ff1), # first subpage of 64 KiB
+              (0x10001000, 0xe5832000)]: # STR r2,[r3] to read-only ROM
+              setup(0,addr)
+              setup(1,value)
+              init.append(0xe5801000)
+          setup(0,0x10024000)
+          setup(1,1)
+          setup(3,0)
+          setup(7,0x127d)
+          init.extend([0xee020f10,0xee031f10])
+          setup(15,0x15c34)
+          code = [0xee017f10]
+          for va, alias, byte in [(0x20000000,0x40002000,False),(0x20010004,0x40010004,True)]:
+              literal(code,0x15c34,0,va)
+              literal(code,0x15c34,1,alias)
+              code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
+                           0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
+          literal(code,0x15c34,15,0x02001000)
+          for base,seq in [(0,init),(0x15c34,code)]:
+              for i,v in enumerate(seq):
+                  word(base+4*i,v)
+          with open('walk.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird walk.img > walk.log 2>&1 || rc=$?
+          cat walk.log
+          test "$rc" = 3
+          grep -q 'MMU enabled pc=00015c34 control=0000127d' walk.log
+          grep -q 'MMU write va=20000000 pa=10002000' walk.log
+          grep -q 'MMU write va=20010004 pa=10010004' walk.log
+          grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
+      - name: Replay translated ROM branch and exercise IOMD keyboard startup
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(reg, value):
+              word(len(init)*4+0x208, value)
+              init.append(0xe59f0200 | reg << 12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x32,0x03200412),
+                            (0x900,0x10000412)]:
+              literal(0,0x10024000+4*slot)
+              literal(1,desc)
+              init.append(0xe5801000)
+          literal(0,0x10024000)
+          literal(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          literal(0,0x03200000)
+          literal(1,8)
+          literal(2,0x03815c44)
+          literal(3,0x03811fb8)
+          literal(4,0x90024000)
+          literal(5,0x10018011)
+          literal(7,0x127d)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          word(0x15c34,0xee017f10)
+          word(0x15c38,0xe1a00000)
+          word(0x15c3c,0xe1a0f002)
+          word(0x15c44,0xe5845000)
+          word(0x15c48,0xe1a0f003)
+          code = [0xe5c01008]  # observed STRB r1,[r0,#8]
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c01000|reg])
+          def check(reg,v):
+              code.extend([0xe5d01000|reg,0xe3510000|v,0x1afffffe])
+          def wait_ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          write(0x28,0x80)
+          wait_ticks(1)
+          check(8,0x88)
+          check(0x24,0)
+          for cmd,reply,ticks in [(255,170,20),(244,250,4)]:
+              write(4,cmd)
+              wait_ticks(ticks)
+              check(8,0xac)
+              check(0x24,0x80)
+              check(4,reply)
+              check(0x24,0)
+          write(8,0)
+          check(8,0)
+          check(0x20,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('kbd.img','wb') as f:
+              f.write(rom)
+          # Second image maps VA 0 to RAM and services the reset reply by IRQ.
+          init.pop()  # replace the jump with setup followed by the same jump
+          for addr,value in [(0x10018000,0x10008ffe),
+                             (0x10008018,0xe5d06004), # LDRB r6,[r0,#4]
+                             (0x1000801c,0xe25ef004)]: # SUBS pc,lr,#4
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c01008,0xe3a06000]
+          write(0x28,0x80)
+          wait_ticks(1)
+          write(4,255)
+          code.extend([0xe321f053, # SVC32 with IRQ enabled
+                       0xe35600aa,0x1afffffd]) # wait until handler reads AA
+          check(0x24,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('rxirq.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
+          cat kbd.log
+          test "$rc" = 3
+          grep -q 'MMU fetch va=03815c44 pa=00015c44' kbd.log
+          grep -q 'MMU write va=90024000 pa=10024000' kbd.log
+          grep -q 'IOMD W KBDCR value=08 pc=03811fb8' kbd.log
+          grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
+          grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
+      - name: Deliver keyboard IRQ through translated RAM and return to ROM
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird rxirq.img > rxirq.log 2>&1 || rc=$?
+          cat rxirq.log
+          test "$rc" = 3
+          test "$(grep -c 'IRQ entry=' rxirq.log)" = 1
+          grep -q 'IRQ entry=1 vector=00000018 .*pending A=00 B=80 DMA=00' rxirq.log
+          grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
+          grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-v0.0.18-armv7
+          path: dist/
+          if-no-files-found: error
+ trace.txt
+          grep -q 'Progress steps=1000000 pc=' trace.txt
+          for n in 0 201 100000200 -200 200x; do
+            rc=0
+            run_trace sample.img "$n" || rc=$?
+            test "$rc" = 1
+          done
+      - name: Reproduce the MiSTer ROM read at PC 0x680 and fetch through its mirror
+        run: |
+          python3 - <<'PY'
+          import struct
+          for size in (2, 4, 8):
+              rom = bytearray(size << 20)
+              def word(offset, data):
+                  struct.pack_into('<I', rom, offset, data)
+              word(0, 0xe59ff000)       # ldr pc,[pc]
+              word(8, 0x67c)
+              word(0x67c, 0xe59f0004)   # ldr r0,[pc,#4]
+              word(0x680, 0xe590f000)   # ldr pc,[r0]
+              word(0x688, 0x0080065c)
+              word(0x65c, 0x00800690)
+              word(0x690, 0xeafffffe)   # loop at mirrored PC
+              with open(f'mirror{size}.img', 'wb') as f:
+                  f.write(rom)
+          PY
+          for size in 2 4 8; do
+            rc=0
+            qemu-arm -cpu cortex-a9 dist/icebird "mirror$size.img" > mirror.log 2>&1 || rc=$?
+            cat mirror.log
+            test "$rc" = 3
+            grep -q 'PC=00000680 OP=e590f000' mirror.log
+            grep -q 'STOP instruction limit .*pc=00800690 steps=100000' mirror.log
+          done
+      - name: Replay STR r2 at 0x15d8 and verify IOMD readback and strict stop
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 0x123456a5, 0x15d8)
+          struct.pack_into('<10I', rom, 0x15d8,
+                           0xe5812000,  # STR r2,[r1] as seen on DE10-Nano
+                           0xe5913000,  # LDR r3,[r1]
+                           0xe35300a5,  # CMP r3,#0xa5
+                           0x1afffffe,  # spin on mismatch
+                           0xe5d14008,  # LDRB r4,[r1,#8] (ID0)
+                           0xe35400e7,
+                           0x1afffffe,
+                           0xe5c14000,  # STRB r4,[r1]
+                           0xe5d15000,  # LDRB r5,[r1]
+                           0xe5916018)  # unsupported register 0xa4
+          with open('iomd.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iomd.img > iomd.log 2>&1 || rc=$?
+          cat iomd.log
+          test "$rc" = 3
+          grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
+          grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
+      - name: Replay VREFCR and IRQSTA trace and test IRQ acknowledgement
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 1, 0x15d8)
+          code = [
+              0xe5812000,  # observed STR r2,[r1]
+              0xe241107c, 0xe1a00001, 0xe1a00000,  # synthetic setup
+              0xe5911000,  # observed LDR r1,[r1] at 0x15e8
+              0xe3510090, 0x1afffffe,  # require power-on and force bits
+              0xe5903004,  # masked request initially zero
+              0xe3a02010, 0xe5c02008, 0xe5903004,  # unmask reset
+              0xe3a020ff, 0xe5802004, 0xe5903000,  # clear all except force
+              0xe5802028, 0xe5802008,  # assert FIQ then IRQ
+              0xe3a02000, 0xe5802008, 0xe5802028,  # release IRQ then FIQ
+              0xe5903094]  # strict stop on unsupported mouse register
+          struct.pack_into('<%dI' % len(code), rom, 0x15d8, *code)
+          with open('irq.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird irq.img > irq.log 2>&1 || rc=$?
+          cat irq.log
+          test "$rc" = 3
+          grep -q 'IRQSTA addr=03200010 value=90 pc=000015e8 lines=0' irq.log
+          grep -q 'IRQRQA .*value=00 .*lines=0' irq.log
+          grep -q 'IRQRQA .*value=10 .*lines=1' irq.log
+          grep -q 'IRQSTA .*value=80 .*lines=0' irq.log
+          grep -q 'IRQMSKA .*value=ff .*lines=3' irq.log
+          grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
+          grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
+      - name: Check Risc PC board input and exact address decoding
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f0004, 0xe1a01000, 0xe59ff000,
+                           0x03310000, 0x16b4, 0)
+          code = [
+              0xe4900000,  # observed LDR r0,[r0],#0
+              0xe3500070, 0x1afffffe,  # check all 32 bits
+              0xe5d12000,  # LDRB r2,[r1]
+              0xe3520070, 0x1afffffe,
+              0xe5913004]  # next word must remain unmapped
+          struct.pack_into('<%dI' % len(code), rom, 0x16b4, *code)
+          with open('board.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird board.img > board.log 2>&1 || rc=$?
+          cat board.log
+          test "$rc" = 3
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016b4' board.log
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016c0' board.log
+          grep -q 'STOP unmapped read detail=03310004 pc=000016cc' board.log
+      - name: Replay conditional VIDC20 store and check palette wrap and display bounds
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x03400000, 0x2000, 0x16c0)
+          words = [0x100000ff, 0x00112233, 0x00445566,
+                   0x83000020, 0x840002a0, 0x93000010, 0x940001f0, 0xe0000060]
+          code = [0xe4920004, 0xe3500000, 0x14810000]  # STRNE at 0x16c8
+          code += [0xe4920004, 0xe5810000] * (len(words)-1)
+          code += [0xe5913000]  # port is write-only
+          for addr, data in [(0x16c0, code), (0x2000, words)]:
+              struct.pack_into('<%dI' % len(data), rom, addr, *data)
+          with open('video.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird video.img > video.log 2>&1 || rc=$?
+          cat video.log
+          test "$rc" = 3
+          grep -q 'VIDC20 W PALADDR addr=03400000 value=100000ff pc=000016c8' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00112233 .*index=255' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00445566 .*index=0' video.log
+          grep -q 'VIDC20 writes=8 colours=2 next=1' video.log
+          grep -q 'VIDC20 display window=640x480' video.log
+          grep -q 'STOP unmapped read detail=03400000' video.log
+      - name: Replay blanked video bounds and STRB at 0x1553c
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc008, 0xe59f1008, 0xe59f2008, 0xe59ff008,
+                  0x03200000, 0x03400000, 0x2000, 0x1553c])
+          words = [0x82000080,0x83000080,0x84000300,0x85000300,
+                   0x92000021,0x93000021,0x94000020,0x95000201,0x40707070]
+          put(0x2000, words + [0xe200012f])
+          code = [0xe5ccc1f4]  # STRB r12,[r12,#0x1f4]
+          code += [0xe4920004,0xe5810000] * len(words)
+          code += [0xe3a030ff,0xe5cc31f8,0xe5cc31f0,0xe5cc31f4,
+                   0xe5dc41f0,0xe5dc41f4,0xe5dc41f8,
+                   0xe5920000,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe3a03020,0xe5cc31e0,0xe5dc41e0,0xe59c41fc]
+          put(0x1553c, code)
+          with open('dma.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird dma.img > dma.log 2>&1 || rc=$?
+          cat dma.log
+          test "$rc" = 3
+          grep -q 'IOMD W DMARQ addr=032001f4 value=00 pc=0001553c' dma.log
+          grep -q 'IOMD R DMAST .*value=00' dma.log
+          grep -q 'IOMD R DMARQ .*value=00' dma.log
+          grep -q 'IOMD R DMAMSK .*value=ff' dma.log
+          grep -q 'IOMD R VIDSTART .*latched=02000120' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=e2000120' dma.log
+          grep -q 'IOMD R VIDCR .*value=70' dma.log
+          grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
+          grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' dma.log
+      - name: Replay IOMD setup at 0x15594 and verify independent control latches
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc004, 0xe59f1004, 0xe59ff004, 0x03200000, 0x123456ab, 0x15590])
+          code = [
+              0xe3a00002, 0xe5cc0080, 0xe5cc0084,  # ROMCR0/1
+              0xe3a00041, 0xe5cc008c,              # VREFCR
+              0xe3a00014, 0xe5cc00c4,              # observed STRB at 0x155a8
+              0xe58c10c8, 0xe3a02035, 0xe5cc20cc]  # synthetic word and byte stores
+          for reg, expected in [(0xc4,0x14),(0xc8,0xab),(0xcc,0x35),(0x8c,0x41)]:
+              for load in (0xe59c3000, 0xe5dc3000):
+                  code.extend([load | reg, 0xe3530000 | expected, 0x1afffffe])
+          code.append(0xe59c31fc)  # deliberate unsupported read
+          put(0x15590, code)
+          with open('timing.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timing.img > timing.log 2>&1 || rc=$?
+          cat timing.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOTCR addr=032000c4 value=14 pc=000155a8' timing.log
+          grep -q 'IOMD R ECTCR addr=032000c8 value=ab' timing.log
+          grep -q 'IOMD R DMAEXT addr=032000cc value=35' timing.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timing.log
+      - name: Replay SA-110 control write and check the MMU boundary
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f0004, 0xe59f1004, 0xe59ff004, 0x10007fff, 0x107c, 0x155d0])
+          put(0x155d0, [
+              0xe3a02070, 0xee012f10,  # observed MCR p15,0,r2,c1,c0,0
+              0xee113f10, 0xe3530070, 0x1afffffe,
+              0xee011f10, 0xee113f10, 0xe1530001, 0x1afffffe,
+              0xee020f10, 0xee123f10,  # TTBR alignment
+              0xee032f10, 0xee133f10,  # DACR
+              0xee072f17, 0xee082f17,  # cache and TLB maintenance
+              0xe3a02071, 0xee012f10]) # empty L1 must fault on the next fetch
+          with open('cp15.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird cp15.img > cp15.log 2>&1 || rc=$?
+          cat cp15.log
+          test "$rc" = 3
+          grep -q 'CP15 W c1 value=00000070 pc=000155d4' cp15.log
+          grep -q 'CP15 R c1 value=0000107c' cp15.log
+          grep -q 'CP15 R c2 value=10004000' cp15.log
+          grep -q 'CP15 R c3 value=00000070' cp15.log
+          grep -q 'CP15 TTBR=10004000 DACR=00000070' cp15.log
+          grep -q 'MMU fault fetch va=00015614 fsr=05' cp15.log
+      - name: Replay IOCR store and bit-bang CMOS through ARM byte accesses
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a000ff, 0xe59ff000, 0x03200000, 0x12274])
+          code = [0xe5c10000, 0xe5d12000, 0xe352007f, 0x1afffffe]
+          def drive(*values):
+              for v in values:
+                  code.extend([0xe3a00000 | v, 0xe5c10000])
+          def sample(bit):
+              code.extend([0xe5d12000, 0xe2022001, 0xe3520000 | bit, 0x1afffffe])
+          def start():
+              drive(1,3,2,0)
+          def stop():
+              drive(0,2,3)
+          def send(v, nack=0):
+              for n in reversed(range(8)):
+                  bit = (v >> n) & 1
+                  drive(bit,bit+2,bit)
+              drive(1,3)
+              sample(nack)
+              drive(1)
+          def receive(expected, last):
+              for n in reversed(range(8)):
+                  drive(3)
+                  sample((expected >> n) & 1)
+                  drive(1)
+              drive(last,last+2,last)
+          start()
+          for v in [0xa0,0x40,0xa5,0x5a]:
+              send(v)
+          stop()
+          start()
+          send(0xa0)
+          send(0x40)
+          start()
+          send(0xa1)
+          receive(0xa5,0)
+          receive(0x5a,1)
+          stop()
+          start()
+          send(0xa2,1)
+          stop()
+          code.append(0xe59121fc)
+          put(0x12274,code)
+          with open('iocr.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iocr.img > iocr.log 2>&1 || rc=$?
+          cat iocr.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOCR addr=03200000 value=ff pc=00012274' iocr.log
+          grep -q 'I2C address=50 R ACK' iocr.log
+          grep -q 'I2C address=51 W NACK' iocr.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' iocr.log
+      - name: Replay T0LOW at 0x12294 and exercise both IOMD timers
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a0001f, 0xe59ff000, 0x03200000, 0x12294])
+          code = [0xe5c10040]
+          def write(reg, value=0):
+              code.extend([0xe3a00000 | value, 0xe5c10000 | reg])
+          def check(reg, expected):
+              code.extend([0xe5d12000 | reg, 0xe3520000 | expected, 0x1afffffe])
+          def until(step):
+              assert len(code)+3 <= step
+              code.extend([0xe1a00000]*(step-len(code)-3))
+          write(0x44)
+          write(0x48)
+          write(0x50,2)
+          write(0x54,1)
+          write(0x58)
+          write(0x18,0x60)
+          write(0x4c)
+          write(0x5c)
+          check(0x40,30)
+          check(0x54,1)
+          until(3000)
+          check(0x14,0)
+          check(0x40,30)
+          until(3100)
+          check(0x14,0x20)
+          write(0x14,0x20)
+          check(0x14,0)
+          write(0x5c)
+          check(0x50,226)
+          check(0x54,0)
+          until(25800)
+          check(0x14,0x60)
+          write(0x14,0x60)
+          check(0x14,0)
+          code.append(0xe59121fc)
+          put(0x12294,code)
+          with open('timers.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timers.img > timers.log 2>&1 || rc=$?
+          cat timers.log
+          test "$rc" = 3
+          grep -q 'IOMD W T0LOW addr=03200040 value=1f pc=00012294' timers.log
+          grep -q 'IRQRQA .*value=60 .*lines=1' timers.log
+          grep -q 'T0 reload=001f .*expiries=8' timers.log
+          grep -q 'T1 reload=0102 .*expiries=1' timers.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timers.log
+      - name: Replay the empty SIMM1 probe and verify RAM isolation and VRAM aliases
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          literals = {0:0x18000000, 1:0x10000000, 3:0x17fffffc, 4:0x1ffffffc,
+                      5:0x02000000, 6:0x02200000, 7:0x30000000, 15:0x15d90}
+          for i,(reg,value) in enumerate(literals.items()):
+              put(4*i,[0xe59f0078 | reg << 12])
+              put(128+4*i,[value])
+          code = [0xe4902000, 0xe3520000, 0x1afffffe]
+          def write(reg, value, byte=False):
+              code.extend([0xe3a02000 | value, (0xe5c02000 if byte else 0xe5802000) | reg << 16])
+          def check(reg, value, byte=False):
+              code.extend([(0xe5d02000 if byte else 0xe5902000) | reg << 16,
+                           0xe3520000 | value, 0x1afffffe])
+          write(1,42)
+          write(3,77)
+          for reg in (0,4):
+              write(reg,99)
+              write(reg,55,True)
+              check(reg,0)
+              check(reg,255,True)
+          check(1,42)
+          check(3,77)
+          check(7,42)
+          write(5,93)
+          check(6,93)
+          write(6,65,True)
+          check(5,65)
+          code.append(0xe5912000)
+          code.extend([0xe3a00401,0xe5902000])  # deliberate unmapped read at 0x01000000
+          put(0x15d90,code)
+          with open('simm.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird simm.img > simm.log 2>&1 || rc=$?
+          cat simm.log
+          test "$rc" = 3
+          grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
+          grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
+          grep -q 'STOP unmapped read detail=01000000' simm.log
+      - name: Replay MMU activation and execute translated RAM code
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(code, base, reg, value):
+              word(base + len(code)*4 + 0x208, value)
+              code.append(0xe59f0200 | reg << 12)
+          def setup(reg, value):
+              literal(init, 0, reg, value)
+          for addr, value in [
+              (0x10024000, 0x00000002), # ROM section, AP=0, R=1
+              (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024080, 0x10000c02), # executable alias in 26-bit reset PC range
+              (0x10024800, 0x10028001), # 20000000 -> coarse table
+              (0x10028000, 0x10002ff2), # 4 KiB
+              (0x10028040, 0x10010ff1), # first subpage of 64 KiB
+              (0x10001000, 0xe5832000)]: # STR r2,[r3] to read-only ROM
+              setup(0,addr)
+              setup(1,value)
+              init.append(0xe5801000)
+          setup(0,0x10024000)
+          setup(1,1)
+          setup(3,0)
+          setup(7,0x127d)
+          init.extend([0xee020f10,0xee031f10])
+          setup(15,0x15c34)
+          code = [0xee017f10]
+          for va, alias, byte in [(0x20000000,0x40002000,False),(0x20010004,0x40010004,True)]:
+              literal(code,0x15c34,0,va)
+              literal(code,0x15c34,1,alias)
+              code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
+                           0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
+          literal(code,0x15c34,15,0x02001000)
+          for base,seq in [(0,init),(0x15c34,code)]:
+              for i,v in enumerate(seq):
+                  word(base+4*i,v)
+          with open('walk.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird walk.img > walk.log 2>&1 || rc=$?
+          cat walk.log
+          test "$rc" = 3
+          grep -q 'MMU enabled pc=00015c34 control=0000127d' walk.log
+          grep -q 'MMU write va=20000000 pa=10002000' walk.log
+          grep -q 'MMU write va=20010004 pa=10010004' walk.log
+          grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
+      - name: Replay translated ROM branch and exercise IOMD keyboard startup
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(reg, value):
+              word(len(init)*4+0x208, value)
+              init.append(0xe59f0200 | reg << 12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x32,0x03200412),
+                            (0x900,0x10000412)]:
+              literal(0,0x10024000+4*slot)
+              literal(1,desc)
+              init.append(0xe5801000)
+          literal(0,0x10024000)
+          literal(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          literal(0,0x03200000)
+          literal(1,8)
+          literal(2,0x03815c44)
+          literal(3,0x03811fb8)
+          literal(4,0x90024000)
+          literal(5,0x10018011)
+          literal(7,0x127d)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          word(0x15c34,0xee017f10)
+          word(0x15c38,0xe1a00000)
+          word(0x15c3c,0xe1a0f002)
+          word(0x15c44,0xe5845000)
+          word(0x15c48,0xe1a0f003)
+          code = [0xe5c01008]  # observed STRB r1,[r0,#8]
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c01000|reg])
+          def check(reg,v):
+              code.extend([0xe5d01000|reg,0xe3510000|v,0x1afffffe])
+          def wait_ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          write(0x28,0x80)
+          wait_ticks(1)
+          check(8,0x88)
+          check(0x24,0)
+          for cmd,reply,ticks in [(255,170,20),(244,250,4)]:
+              write(4,cmd)
+              wait_ticks(ticks)
+              check(8,0xac)
+              check(0x24,0x80)
+              check(4,reply)
+              check(0x24,0)
+          write(8,0)
+          check(8,0)
+          check(0x20,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('kbd.img','wb') as f:
+              f.write(rom)
+          # Second image maps VA 0 to RAM and services the reset reply by IRQ.
+          init.pop()  # replace the jump with setup followed by the same jump
+          for addr,value in [(0x10018000,0x10008ffe),
+                             (0x10008018,0xe5d06004), # LDRB r6,[r0,#4]
+                             (0x1000801c,0xe25ef004)]: # SUBS pc,lr,#4
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c01008,0xe3a06000]
+          write(0x28,0x80)
+          wait_ticks(1)
+          write(4,255)
+          code.extend([0xe321f053, # SVC32 with IRQ enabled
+                       0xe35600aa,0x1afffffd]) # wait until handler reads AA
+          check(0x24,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('rxirq.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
+          cat kbd.log
+          test "$rc" = 3
+          grep -q 'MMU fetch va=03815c44 pa=00015c44' kbd.log
+          grep -q 'MMU write va=90024000 pa=10024000' kbd.log
+          grep -q 'IOMD W KBDCR value=08 pc=03811fb8' kbd.log
+          grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
+          grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
+      - name: Deliver keyboard IRQ through translated RAM and return to ROM
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird rxirq.img > rxirq.log 2>&1 || rc=$?
+          cat rxirq.log
+          test "$rc" = 3
+          test "$(grep -c 'IRQ entry=' rxirq.log)" = 1
+          grep -q 'IRQ entry=1 vector=00000018 .*pending A=00 B=80 DMA=00' rxirq.log
+          grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
+          grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-v0.0.18-armv7
+          path: dist/
+          if-no-files-found: error
+ clear.log
+      - name: Replay MMU activation and execute translated RAM code
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(code, base, reg, value):
+              word(base + len(code)*4 + 0x208, value)
+              code.append(0xe59f0200 | reg << 12)
+          def setup(reg, value):
+              literal(init, 0, reg, value)
+          for addr, value in [
+              (0x10024000, 0x00000002), # ROM section, AP=0, R=1
+              (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024080, 0x10000c02), # executable alias in 26-bit reset PC range
+              (0x10024800, 0x10028001), # 20000000 -> coarse table
+              (0x10028000, 0x10002ff2), # 4 KiB
+              (0x10028040, 0x10010ff1), # first subpage of 64 KiB
+              (0x10001000, 0xe5832000)]: # STR r2,[r3] to read-only ROM
+              setup(0,addr)
+              setup(1,value)
+              init.append(0xe5801000)
+          setup(0,0x10024000)
+          setup(1,1)
+          setup(3,0)
+          setup(7,0x127d)
+          init.extend([0xee020f10,0xee031f10])
+          setup(15,0x15c34)
+          code = [0xee017f10]
+          for va, alias, byte in [(0x20000000,0x40002000,False),(0x20010004,0x40010004,True)]:
+              literal(code,0x15c34,0,va)
+              literal(code,0x15c34,1,alias)
+              code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
+                           0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
+          literal(code,0x15c34,15,0x02001000)
+          for base,seq in [(0,init),(0x15c34,code)]:
+              for i,v in enumerate(seq):
+                  word(base+4*i,v)
+          with open('walk.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird walk.img > walk.log 2>&1 || rc=$?
+          cat walk.log
+          test "$rc" = 3
+          grep -q 'MMU enabled pc=00015c34 control=0000127d' walk.log
+          grep -q 'MMU write va=20000000 pa=10002000' walk.log
+          grep -q 'MMU write va=20010004 pa=10010004' walk.log
+          grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
+      - name: Replay translated ROM branch and exercise IOMD keyboard startup
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(reg, value):
+              word(len(init)*4+0x208, value)
+              init.append(0xe59f0200 | reg << 12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x32,0x03200412),
+                            (0x900,0x10000412)]:
+              literal(0,0x10024000+4*slot)
+              literal(1,desc)
+              init.append(0xe5801000)
+          literal(0,0x10024000)
+          literal(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          literal(0,0x03200000)
+          literal(1,8)
+          literal(2,0x03815c44)
+          literal(3,0x03811fb8)
+          literal(4,0x90024000)
+          literal(5,0x10018011)
+          literal(7,0x127d)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          word(0x15c34,0xee017f10)
+          word(0x15c38,0xe1a00000)
+          word(0x15c3c,0xe1a0f002)
+          word(0x15c44,0xe5845000)
+          word(0x15c48,0xe1a0f003)
+          code = [0xe5c01008]  # observed STRB r1,[r0,#8]
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c01000|reg])
+          def check(reg,v):
+              code.extend([0xe5d01000|reg,0xe3510000|v,0x1afffffe])
+          def wait_ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          write(0x28,0x80)
+          wait_ticks(1)
+          check(8,0x88)
+          check(0x24,0)
+          for cmd,reply,ticks in [(255,170,20),(244,250,4)]:
+              write(4,cmd)
+              wait_ticks(ticks)
+              check(8,0xac)
+              check(0x24,0x80)
+              check(4,reply)
+              check(0x24,0)
+          write(8,0)
+          check(8,0)
+          check(0x20,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('kbd.img','wb') as f:
+              f.write(rom)
+          # Second image maps VA 0 to RAM and services the reset reply by IRQ.
+          init.pop()  # replace the jump with setup followed by the same jump
+          for addr,value in [(0x10018000,0x10008ffe),
+                             (0x10008018,0xe5d06004), # LDRB r6,[r0,#4]
+                             (0x1000801c,0xe25ef004)]: # SUBS pc,lr,#4
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c01008,0xe3a06000]
+          write(0x28,0x80)
+          wait_ticks(1)
+          write(4,255)
+          code.extend([0xe321f053, # SVC32 with IRQ enabled
+                       0xe35600aa,0x1afffffd]) # wait until handler reads AA
+          check(0x24,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('rxirq.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
+          cat kbd.log
+          test "$rc" = 3
+          grep -q 'MMU fetch va=03815c44 pa=00015c44' kbd.log
+          grep -q 'MMU write va=90024000 pa=10024000' kbd.log
+          grep -q 'IOMD W KBDCR value=08 pc=03811fb8' kbd.log
+          grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
+          grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
+      - name: Deliver keyboard IRQ through translated RAM and return to ROM
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird rxirq.img > rxirq.log 2>&1 || rc=$?
+          cat rxirq.log
+          test "$rc" = 3
+          test "$(grep -c 'IRQ entry=' rxirq.log)" = 1
+          grep -q 'IRQ entry=1 vector=00000018 .*pending A=00 B=80 DMA=00' rxirq.log
+          grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
+          grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-v0.0.18-armv7
+          path: dist/
+          if-no-files-found: error
+ trace.txt
+          grep -q 'Progress steps=1000000 pc=' trace.txt
+          for n in 0 201 100000200 -200 200x; do
+            rc=0
+            run_trace sample.img "$n" || rc=$?
+            test "$rc" = 1
+          done
+      - name: Reproduce the MiSTer ROM read at PC 0x680 and fetch through its mirror
+        run: |
+          python3 - <<'PY'
+          import struct
+          for size in (2, 4, 8):
+              rom = bytearray(size << 20)
+              def word(offset, data):
+                  struct.pack_into('<I', rom, offset, data)
+              word(0, 0xe59ff000)       # ldr pc,[pc]
+              word(8, 0x67c)
+              word(0x67c, 0xe59f0004)   # ldr r0,[pc,#4]
+              word(0x680, 0xe590f000)   # ldr pc,[r0]
+              word(0x688, 0x0080065c)
+              word(0x65c, 0x00800690)
+              word(0x690, 0xeafffffe)   # loop at mirrored PC
+              with open(f'mirror{size}.img', 'wb') as f:
+                  f.write(rom)
+          PY
+          for size in 2 4 8; do
+            rc=0
+            qemu-arm -cpu cortex-a9 dist/icebird "mirror$size.img" > mirror.log 2>&1 || rc=$?
+            cat mirror.log
+            test "$rc" = 3
+            grep -q 'PC=00000680 OP=e590f000' mirror.log
+            grep -q 'STOP instruction limit .*pc=00800690 steps=100000' mirror.log
+          done
+      - name: Replay STR r2 at 0x15d8 and verify IOMD readback and strict stop
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 0x123456a5, 0x15d8)
+          struct.pack_into('<10I', rom, 0x15d8,
+                           0xe5812000,  # STR r2,[r1] as seen on DE10-Nano
+                           0xe5913000,  # LDR r3,[r1]
+                           0xe35300a5,  # CMP r3,#0xa5
+                           0x1afffffe,  # spin on mismatch
+                           0xe5d14008,  # LDRB r4,[r1,#8] (ID0)
+                           0xe35400e7,
+                           0x1afffffe,
+                           0xe5c14000,  # STRB r4,[r1]
+                           0xe5d15000,  # LDRB r5,[r1]
+                           0xe5916018)  # unsupported register 0xa4
+          with open('iomd.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iomd.img > iomd.log 2>&1 || rc=$?
+          cat iomd.log
+          test "$rc" = 3
+          grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
+          grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
+      - name: Replay VREFCR and IRQSTA trace and test IRQ acknowledgement
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 1, 0x15d8)
+          code = [
+              0xe5812000,  # observed STR r2,[r1]
+              0xe241107c, 0xe1a00001, 0xe1a00000,  # synthetic setup
+              0xe5911000,  # observed LDR r1,[r1] at 0x15e8
+              0xe3510090, 0x1afffffe,  # require power-on and force bits
+              0xe5903004,  # masked request initially zero
+              0xe3a02010, 0xe5c02008, 0xe5903004,  # unmask reset
+              0xe3a020ff, 0xe5802004, 0xe5903000,  # clear all except force
+              0xe5802028, 0xe5802008,  # assert FIQ then IRQ
+              0xe3a02000, 0xe5802008, 0xe5802028,  # release IRQ then FIQ
+              0xe5903094]  # strict stop on unsupported mouse register
+          struct.pack_into('<%dI' % len(code), rom, 0x15d8, *code)
+          with open('irq.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird irq.img > irq.log 2>&1 || rc=$?
+          cat irq.log
+          test "$rc" = 3
+          grep -q 'IRQSTA addr=03200010 value=90 pc=000015e8 lines=0' irq.log
+          grep -q 'IRQRQA .*value=00 .*lines=0' irq.log
+          grep -q 'IRQRQA .*value=10 .*lines=1' irq.log
+          grep -q 'IRQSTA .*value=80 .*lines=0' irq.log
+          grep -q 'IRQMSKA .*value=ff .*lines=3' irq.log
+          grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
+          grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
+      - name: Check Risc PC board input and exact address decoding
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f0004, 0xe1a01000, 0xe59ff000,
+                           0x03310000, 0x16b4, 0)
+          code = [
+              0xe4900000,  # observed LDR r0,[r0],#0
+              0xe3500070, 0x1afffffe,  # check all 32 bits
+              0xe5d12000,  # LDRB r2,[r1]
+              0xe3520070, 0x1afffffe,
+              0xe5913004]  # next word must remain unmapped
+          struct.pack_into('<%dI' % len(code), rom, 0x16b4, *code)
+          with open('board.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird board.img > board.log 2>&1 || rc=$?
+          cat board.log
+          test "$rc" = 3
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016b4' board.log
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016c0' board.log
+          grep -q 'STOP unmapped read detail=03310004 pc=000016cc' board.log
+      - name: Replay conditional VIDC20 store and check palette wrap and display bounds
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x03400000, 0x2000, 0x16c0)
+          words = [0x100000ff, 0x00112233, 0x00445566,
+                   0x83000020, 0x840002a0, 0x93000010, 0x940001f0, 0xe0000060]
+          code = [0xe4920004, 0xe3500000, 0x14810000]  # STRNE at 0x16c8
+          code += [0xe4920004, 0xe5810000] * (len(words)-1)
+          code += [0xe5913000]  # port is write-only
+          for addr, data in [(0x16c0, code), (0x2000, words)]:
+              struct.pack_into('<%dI' % len(data), rom, addr, *data)
+          with open('video.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird video.img > video.log 2>&1 || rc=$?
+          cat video.log
+          test "$rc" = 3
+          grep -q 'VIDC20 W PALADDR addr=03400000 value=100000ff pc=000016c8' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00112233 .*index=255' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00445566 .*index=0' video.log
+          grep -q 'VIDC20 writes=8 colours=2 next=1' video.log
+          grep -q 'VIDC20 display window=640x480' video.log
+          grep -q 'STOP unmapped read detail=03400000' video.log
+      - name: Replay blanked video bounds and STRB at 0x1553c
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc008, 0xe59f1008, 0xe59f2008, 0xe59ff008,
+                  0x03200000, 0x03400000, 0x2000, 0x1553c])
+          words = [0x82000080,0x83000080,0x84000300,0x85000300,
+                   0x92000021,0x93000021,0x94000020,0x95000201,0x40707070]
+          put(0x2000, words + [0xe200012f])
+          code = [0xe5ccc1f4]  # STRB r12,[r12,#0x1f4]
+          code += [0xe4920004,0xe5810000] * len(words)
+          code += [0xe3a030ff,0xe5cc31f8,0xe5cc31f0,0xe5cc31f4,
+                   0xe5dc41f0,0xe5dc41f4,0xe5dc41f8,
+                   0xe5920000,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe3a03020,0xe5cc31e0,0xe5dc41e0,0xe59c41fc]
+          put(0x1553c, code)
+          with open('dma.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird dma.img > dma.log 2>&1 || rc=$?
+          cat dma.log
+          test "$rc" = 3
+          grep -q 'IOMD W DMARQ addr=032001f4 value=00 pc=0001553c' dma.log
+          grep -q 'IOMD R DMAST .*value=00' dma.log
+          grep -q 'IOMD R DMARQ .*value=00' dma.log
+          grep -q 'IOMD R DMAMSK .*value=ff' dma.log
+          grep -q 'IOMD R VIDSTART .*latched=02000120' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=e2000120' dma.log
+          grep -q 'IOMD R VIDCR .*value=70' dma.log
+          grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
+          grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' dma.log
+      - name: Replay IOMD setup at 0x15594 and verify independent control latches
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc004, 0xe59f1004, 0xe59ff004, 0x03200000, 0x123456ab, 0x15590])
+          code = [
+              0xe3a00002, 0xe5cc0080, 0xe5cc0084,  # ROMCR0/1
+              0xe3a00041, 0xe5cc008c,              # VREFCR
+              0xe3a00014, 0xe5cc00c4,              # observed STRB at 0x155a8
+              0xe58c10c8, 0xe3a02035, 0xe5cc20cc]  # synthetic word and byte stores
+          for reg, expected in [(0xc4,0x14),(0xc8,0xab),(0xcc,0x35),(0x8c,0x41)]:
+              for load in (0xe59c3000, 0xe5dc3000):
+                  code.extend([load | reg, 0xe3530000 | expected, 0x1afffffe])
+          code.append(0xe59c31fc)  # deliberate unsupported read
+          put(0x15590, code)
+          with open('timing.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timing.img > timing.log 2>&1 || rc=$?
+          cat timing.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOTCR addr=032000c4 value=14 pc=000155a8' timing.log
+          grep -q 'IOMD R ECTCR addr=032000c8 value=ab' timing.log
+          grep -q 'IOMD R DMAEXT addr=032000cc value=35' timing.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timing.log
+      - name: Replay SA-110 control write and check the MMU boundary
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f0004, 0xe59f1004, 0xe59ff004, 0x10007fff, 0x107c, 0x155d0])
+          put(0x155d0, [
+              0xe3a02070, 0xee012f10,  # observed MCR p15,0,r2,c1,c0,0
+              0xee113f10, 0xe3530070, 0x1afffffe,
+              0xee011f10, 0xee113f10, 0xe1530001, 0x1afffffe,
+              0xee020f10, 0xee123f10,  # TTBR alignment
+              0xee032f10, 0xee133f10,  # DACR
+              0xee072f17, 0xee082f17,  # cache and TLB maintenance
+              0xe3a02071, 0xee012f10]) # empty L1 must fault on the next fetch
+          with open('cp15.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird cp15.img > cp15.log 2>&1 || rc=$?
+          cat cp15.log
+          test "$rc" = 3
+          grep -q 'CP15 W c1 value=00000070 pc=000155d4' cp15.log
+          grep -q 'CP15 R c1 value=0000107c' cp15.log
+          grep -q 'CP15 R c2 value=10004000' cp15.log
+          grep -q 'CP15 R c3 value=00000070' cp15.log
+          grep -q 'CP15 TTBR=10004000 DACR=00000070' cp15.log
+          grep -q 'MMU fault fetch va=00015614 fsr=05' cp15.log
+      - name: Replay IOCR store and bit-bang CMOS through ARM byte accesses
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a000ff, 0xe59ff000, 0x03200000, 0x12274])
+          code = [0xe5c10000, 0xe5d12000, 0xe352007f, 0x1afffffe]
+          def drive(*values):
+              for v in values:
+                  code.extend([0xe3a00000 | v, 0xe5c10000])
+          def sample(bit):
+              code.extend([0xe5d12000, 0xe2022001, 0xe3520000 | bit, 0x1afffffe])
+          def start():
+              drive(1,3,2,0)
+          def stop():
+              drive(0,2,3)
+          def send(v, nack=0):
+              for n in reversed(range(8)):
+                  bit = (v >> n) & 1
+                  drive(bit,bit+2,bit)
+              drive(1,3)
+              sample(nack)
+              drive(1)
+          def receive(expected, last):
+              for n in reversed(range(8)):
+                  drive(3)
+                  sample((expected >> n) & 1)
+                  drive(1)
+              drive(last,last+2,last)
+          start()
+          for v in [0xa0,0x40,0xa5,0x5a]:
+              send(v)
+          stop()
+          start()
+          send(0xa0)
+          send(0x40)
+          start()
+          send(0xa1)
+          receive(0xa5,0)
+          receive(0x5a,1)
+          stop()
+          start()
+          send(0xa2,1)
+          stop()
+          code.append(0xe59121fc)
+          put(0x12274,code)
+          with open('iocr.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iocr.img > iocr.log 2>&1 || rc=$?
+          cat iocr.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOCR addr=03200000 value=ff pc=00012274' iocr.log
+          grep -q 'I2C address=50 R ACK' iocr.log
+          grep -q 'I2C address=51 W NACK' iocr.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' iocr.log
+      - name: Replay T0LOW at 0x12294 and exercise both IOMD timers
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a0001f, 0xe59ff000, 0x03200000, 0x12294])
+          code = [0xe5c10040]
+          def write(reg, value=0):
+              code.extend([0xe3a00000 | value, 0xe5c10000 | reg])
+          def check(reg, expected):
+              code.extend([0xe5d12000 | reg, 0xe3520000 | expected, 0x1afffffe])
+          def until(step):
+              assert len(code)+3 <= step
+              code.extend([0xe1a00000]*(step-len(code)-3))
+          write(0x44)
+          write(0x48)
+          write(0x50,2)
+          write(0x54,1)
+          write(0x58)
+          write(0x18,0x60)
+          write(0x4c)
+          write(0x5c)
+          check(0x40,30)
+          check(0x54,1)
+          until(3000)
+          check(0x14,0)
+          check(0x40,30)
+          until(3100)
+          check(0x14,0x20)
+          write(0x14,0x20)
+          check(0x14,0)
+          write(0x5c)
+          check(0x50,226)
+          check(0x54,0)
+          until(25800)
+          check(0x14,0x60)
+          write(0x14,0x60)
+          check(0x14,0)
+          code.append(0xe59121fc)
+          put(0x12294,code)
+          with open('timers.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timers.img > timers.log 2>&1 || rc=$?
+          cat timers.log
+          test "$rc" = 3
+          grep -q 'IOMD W T0LOW addr=03200040 value=1f pc=00012294' timers.log
+          grep -q 'IRQRQA .*value=60 .*lines=1' timers.log
+          grep -q 'T0 reload=001f .*expiries=8' timers.log
+          grep -q 'T1 reload=0102 .*expiries=1' timers.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timers.log
+      - name: Replay the empty SIMM1 probe and verify RAM isolation and VRAM aliases
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          literals = {0:0x18000000, 1:0x10000000, 3:0x17fffffc, 4:0x1ffffffc,
+                      5:0x02000000, 6:0x02200000, 7:0x30000000, 15:0x15d90}
+          for i,(reg,value) in enumerate(literals.items()):
+              put(4*i,[0xe59f0078 | reg << 12])
+              put(128+4*i,[value])
+          code = [0xe4902000, 0xe3520000, 0x1afffffe]
+          def write(reg, value, byte=False):
+              code.extend([0xe3a02000 | value, (0xe5c02000 if byte else 0xe5802000) | reg << 16])
+          def check(reg, value, byte=False):
+              code.extend([(0xe5d02000 if byte else 0xe5902000) | reg << 16,
+                           0xe3520000 | value, 0x1afffffe])
+          write(1,42)
+          write(3,77)
+          for reg in (0,4):
+              write(reg,99)
+              write(reg,55,True)
+              check(reg,0)
+              check(reg,255,True)
+          check(1,42)
+          check(3,77)
+          check(7,42)
+          write(5,93)
+          check(6,93)
+          write(6,65,True)
+          check(5,65)
+          code.append(0xe5912000)
+          code.extend([0xe3a00401,0xe5902000])  # deliberate unmapped read at 0x01000000
+          put(0x15d90,code)
+          with open('simm.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird simm.img > simm.log 2>&1 || rc=$?
+          cat simm.log
+          test "$rc" = 3
+          grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
+          grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
+          grep -q 'STOP unmapped read detail=01000000' simm.log
+      - name: Replay MMU activation and execute translated RAM code
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(code, base, reg, value):
+              word(base + len(code)*4 + 0x208, value)
+              code.append(0xe59f0200 | reg << 12)
+          def setup(reg, value):
+              literal(init, 0, reg, value)
+          for addr, value in [
+              (0x10024000, 0x00000002), # ROM section, AP=0, R=1
+              (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024080, 0x10000c02), # executable alias in 26-bit reset PC range
+              (0x10024800, 0x10028001), # 20000000 -> coarse table
+              (0x10028000, 0x10002ff2), # 4 KiB
+              (0x10028040, 0x10010ff1), # first subpage of 64 KiB
+              (0x10001000, 0xe5832000)]: # STR r2,[r3] to read-only ROM
+              setup(0,addr)
+              setup(1,value)
+              init.append(0xe5801000)
+          setup(0,0x10024000)
+          setup(1,1)
+          setup(3,0)
+          setup(7,0x127d)
+          init.extend([0xee020f10,0xee031f10])
+          setup(15,0x15c34)
+          code = [0xee017f10]
+          for va, alias, byte in [(0x20000000,0x40002000,False),(0x20010004,0x40010004,True)]:
+              literal(code,0x15c34,0,va)
+              literal(code,0x15c34,1,alias)
+              code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
+                           0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
+          literal(code,0x15c34,15,0x02001000)
+          for base,seq in [(0,init),(0x15c34,code)]:
+              for i,v in enumerate(seq):
+                  word(base+4*i,v)
+          with open('walk.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird walk.img > walk.log 2>&1 || rc=$?
+          cat walk.log
+          test "$rc" = 3
+          grep -q 'MMU enabled pc=00015c34 control=0000127d' walk.log
+          grep -q 'MMU write va=20000000 pa=10002000' walk.log
+          grep -q 'MMU write va=20010004 pa=10010004' walk.log
+          grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
+      - name: Replay translated ROM branch and exercise IOMD keyboard startup
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(reg, value):
+              word(len(init)*4+0x208, value)
+              init.append(0xe59f0200 | reg << 12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x32,0x03200412),
+                            (0x900,0x10000412)]:
+              literal(0,0x10024000+4*slot)
+              literal(1,desc)
+              init.append(0xe5801000)
+          literal(0,0x10024000)
+          literal(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          literal(0,0x03200000)
+          literal(1,8)
+          literal(2,0x03815c44)
+          literal(3,0x03811fb8)
+          literal(4,0x90024000)
+          literal(5,0x10018011)
+          literal(7,0x127d)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          word(0x15c34,0xee017f10)
+          word(0x15c38,0xe1a00000)
+          word(0x15c3c,0xe1a0f002)
+          word(0x15c44,0xe5845000)
+          word(0x15c48,0xe1a0f003)
+          code = [0xe5c01008]  # observed STRB r1,[r0,#8]
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c01000|reg])
+          def check(reg,v):
+              code.extend([0xe5d01000|reg,0xe3510000|v,0x1afffffe])
+          def wait_ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          write(0x28,0x80)
+          wait_ticks(1)
+          check(8,0x88)
+          check(0x24,0)
+          for cmd,reply,ticks in [(255,170,20),(244,250,4)]:
+              write(4,cmd)
+              wait_ticks(ticks)
+              check(8,0xac)
+              check(0x24,0x80)
+              check(4,reply)
+              check(0x24,0)
+          write(8,0)
+          check(8,0)
+          check(0x20,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('kbd.img','wb') as f:
+              f.write(rom)
+          # Second image maps VA 0 to RAM and services the reset reply by IRQ.
+          init.pop()  # replace the jump with setup followed by the same jump
+          for addr,value in [(0x10018000,0x10008ffe),
+                             (0x10008018,0xe5d06004), # LDRB r6,[r0,#4]
+                             (0x1000801c,0xe25ef004)]: # SUBS pc,lr,#4
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c01008,0xe3a06000]
+          write(0x28,0x80)
+          wait_ticks(1)
+          write(4,255)
+          code.extend([0xe321f053, # SVC32 with IRQ enabled
+                       0xe35600aa,0x1afffffd]) # wait until handler reads AA
+          check(0x24,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('rxirq.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
+          cat kbd.log
+          test "$rc" = 3
+          grep -q 'MMU fetch va=03815c44 pa=00015c44' kbd.log
+          grep -q 'MMU write va=90024000 pa=10024000' kbd.log
+          grep -q 'IOMD W KBDCR value=08 pc=03811fb8' kbd.log
+          grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
+          grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
+      - name: Deliver keyboard IRQ through translated RAM and return to ROM
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird rxirq.img > rxirq.log 2>&1 || rc=$?
+          cat rxirq.log
+          test "$rc" = 3
+          test "$(grep -c 'IRQ entry=' rxirq.log)" = 1
+          grep -q 'IRQ entry=1 vector=00000018 .*pending A=00 B=80 DMA=00' rxirq.log
+          grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
+          grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-v0.0.18-armv7
+          path: dist/
+          if-no-files-found: error
+ mirror.log
+          done
+      - name: Replay STR r2 at 0x15d8 and verify IOMD readback and strict stop
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 0x123456a5, 0x15d8)
+          struct.pack_into('<10I', rom, 0x15d8,
+                           0xe5812000,  # STR r2,[r1] as seen on DE10-Nano
+                           0xe5913000,  # LDR r3,[r1]
+                           0xe35300a5,  # CMP r3,#0xa5
+                           0x1afffffe,  # spin on mismatch
+                           0xe5d14008,  # LDRB r4,[r1,#8] (ID0)
+                           0xe35400e7,
+                           0x1afffffe,
+                           0xe5c14000,  # STRB r4,[r1]
+                           0xe5d15000,  # LDRB r5,[r1]
+                           0xe5916018)  # unsupported register 0xa4
+          with open('iomd.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iomd.img > iomd.log 2>&1 || rc=$?
+          cat iomd.log
+          test "$rc" = 3
+          grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
+          grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
+      - name: Replay VREFCR and IRQSTA trace and test IRQ acknowledgement
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 1, 0x15d8)
+          code = [
+              0xe5812000,  # observed STR r2,[r1]
+              0xe241107c, 0xe1a00001, 0xe1a00000,  # synthetic setup
+              0xe5911000,  # observed LDR r1,[r1] at 0x15e8
+              0xe3510090, 0x1afffffe,  # require power-on and force bits
+              0xe5903004,  # masked request initially zero
+              0xe3a02010, 0xe5c02008, 0xe5903004,  # unmask reset
+              0xe3a020ff, 0xe5802004, 0xe5903000,  # clear all except force
+              0xe5802028, 0xe5802008,  # assert FIQ then IRQ
+              0xe3a02000, 0xe5802008, 0xe5802028,  # release IRQ then FIQ
+              0xe5903094]  # strict stop on unsupported mouse register
+          struct.pack_into('<%dI' % len(code), rom, 0x15d8, *code)
+          with open('irq.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird irq.img > irq.log 2>&1 || rc=$?
+          cat irq.log
+          test "$rc" = 3
+          grep -q 'IRQSTA addr=03200010 value=90 pc=000015e8 lines=0' irq.log
+          grep -q 'IRQRQA .*value=00 .*lines=0' irq.log
+          grep -q 'IRQRQA .*value=10 .*lines=1' irq.log
+          grep -q 'IRQSTA .*value=80 .*lines=0' irq.log
+          grep -q 'IRQMSKA .*value=ff .*lines=3' irq.log
+          grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
+          grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
+      - name: Check Risc PC board input and exact address decoding
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f0004, 0xe1a01000, 0xe59ff000,
+                           0x03310000, 0x16b4, 0)
+          code = [
+              0xe4900000,  # observed LDR r0,[r0],#0
+              0xe3500070, 0x1afffffe,  # check all 32 bits
+              0xe5d12000,  # LDRB r2,[r1]
+              0xe3520070, 0x1afffffe,
+              0xe5913004]  # next word must remain unmapped
+          struct.pack_into('<%dI' % len(code), rom, 0x16b4, *code)
+          with open('board.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird board.img > board.log 2>&1 || rc=$?
+          cat board.log
+          test "$rc" = 3
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016b4' board.log
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016c0' board.log
+          grep -q 'STOP unmapped read detail=03310004 pc=000016cc' board.log
+      - name: Replay conditional VIDC20 store and check palette wrap and display bounds
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x03400000, 0x2000, 0x16c0)
+          words = [0x100000ff, 0x00112233, 0x00445566,
+                   0x83000020, 0x840002a0, 0x93000010, 0x940001f0, 0xe0000060]
+          code = [0xe4920004, 0xe3500000, 0x14810000]  # STRNE at 0x16c8
+          code += [0xe4920004, 0xe5810000] * (len(words)-1)
+          code += [0xe5913000]  # port is write-only
+          for addr, data in [(0x16c0, code), (0x2000, words)]:
+              struct.pack_into('<%dI' % len(data), rom, addr, *data)
+          with open('video.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird video.img > video.log 2>&1 || rc=$?
+          cat video.log
+          test "$rc" = 3
+          grep -q 'VIDC20 W PALADDR addr=03400000 value=100000ff pc=000016c8' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00112233 .*index=255' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00445566 .*index=0' video.log
+          grep -q 'VIDC20 writes=8 colours=2 next=1' video.log
+          grep -q 'VIDC20 display window=640x480' video.log
+          grep -q 'STOP unmapped read detail=03400000' video.log
+      - name: Replay blanked video bounds and STRB at 0x1553c
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc008, 0xe59f1008, 0xe59f2008, 0xe59ff008,
+                  0x03200000, 0x03400000, 0x2000, 0x1553c])
+          words = [0x82000080,0x83000080,0x84000300,0x85000300,
+                   0x92000021,0x93000021,0x94000020,0x95000201,0x40707070]
+          put(0x2000, words + [0xe200012f])
+          code = [0xe5ccc1f4]  # STRB r12,[r12,#0x1f4]
+          code += [0xe4920004,0xe5810000] * len(words)
+          code += [0xe3a030ff,0xe5cc31f8,0xe5cc31f0,0xe5cc31f4,
+                   0xe5dc41f0,0xe5dc41f4,0xe5dc41f8,
+                   0xe5920000,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe3a03020,0xe5cc31e0,0xe5dc41e0,0xe59c41fc]
+          put(0x1553c, code)
+          with open('dma.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird dma.img > dma.log 2>&1 || rc=$?
+          cat dma.log
+          test "$rc" = 3
+          grep -q 'IOMD W DMARQ addr=032001f4 value=00 pc=0001553c' dma.log
+          grep -q 'IOMD R DMAST .*value=00' dma.log
+          grep -q 'IOMD R DMARQ .*value=00' dma.log
+          grep -q 'IOMD R DMAMSK .*value=ff' dma.log
+          grep -q 'IOMD R VIDSTART .*latched=02000120' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=e2000120' dma.log
+          grep -q 'IOMD R VIDCR .*value=70' dma.log
+          grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
+          grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' dma.log
+      - name: Replay IOMD setup at 0x15594 and verify independent control latches
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc004, 0xe59f1004, 0xe59ff004, 0x03200000, 0x123456ab, 0x15590])
+          code = [
+              0xe3a00002, 0xe5cc0080, 0xe5cc0084,  # ROMCR0/1
+              0xe3a00041, 0xe5cc008c,              # VREFCR
+              0xe3a00014, 0xe5cc00c4,              # observed STRB at 0x155a8
+              0xe58c10c8, 0xe3a02035, 0xe5cc20cc]  # synthetic word and byte stores
+          for reg, expected in [(0xc4,0x14),(0xc8,0xab),(0xcc,0x35),(0x8c,0x41)]:
+              for load in (0xe59c3000, 0xe5dc3000):
+                  code.extend([load | reg, 0xe3530000 | expected, 0x1afffffe])
+          code.append(0xe59c31fc)  # deliberate unsupported read
+          put(0x15590, code)
+          with open('timing.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timing.img > timing.log 2>&1 || rc=$?
+          cat timing.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOTCR addr=032000c4 value=14 pc=000155a8' timing.log
+          grep -q 'IOMD R ECTCR addr=032000c8 value=ab' timing.log
+          grep -q 'IOMD R DMAEXT addr=032000cc value=35' timing.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timing.log
+      - name: Replay SA-110 control write and check the MMU boundary
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f0004, 0xe59f1004, 0xe59ff004, 0x10007fff, 0x107c, 0x155d0])
+          put(0x155d0, [
+              0xe3a02070, 0xee012f10,  # observed MCR p15,0,r2,c1,c0,0
+              0xee113f10, 0xe3530070, 0x1afffffe,
+              0xee011f10, 0xee113f10, 0xe1530001, 0x1afffffe,
+              0xee020f10, 0xee123f10,  # TTBR alignment
+              0xee032f10, 0xee133f10,  # DACR
+              0xee072f17, 0xee082f17,  # cache and TLB maintenance
+              0xe3a02071, 0xee012f10]) # empty L1 must fault on the next fetch
+          with open('cp15.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird cp15.img > cp15.log 2>&1 || rc=$?
+          cat cp15.log
+          test "$rc" = 3
+          grep -q 'CP15 W c1 value=00000070 pc=000155d4' cp15.log
+          grep -q 'CP15 R c1 value=0000107c' cp15.log
+          grep -q 'CP15 R c2 value=10004000' cp15.log
+          grep -q 'CP15 R c3 value=00000070' cp15.log
+          grep -q 'CP15 TTBR=10004000 DACR=00000070' cp15.log
+          grep -q 'MMU fault fetch va=00015614 fsr=05' cp15.log
+      - name: Replay IOCR store and bit-bang CMOS through ARM byte accesses
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a000ff, 0xe59ff000, 0x03200000, 0x12274])
+          code = [0xe5c10000, 0xe5d12000, 0xe352007f, 0x1afffffe]
+          def drive(*values):
+              for v in values:
+                  code.extend([0xe3a00000 | v, 0xe5c10000])
+          def sample(bit):
+              code.extend([0xe5d12000, 0xe2022001, 0xe3520000 | bit, 0x1afffffe])
+          def start():
+              drive(1,3,2,0)
+          def stop():
+              drive(0,2,3)
+          def send(v, nack=0):
+              for n in reversed(range(8)):
+                  bit = (v >> n) & 1
+                  drive(bit,bit+2,bit)
+              drive(1,3)
+              sample(nack)
+              drive(1)
+          def receive(expected, last):
+              for n in reversed(range(8)):
+                  drive(3)
+                  sample((expected >> n) & 1)
+                  drive(1)
+              drive(last,last+2,last)
+          start()
+          for v in [0xa0,0x40,0xa5,0x5a]:
+              send(v)
+          stop()
+          start()
+          send(0xa0)
+          send(0x40)
+          start()
+          send(0xa1)
+          receive(0xa5,0)
+          receive(0x5a,1)
+          stop()
+          start()
+          send(0xa2,1)
+          stop()
+          code.append(0xe59121fc)
+          put(0x12274,code)
+          with open('iocr.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iocr.img > iocr.log 2>&1 || rc=$?
+          cat iocr.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOCR addr=03200000 value=ff pc=00012274' iocr.log
+          grep -q 'I2C address=50 R ACK' iocr.log
+          grep -q 'I2C address=51 W NACK' iocr.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' iocr.log
+      - name: Replay T0LOW at 0x12294 and exercise both IOMD timers
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a0001f, 0xe59ff000, 0x03200000, 0x12294])
+          code = [0xe5c10040]
+          def write(reg, value=0):
+              code.extend([0xe3a00000 | value, 0xe5c10000 | reg])
+          def check(reg, expected):
+              code.extend([0xe5d12000 | reg, 0xe3520000 | expected, 0x1afffffe])
+          def until(step):
+              assert len(code)+3 <= step
+              code.extend([0xe1a00000]*(step-len(code)-3))
+          write(0x44)
+          write(0x48)
+          write(0x50,2)
+          write(0x54,1)
+          write(0x58)
+          write(0x18,0x60)
+          write(0x4c)
+          write(0x5c)
+          check(0x40,30)
+          check(0x54,1)
+          until(3000)
+          check(0x14,0)
+          check(0x40,30)
+          until(3100)
+          check(0x14,0x20)
+          write(0x14,0x20)
+          check(0x14,0)
+          write(0x5c)
+          check(0x50,226)
+          check(0x54,0)
+          until(25800)
+          check(0x14,0x60)
+          write(0x14,0x60)
+          check(0x14,0)
+          code.append(0xe59121fc)
+          put(0x12294,code)
+          with open('timers.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timers.img > timers.log 2>&1 || rc=$?
+          cat timers.log
+          test "$rc" = 3
+          grep -q 'IOMD W T0LOW addr=03200040 value=1f pc=00012294' timers.log
+          grep -q 'IRQRQA .*value=60 .*lines=1' timers.log
+          grep -q 'T0 reload=001f .*expiries=8' timers.log
+          grep -q 'T1 reload=0102 .*expiries=1' timers.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timers.log
+      - name: Replay the empty SIMM1 probe and verify RAM isolation and VRAM aliases
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          literals = {0:0x18000000, 1:0x10000000, 3:0x17fffffc, 4:0x1ffffffc,
+                      5:0x02000000, 6:0x02200000, 7:0x30000000, 15:0x15d90}
+          for i,(reg,value) in enumerate(literals.items()):
+              put(4*i,[0xe59f0078 | reg << 12])
+              put(128+4*i,[value])
+          code = [0xe4902000, 0xe3520000, 0x1afffffe]
+          def write(reg, value, byte=False):
+              code.extend([0xe3a02000 | value, (0xe5c02000 if byte else 0xe5802000) | reg << 16])
+          def check(reg, value, byte=False):
+              code.extend([(0xe5d02000 if byte else 0xe5902000) | reg << 16,
+                           0xe3520000 | value, 0x1afffffe])
+          write(1,42)
+          write(3,77)
+          for reg in (0,4):
+              write(reg,99)
+              write(reg,55,True)
+              check(reg,0)
+              check(reg,255,True)
+          check(1,42)
+          check(3,77)
+          check(7,42)
+          write(5,93)
+          check(6,93)
+          write(6,65,True)
+          check(5,65)
+          code.append(0xe5912000)
+          code.extend([0xe3a00401,0xe5902000])  # deliberate unmapped read at 0x01000000
+          put(0x15d90,code)
+          with open('simm.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird simm.img > simm.log 2>&1 || rc=$?
+          cat simm.log
+          test "$rc" = 3
+          grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
+          grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
+          grep -q 'STOP unmapped read detail=01000000' simm.log
+      - name: Replay MMU activation and execute translated RAM code
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(code, base, reg, value):
+              word(base + len(code)*4 + 0x208, value)
+              code.append(0xe59f0200 | reg << 12)
+          def setup(reg, value):
+              literal(init, 0, reg, value)
+          for addr, value in [
+              (0x10024000, 0x00000002), # ROM section, AP=0, R=1
+              (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024080, 0x10000c02), # executable alias in 26-bit reset PC range
+              (0x10024800, 0x10028001), # 20000000 -> coarse table
+              (0x10028000, 0x10002ff2), # 4 KiB
+              (0x10028040, 0x10010ff1), # first subpage of 64 KiB
+              (0x10001000, 0xe5832000)]: # STR r2,[r3] to read-only ROM
+              setup(0,addr)
+              setup(1,value)
+              init.append(0xe5801000)
+          setup(0,0x10024000)
+          setup(1,1)
+          setup(3,0)
+          setup(7,0x127d)
+          init.extend([0xee020f10,0xee031f10])
+          setup(15,0x15c34)
+          code = [0xee017f10]
+          for va, alias, byte in [(0x20000000,0x40002000,False),(0x20010004,0x40010004,True)]:
+              literal(code,0x15c34,0,va)
+              literal(code,0x15c34,1,alias)
+              code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
+                           0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
+          literal(code,0x15c34,15,0x02001000)
+          for base,seq in [(0,init),(0x15c34,code)]:
+              for i,v in enumerate(seq):
+                  word(base+4*i,v)
+          with open('walk.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird walk.img > walk.log 2>&1 || rc=$?
+          cat walk.log
+          test "$rc" = 3
+          grep -q 'MMU enabled pc=00015c34 control=0000127d' walk.log
+          grep -q 'MMU write va=20000000 pa=10002000' walk.log
+          grep -q 'MMU write va=20010004 pa=10010004' walk.log
+          grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
+      - name: Replay translated ROM branch and exercise IOMD keyboard startup
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(reg, value):
+              word(len(init)*4+0x208, value)
+              init.append(0xe59f0200 | reg << 12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x32,0x03200412),
+                            (0x900,0x10000412)]:
+              literal(0,0x10024000+4*slot)
+              literal(1,desc)
+              init.append(0xe5801000)
+          literal(0,0x10024000)
+          literal(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          literal(0,0x03200000)
+          literal(1,8)
+          literal(2,0x03815c44)
+          literal(3,0x03811fb8)
+          literal(4,0x90024000)
+          literal(5,0x10018011)
+          literal(7,0x127d)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          word(0x15c34,0xee017f10)
+          word(0x15c38,0xe1a00000)
+          word(0x15c3c,0xe1a0f002)
+          word(0x15c44,0xe5845000)
+          word(0x15c48,0xe1a0f003)
+          code = [0xe5c01008]  # observed STRB r1,[r0,#8]
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c01000|reg])
+          def check(reg,v):
+              code.extend([0xe5d01000|reg,0xe3510000|v,0x1afffffe])
+          def wait_ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          write(0x28,0x80)
+          wait_ticks(1)
+          check(8,0x88)
+          check(0x24,0)
+          for cmd,reply,ticks in [(255,170,20),(244,250,4)]:
+              write(4,cmd)
+              wait_ticks(ticks)
+              check(8,0xac)
+              check(0x24,0x80)
+              check(4,reply)
+              check(0x24,0)
+          write(8,0)
+          check(8,0)
+          check(0x20,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('kbd.img','wb') as f:
+              f.write(rom)
+          # Second image maps VA 0 to RAM and services the reset reply by IRQ.
+          init.pop()  # replace the jump with setup followed by the same jump
+          for addr,value in [(0x10018000,0x10008ffe),
+                             (0x10008018,0xe5d06004), # LDRB r6,[r0,#4]
+                             (0x1000801c,0xe25ef004)]: # SUBS pc,lr,#4
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c01008,0xe3a06000]
+          write(0x28,0x80)
+          wait_ticks(1)
+          write(4,255)
+          code.extend([0xe321f053, # SVC32 with IRQ enabled
+                       0xe35600aa,0x1afffffd]) # wait until handler reads AA
+          check(0x24,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('rxirq.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
+          cat kbd.log
+          test "$rc" = 3
+          grep -q 'MMU fetch va=03815c44 pa=00015c44' kbd.log
+          grep -q 'MMU write va=90024000 pa=10024000' kbd.log
+          grep -q 'IOMD W KBDCR value=08 pc=03811fb8' kbd.log
+          grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
+          grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
+      - name: Deliver keyboard IRQ through translated RAM and return to ROM
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird rxirq.img > rxirq.log 2>&1 || rc=$?
+          cat rxirq.log
+          test "$rc" = 3
+          test "$(grep -c 'IRQ entry=' rxirq.log)" = 1
+          grep -q 'IRQ entry=1 vector=00000018 .*pending A=00 B=80 DMA=00' rxirq.log
+          grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
+          grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-v0.0.18-armv7
+          path: dist/
+          if-no-files-found: error
+ trace.txt
+          grep -q 'Progress steps=1000000 pc=' trace.txt
+          for n in 0 201 100000200 -200 200x; do
+            rc=0
+            run_trace sample.img "$n" || rc=$?
+            test "$rc" = 1
+          done
+      - name: Reproduce the MiSTer ROM read at PC 0x680 and fetch through its mirror
+        run: |
+          python3 - <<'PY'
+          import struct
+          for size in (2, 4, 8):
+              rom = bytearray(size << 20)
+              def word(offset, data):
+                  struct.pack_into('<I', rom, offset, data)
+              word(0, 0xe59ff000)       # ldr pc,[pc]
+              word(8, 0x67c)
+              word(0x67c, 0xe59f0004)   # ldr r0,[pc,#4]
+              word(0x680, 0xe590f000)   # ldr pc,[r0]
+              word(0x688, 0x0080065c)
+              word(0x65c, 0x00800690)
+              word(0x690, 0xeafffffe)   # loop at mirrored PC
+              with open(f'mirror{size}.img', 'wb') as f:
+                  f.write(rom)
+          PY
+          for size in 2 4 8; do
+            rc=0
+            qemu-arm -cpu cortex-a9 dist/icebird "mirror$size.img" > mirror.log 2>&1 || rc=$?
+            cat mirror.log
+            test "$rc" = 3
+            grep -q 'PC=00000680 OP=e590f000' mirror.log
+            grep -q 'STOP instruction limit .*pc=00800690 steps=100000' mirror.log
+          done
+      - name: Replay STR r2 at 0x15d8 and verify IOMD readback and strict stop
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 0x123456a5, 0x15d8)
+          struct.pack_into('<10I', rom, 0x15d8,
+                           0xe5812000,  # STR r2,[r1] as seen on DE10-Nano
+                           0xe5913000,  # LDR r3,[r1]
+                           0xe35300a5,  # CMP r3,#0xa5
+                           0x1afffffe,  # spin on mismatch
+                           0xe5d14008,  # LDRB r4,[r1,#8] (ID0)
+                           0xe35400e7,
+                           0x1afffffe,
+                           0xe5c14000,  # STRB r4,[r1]
+                           0xe5d15000,  # LDRB r5,[r1]
+                           0xe5916018)  # unsupported register 0xa4
+          with open('iomd.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iomd.img > iomd.log 2>&1 || rc=$?
+          cat iomd.log
+          test "$rc" = 3
+          grep -q 'IOMD W VREFCR addr=0320008c value=a5 pc=000015d8' iomd.log
+          grep -q 'IOMD R VREFCR addr=0320008c value=e7' iomd.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4 pc=000015fc' iomd.log
+      - name: Replay VREFCR and IRQSTA trace and test IRQ acknowledgement
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x0320008c, 1, 0x15d8)
+          code = [
+              0xe5812000,  # observed STR r2,[r1]
+              0xe241107c, 0xe1a00001, 0xe1a00000,  # synthetic setup
+              0xe5911000,  # observed LDR r1,[r1] at 0x15e8
+              0xe3510090, 0x1afffffe,  # require power-on and force bits
+              0xe5903004,  # masked request initially zero
+              0xe3a02010, 0xe5c02008, 0xe5903004,  # unmask reset
+              0xe3a020ff, 0xe5802004, 0xe5903000,  # clear all except force
+              0xe5802028, 0xe5802008,  # assert FIQ then IRQ
+              0xe3a02000, 0xe5802008, 0xe5802028,  # release IRQ then FIQ
+              0xe5903094]  # strict stop on unsupported mouse register
+          struct.pack_into('<%dI' % len(code), rom, 0x15d8, *code)
+          with open('irq.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird irq.img > irq.log 2>&1 || rc=$?
+          cat irq.log
+          test "$rc" = 3
+          grep -q 'IRQSTA addr=03200010 value=90 pc=000015e8 lines=0' irq.log
+          grep -q 'IRQRQA .*value=00 .*lines=0' irq.log
+          grep -q 'IRQRQA .*value=10 .*lines=1' irq.log
+          grep -q 'IRQSTA .*value=80 .*lines=0' irq.log
+          grep -q 'IRQMSKA .*value=ff .*lines=3' irq.log
+          grep -q 'IRQMSKA .*value=00 .*lines=2' irq.log
+          grep -q 'FIQMSK .*value=00 .*lines=0' irq.log
+          grep -q 'STOP unsupported IOMD read detail=032000a4' irq.log
+      - name: Check Risc PC board input and exact address decoding
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f0004, 0xe1a01000, 0xe59ff000,
+                           0x03310000, 0x16b4, 0)
+          code = [
+              0xe4900000,  # observed LDR r0,[r0],#0
+              0xe3500070, 0x1afffffe,  # check all 32 bits
+              0xe5d12000,  # LDRB r2,[r1]
+              0xe3520070, 0x1afffffe,
+              0xe5913004]  # next word must remain unmapped
+          struct.pack_into('<%dI' % len(code), rom, 0x16b4, *code)
+          with open('board.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird board.img > board.log 2>&1 || rc=$?
+          cat board.log
+          test "$rc" = 3
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016b4' board.log
+          grep -q 'BOARD R BUTTONS addr=03310000 value=00000070 pc=000016c0' board.log
+          grep -q 'STOP unmapped read detail=03310004 pc=000016cc' board.log
+      - name: Replay conditional VIDC20 store and check palette wrap and display bounds
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          struct.pack_into('<6I', rom, 0, 0xe59f1004, 0xe59f2004, 0xe59ff004,
+                           0x03400000, 0x2000, 0x16c0)
+          words = [0x100000ff, 0x00112233, 0x00445566,
+                   0x83000020, 0x840002a0, 0x93000010, 0x940001f0, 0xe0000060]
+          code = [0xe4920004, 0xe3500000, 0x14810000]  # STRNE at 0x16c8
+          code += [0xe4920004, 0xe5810000] * (len(words)-1)
+          code += [0xe5913000]  # port is write-only
+          for addr, data in [(0x16c0, code), (0x2000, words)]:
+              struct.pack_into('<%dI' % len(data), rom, addr, *data)
+          with open('video.img', 'wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird video.img > video.log 2>&1 || rc=$?
+          cat video.log
+          test "$rc" = 3
+          grep -q 'VIDC20 W PALADDR addr=03400000 value=100000ff pc=000016c8' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00112233 .*index=255' video.log
+          grep -q 'VIDC20 W PALETTE .*value=00445566 .*index=0' video.log
+          grep -q 'VIDC20 writes=8 colours=2 next=1' video.log
+          grep -q 'VIDC20 display window=640x480' video.log
+          grep -q 'STOP unmapped read detail=03400000' video.log
+      - name: Replay blanked video bounds and STRB at 0x1553c
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc008, 0xe59f1008, 0xe59f2008, 0xe59ff008,
+                  0x03200000, 0x03400000, 0x2000, 0x1553c])
+          words = [0x82000080,0x83000080,0x84000300,0x85000300,
+                   0x92000021,0x93000021,0x94000020,0x95000201,0x40707070]
+          put(0x2000, words + [0xe200012f])
+          code = [0xe5ccc1f4]  # STRB r12,[r12,#0x1f4]
+          code += [0xe4920004,0xe5810000] * len(words)
+          code += [0xe3a030ff,0xe5cc31f8,0xe5cc31f0,0xe5cc31f4,
+                   0xe5dc41f0,0xe5dc41f4,0xe5dc41f8,
+                   0xe5920000,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe3a03020,0xe5cc31e0,0xe5dc41e0,0xe59c41fc]
+          put(0x1553c, code)
+          with open('dma.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird dma.img > dma.log 2>&1 || rc=$?
+          cat dma.log
+          test "$rc" = 3
+          grep -q 'IOMD W DMARQ addr=032001f4 value=00 pc=0001553c' dma.log
+          grep -q 'IOMD R DMAST .*value=00' dma.log
+          grep -q 'IOMD R DMARQ .*value=00' dma.log
+          grep -q 'IOMD R DMAMSK .*value=ff' dma.log
+          grep -q 'IOMD R VIDSTART .*latched=02000120' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=e2000120' dma.log
+          grep -q 'IOMD R VIDCR .*value=70' dma.log
+          grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
+          grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' dma.log
+      - name: Replay IOMD setup at 0x15594 and verify independent control latches
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc004, 0xe59f1004, 0xe59ff004, 0x03200000, 0x123456ab, 0x15590])
+          code = [
+              0xe3a00002, 0xe5cc0080, 0xe5cc0084,  # ROMCR0/1
+              0xe3a00041, 0xe5cc008c,              # VREFCR
+              0xe3a00014, 0xe5cc00c4,              # observed STRB at 0x155a8
+              0xe58c10c8, 0xe3a02035, 0xe5cc20cc]  # synthetic word and byte stores
+          for reg, expected in [(0xc4,0x14),(0xc8,0xab),(0xcc,0x35),(0x8c,0x41)]:
+              for load in (0xe59c3000, 0xe5dc3000):
+                  code.extend([load | reg, 0xe3530000 | expected, 0x1afffffe])
+          code.append(0xe59c31fc)  # deliberate unsupported read
+          put(0x15590, code)
+          with open('timing.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timing.img > timing.log 2>&1 || rc=$?
+          cat timing.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOTCR addr=032000c4 value=14 pc=000155a8' timing.log
+          grep -q 'IOMD R ECTCR addr=032000c8 value=ab' timing.log
+          grep -q 'IOMD R DMAEXT addr=032000cc value=35' timing.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timing.log
+      - name: Replay SA-110 control write and check the MMU boundary
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f0004, 0xe59f1004, 0xe59ff004, 0x10007fff, 0x107c, 0x155d0])
+          put(0x155d0, [
+              0xe3a02070, 0xee012f10,  # observed MCR p15,0,r2,c1,c0,0
+              0xee113f10, 0xe3530070, 0x1afffffe,
+              0xee011f10, 0xee113f10, 0xe1530001, 0x1afffffe,
+              0xee020f10, 0xee123f10,  # TTBR alignment
+              0xee032f10, 0xee133f10,  # DACR
+              0xee072f17, 0xee082f17,  # cache and TLB maintenance
+              0xe3a02071, 0xee012f10]) # empty L1 must fault on the next fetch
+          with open('cp15.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird cp15.img > cp15.log 2>&1 || rc=$?
+          cat cp15.log
+          test "$rc" = 3
+          grep -q 'CP15 W c1 value=00000070 pc=000155d4' cp15.log
+          grep -q 'CP15 R c1 value=0000107c' cp15.log
+          grep -q 'CP15 R c2 value=10004000' cp15.log
+          grep -q 'CP15 R c3 value=00000070' cp15.log
+          grep -q 'CP15 TTBR=10004000 DACR=00000070' cp15.log
+          grep -q 'MMU fault fetch va=00015614 fsr=05' cp15.log
+      - name: Replay IOCR store and bit-bang CMOS through ARM byte accesses
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a000ff, 0xe59ff000, 0x03200000, 0x12274])
+          code = [0xe5c10000, 0xe5d12000, 0xe352007f, 0x1afffffe]
+          def drive(*values):
+              for v in values:
+                  code.extend([0xe3a00000 | v, 0xe5c10000])
+          def sample(bit):
+              code.extend([0xe5d12000, 0xe2022001, 0xe3520000 | bit, 0x1afffffe])
+          def start():
+              drive(1,3,2,0)
+          def stop():
+              drive(0,2,3)
+          def send(v, nack=0):
+              for n in reversed(range(8)):
+                  bit = (v >> n) & 1
+                  drive(bit,bit+2,bit)
+              drive(1,3)
+              sample(nack)
+              drive(1)
+          def receive(expected, last):
+              for n in reversed(range(8)):
+                  drive(3)
+                  sample((expected >> n) & 1)
+                  drive(1)
+              drive(last,last+2,last)
+          start()
+          for v in [0xa0,0x40,0xa5,0x5a]:
+              send(v)
+          stop()
+          start()
+          send(0xa0)
+          send(0x40)
+          start()
+          send(0xa1)
+          receive(0xa5,0)
+          receive(0x5a,1)
+          stop()
+          start()
+          send(0xa2,1)
+          stop()
+          code.append(0xe59121fc)
+          put(0x12274,code)
+          with open('iocr.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird iocr.img > iocr.log 2>&1 || rc=$?
+          cat iocr.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOCR addr=03200000 value=ff pc=00012274' iocr.log
+          grep -q 'I2C address=50 R ACK' iocr.log
+          grep -q 'I2C address=51 W NACK' iocr.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' iocr.log
+      - name: Replay T0LOW at 0x12294 and exercise both IOMD timers
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59f1004, 0xe3a0001f, 0xe59ff000, 0x03200000, 0x12294])
+          code = [0xe5c10040]
+          def write(reg, value=0):
+              code.extend([0xe3a00000 | value, 0xe5c10000 | reg])
+          def check(reg, expected):
+              code.extend([0xe5d12000 | reg, 0xe3520000 | expected, 0x1afffffe])
+          def until(step):
+              assert len(code)+3 <= step
+              code.extend([0xe1a00000]*(step-len(code)-3))
+          write(0x44)
+          write(0x48)
+          write(0x50,2)
+          write(0x54,1)
+          write(0x58)
+          write(0x18,0x60)
+          write(0x4c)
+          write(0x5c)
+          check(0x40,30)
+          check(0x54,1)
+          until(3000)
+          check(0x14,0)
+          check(0x40,30)
+          until(3100)
+          check(0x14,0x20)
+          write(0x14,0x20)
+          check(0x14,0)
+          write(0x5c)
+          check(0x50,226)
+          check(0x54,0)
+          until(25800)
+          check(0x14,0x60)
+          write(0x14,0x60)
+          check(0x14,0)
+          code.append(0xe59121fc)
+          put(0x12294,code)
+          with open('timers.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timers.img > timers.log 2>&1 || rc=$?
+          cat timers.log
+          test "$rc" = 3
+          grep -q 'IOMD W T0LOW addr=03200040 value=1f pc=00012294' timers.log
+          grep -q 'IRQRQA .*value=60 .*lines=1' timers.log
+          grep -q 'T0 reload=001f .*expiries=8' timers.log
+          grep -q 'T1 reload=0102 .*expiries=1' timers.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timers.log
+      - name: Replay the empty SIMM1 probe and verify RAM isolation and VRAM aliases
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          literals = {0:0x18000000, 1:0x10000000, 3:0x17fffffc, 4:0x1ffffffc,
+                      5:0x02000000, 6:0x02200000, 7:0x30000000, 15:0x15d90}
+          for i,(reg,value) in enumerate(literals.items()):
+              put(4*i,[0xe59f0078 | reg << 12])
+              put(128+4*i,[value])
+          code = [0xe4902000, 0xe3520000, 0x1afffffe]
+          def write(reg, value, byte=False):
+              code.extend([0xe3a02000 | value, (0xe5c02000 if byte else 0xe5802000) | reg << 16])
+          def check(reg, value, byte=False):
+              code.extend([(0xe5d02000 if byte else 0xe5902000) | reg << 16,
+                           0xe3520000 | value, 0x1afffffe])
+          write(1,42)
+          write(3,77)
+          for reg in (0,4):
+              write(reg,99)
+              write(reg,55,True)
+              check(reg,0)
+              check(reg,255,True)
+          check(1,42)
+          check(3,77)
+          check(7,42)
+          write(5,93)
+          check(6,93)
+          write(6,65,True)
+          check(5,65)
+          code.append(0xe5912000)
+          code.extend([0xe3a00401,0xe5902000])  # deliberate unmapped read at 0x01000000
+          put(0x15d90,code)
+          with open('simm.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird simm.img > simm.log 2>&1 || rc=$?
+          cat simm.log
+          test "$rc" = 3
+          grep -q 'SIMM1 empty R32 addr=18000000 pc=00015d90' simm.log
+          grep -q 'SIMM1 empty reads=5 writes=4 VRAM writes=2' simm.log
+          grep -q 'STOP unmapped read detail=01000000' simm.log
+      - name: Replay MMU activation and execute translated RAM code
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(code, base, reg, value):
+              word(base + len(code)*4 + 0x208, value)
+              code.append(0xe59f0200 | reg << 12)
+          def setup(reg, value):
+              literal(init, 0, reg, value)
+          for addr, value in [
+              (0x10024000, 0x00000002), # ROM section, AP=0, R=1
+              (0x10025000, 0x10000c02), # 40000000 -> RAM
+              (0x10024080, 0x10000c02), # executable alias in 26-bit reset PC range
+              (0x10024800, 0x10028001), # 20000000 -> coarse table
+              (0x10028000, 0x10002ff2), # 4 KiB
+              (0x10028040, 0x10010ff1), # first subpage of 64 KiB
+              (0x10001000, 0xe5832000)]: # STR r2,[r3] to read-only ROM
+              setup(0,addr)
+              setup(1,value)
+              init.append(0xe5801000)
+          setup(0,0x10024000)
+          setup(1,1)
+          setup(3,0)
+          setup(7,0x127d)
+          init.extend([0xee020f10,0xee031f10])
+          setup(15,0x15c34)
+          code = [0xee017f10]
+          for va, alias, byte in [(0x20000000,0x40002000,False),(0x20010004,0x40010004,True)]:
+              literal(code,0x15c34,0,va)
+              literal(code,0x15c34,1,alias)
+              code.extend([0xe3a0202a, 0xe5c02000 if byte else 0xe5802000,
+                           0xe5d12000 if byte else 0xe5912000,0xe352002a,0x1afffffe])
+          literal(code,0x15c34,15,0x02001000)
+          for base,seq in [(0,init),(0x15c34,code)]:
+              for i,v in enumerate(seq):
+                  word(base+4*i,v)
+          with open('walk.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird walk.img > walk.log 2>&1 || rc=$?
+          cat walk.log
+          test "$rc" = 3
+          grep -q 'MMU enabled pc=00015c34 control=0000127d' walk.log
+          grep -q 'MMU write va=20000000 pa=10002000' walk.log
+          grep -q 'MMU write va=20010004 pa=10010004' walk.log
+          grep -q 'MMU fault write va=00000000 fsr=0d' walk.log
+          grep -q 'STOP MMU fault detail=00000000 pc=02001000' walk.log
+      - name: Replay translated ROM branch and exercise IOMD keyboard startup
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def word(addr, v):
+              struct.pack_into('<I', rom, addr, v)
+          init = []
+          def literal(reg, value):
+              word(len(init)*4+0x208, value)
+              init.append(0xe59f0200 | reg << 12)
+          for slot,desc in [(0,0x402),(0x38,0x81e),(0x32,0x03200412),
+                            (0x900,0x10000412)]:
+              literal(0,0x10024000+4*slot)
+              literal(1,desc)
+              init.append(0xe5801000)
+          literal(0,0x10024000)
+          literal(1,1)
+          init.extend([0xee020f10,0xee031f10])
+          literal(0,0x03200000)
+          literal(1,8)
+          literal(2,0x03815c44)
+          literal(3,0x03811fb8)
+          literal(4,0x90024000)
+          literal(5,0x10018011)
+          literal(7,0x127d)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          word(0x15c34,0xee017f10)
+          word(0x15c38,0xe1a00000)
+          word(0x15c3c,0xe1a0f002)
+          word(0x15c44,0xe5845000)
+          word(0x15c48,0xe1a0f003)
+          code = [0xe5c01008]  # observed STRB r1,[r0,#8]
+          def write(reg,v):
+              code.extend([0xe3a01000|v,0xe5c01000|reg])
+          def check(reg,v):
+              code.extend([0xe5d01000|reg,0xe3510000|v,0x1afffffe])
+          def wait_ticks(n):
+              code.extend([0xe1a00000]*(100*n))
+          write(0x28,0x80)
+          wait_ticks(1)
+          check(8,0x88)
+          check(0x24,0)
+          for cmd,reply,ticks in [(255,170,20),(244,250,4)]:
+              write(4,cmd)
+              wait_ticks(ticks)
+              check(8,0xac)
+              check(0x24,0x80)
+              check(4,reply)
+              check(0x24,0)
+          write(8,0)
+          check(8,0)
+          check(0x20,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('kbd.img','wb') as f:
+              f.write(rom)
+          # Second image maps VA 0 to RAM and services the reset reply by IRQ.
+          init.pop()  # replace the jump with setup followed by the same jump
+          for addr,value in [(0x10018000,0x10008ffe),
+                             (0x10008018,0xe5d06004), # LDRB r6,[r0,#4]
+                             (0x1000801c,0xe25ef004)]: # SUBS pc,lr,#4
+              literal(8,addr)
+              literal(9,value)
+              init.append(0xe5889000)
+          literal(15,0x15c34)
+          for i,v in enumerate(init):
+              word(i*4,v)
+          code = [0xe5c01008,0xe3a06000]
+          write(0x28,0x80)
+          wait_ticks(1)
+          write(4,255)
+          code.extend([0xe321f053, # SVC32 with IRQ enabled
+                       0xe35600aa,0x1afffffd]) # wait until handler reads AA
+          check(0x24,0)
+          code.append(0xe59021fc)
+          for i,v in enumerate(code):
+              word(0x11fb8+4*i,v)
+          with open('rxirq.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird kbd.img > kbd.log 2>&1 || rc=$?
+          cat kbd.log
+          test "$rc" = 3
+          grep -q 'MMU fetch va=03815c44 pa=00015c44' kbd.log
+          grep -q 'MMU write va=90024000 pa=10024000' kbd.log
+          grep -q 'IOMD W KBDCR value=08 pc=03811fb8' kbd.log
+          grep -q 'IOMD R KBDDAT value=aa .*lines=0' kbd.log
+          grep -q 'IOMD R KBDDAT value=fa .*lines=0' kbd.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' kbd.log
+      - name: Deliver keyboard IRQ through translated RAM and return to ROM
+        run: |
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird rxirq.img > rxirq.log 2>&1 || rc=$?
+          cat rxirq.log
+          test "$rc" = 3
+          test "$(grep -c 'IRQ entry=' rxirq.log)" = 1
+          grep -q 'IRQ entry=1 vector=00000018 .*pending A=00 B=80 DMA=00' rxirq.log
+          grep -q 'IRQ fetch pc=00000018 op=e5d06004' rxirq.log
+          grep -q 'IOMD R KBDDAT value=aa pc=00000018 .*lines=0' rxirq.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc pc=0381' rxirq.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icebird-v0.0.18-armv7
           path: dist/
           if-no-files-found: error
