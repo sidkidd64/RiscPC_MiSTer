@@ -751,6 +751,53 @@ static uint32_t physical(uint32_t va, unsigned kind)
 #define SIO_BASE 0x03010000u
 #define SIO_INDEX 0x3f0u
 #define SIO_DATA  0x3f1u
+// RPCEmu parallel register model without a host printer or DMA.
+struct lpt_state { uint8_t data, control, ecr, config_b; };
+static uint8_t parallel_io(unsigned port, int write, uint8_t v)
+{
+    static struct lpt_state ports[2] = {
+        { .control = 4, .ecr = 1 }, { .control = 4, .ecr = 1 }
+    };
+    static unsigned logs;
+    unsigned n = (port & 0x100) ? 0 : 1;
+    struct lpt_state *p = &ports[n];
+    unsigned reg = port & 7;
+    if (port & 0x400) {
+        switch (reg) {
+        case 0: // ECP FIFO drains immediately into the data latch.
+            if (write) p->data = v;
+            else v = 0;
+            break;
+        case 2: // SPP mode, FIFO always empty.
+            if (write) p->ecr = (v & 0x1c) | 1;
+            else v = p->ecr;
+            break;
+        case 3:
+            if (write) p->config_b = v;
+            else v = p->config_b;
+            break;
+        default: if (!write) v = 0; break; // includes read-only Config A
+        }
+    } else {
+        switch (reg) {
+        case 0:
+            if (write) p->data = v;
+            else v = p->data;
+            break;
+        case 1: if (!write) v = 0xd8; break; // idle bus
+        case 2:
+            if (write) p->control = v & 0x3f;
+            else v = p->control;
+            break;
+        default: if (!write) v = 0xff; break;
+        }
+    }
+    if (logs++ < 32)
+        printf("LPT%u %c port=%03x value=%02x pc=%08x ecr=%02x\n",
+               n+1, write ? 'W' : 'R', port, (unsigned)v, current, (unsigned)p->ecr);
+    return v;
+}
+
 static uint8_t superio(uint32_t a, int write, uint8_t v)
 {
     static uint8_t regs[16] = {0x3b, 0x9e, 0xdc, 0x78, [6] = 0xff,
@@ -758,6 +805,12 @@ static uint8_t superio(uint32_t a, int write, uint8_t v)
     enum { NORMAL, KEY, CONFIG };
     static unsigned mode, index, logs;
     unsigned port = (a - SIO_BASE) >> 2;
+    // Only the four 8-port groups at 278, 378, 678 and 778.
+    if ((port & 0x2f8u) == 0x278u) {
+        if (write && mode == KEY) mode = NORMAL;
+        if (write && mode == CONFIG) return 0;
+        return parallel_io(port, write, v);
+    }
     if (port == 0x3f2 || port == 0x3f4 || port == 0x3f5 || port == 0x3f7) {
         if (write && mode == KEY) mode = NORMAL;
         if (write && mode == CONFIG) return 0;
@@ -1149,7 +1202,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.30 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.31 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
