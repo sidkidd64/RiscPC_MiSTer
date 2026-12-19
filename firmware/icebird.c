@@ -87,6 +87,8 @@ static uint32_t *word(uint32_t a, int writing)
 // Risc PC IOMD1 bank 0, following RPCEmu mem.c and iomd.c.
 // Word and byte accesses both address an 8-bit register every 4 bytes.
 static uint8_t romctl[2] = {0x40, 0x40}, vrefcr;
+// IOMD1 control latches. No bus wait states or external DMA signals yet.
+static uint8_t iotcr, ectcr, dmaext;
 static unsigned io_count;
 
 // Power-on state of the Risc PC IOMD. Peripheral event sources come later.
@@ -142,6 +144,9 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         case 0x084: name = "ROMCR1"; romctl[1] = value; break;
         case 0x088: name = "DRAMCR"; break; // Timing not simulated
         case 0x08c: name = "VREFCR"; vrefcr = value; break;
+        case 0x0c4: name = "IOTCR"; iotcr = value; break;
+        case 0x0c8: name = "ECTCR"; ectcr = value; break;
+        case 0x0cc: name = "DMAEXT"; dmaext = value; break;
         case 0x090: name = "FSIZE"; break; // No flyback timing yet
         }
     } else {
@@ -165,6 +170,9 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         case 0x094: name = "ID0"; value = 0xe7; break;
         case 0x098: name = "ID1"; value = 0xd4; break;
         case 0x09c: name = "VERSION"; value = 0; break;
+        case 0x0c4: name = "IOTCR"; value = iotcr; break;
+        case 0x0c8: name = "ECTCR"; value = ectcr; break;
+        case 0x0cc: name = "DMAEXT"; value = dmaext; break;
         }
     }
     if (!name) {
@@ -332,7 +340,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.9 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.10 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
