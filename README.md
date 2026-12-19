@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.18 — SA-110 reset tracer
+## v0.0.19 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.18-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.19-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -26,9 +26,21 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
 
+### RAM write progress
+
+On MiSTer v0.0.18 touched every VRAM byte and left all 2 MiB zero. The same PC (0x0381541C) appeared at every million steps through 10 million. That sampling alone cannot distinguish a memory clear from a wait loop. For a longer run use the existing optional budget:
+
+```sh
+/tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
+```
+
+RAM stores and new_words in progress lines are deltas since the previous report. New words count physical four-byte slots touched for the first time, including byte writes. Repeated and mirrored writes count as stores but do not add slots. The 4 MiB bitmap tracks coverage only. At stop, W32 and W8 are cumulative, zero32 counts full-word stores of zero, and unique_words counts distinct slots. The last physical address and writer PC persist across idle intervals. Zero new words alone does not establish a hang.
+
+The synthetic QEMU test clears 128 MiB using STMIA, writes one byte through a mirror and spins. This exercises the counters independently of the real ROM.
+
 ### Extended boot trace and VRAM coverage
 
-The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 100000000. For example, append `100000` to reproduce the previous budget. Progress is printed every million instructions.
+The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 100000000. For example, append `100000` to reproduce the previous budget. Progress is printed at 1 and 2 million instructions, then at multiples of 5 million.
 
 At a diagnostic stop, the VRAM range shows the inclusive lowest and highest physical bytes written after folding mirrors. It may contain gaps. The unique byte count excludes repeated writes. The nonzero byte count reflects the final contents of those touched bytes. W32 and W8 count individual word and byte stores, including repeats. Zero stores count writes of a zero value. No pixel format or visible image is inferred from these counts.
 
