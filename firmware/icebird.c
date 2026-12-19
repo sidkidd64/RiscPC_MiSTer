@@ -53,8 +53,11 @@ static void video_summary(void)
     }
 }
 
+static void timer_summary(void);
+
 static _Noreturn void stop(const char *why, uint32_t detail)
 {
+    timer_summary();
     video_summary();
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
     fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%u\n",
@@ -206,6 +209,63 @@ static void sync_lines(void)
     arm.event = (arm.event & ~3u) | irq | (pending(bank_f) ? 2u : 0u);
 }
 
+// Diagnostic timebase: 100 interpreter steps per 500 ns timer tick.
+// Deterministic for traces, not a cycle model of SA-110 execution.
+struct countdown {
+    uint16_t reload, count, snapshot;
+    unsigned expiries;
+};
+static struct countdown clocks[2] = {
+    {0xffff, 0xffff, 0, 0}, {0xffff, 0xffff, 0, 0}
+};
+static unsigned timer_accesses;
+
+static void tick_timers(void)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        struct countdown *t = &clocks[i];
+        if (t->count || !t->reload) {
+            --t->count;
+        } else {
+            t->count = t->reload - 1;
+            ++t->expiries;
+            bank_a.status |= i ? IOMD_IRQA_TIMER_1 : IOMD_IRQA_TIMER_0;
+            sync_lines();
+        }
+    }
+}
+
+static void timer_summary(void)
+{
+    if (!timer_accesses) return;
+    for (unsigned i = 0; i < 2; ++i)
+        fprintf(stderr, "T%u reload=%04x count=%04x latch=%04x expiries=%u\n",
+                i, (unsigned)clocks[i].reload, (unsigned)clocks[i].count,
+                (unsigned)clocks[i].snapshot, clocks[i].expiries);
+}
+
+static uint32_t timer_io(uint32_t a, int write, uint8_t value)
+{
+    static const char *const labels[] = {"LOW", "HIGH", "GO", "LAT"};
+    unsigned i = (a >> 4) & 1, part = (a >> 2) & 3;
+    struct countdown *t = &clocks[i];
+    if (write) {
+        switch (part) {
+        case 0: t->reload = (t->reload & 0xff00u) | value; break;
+        case 1: t->reload = (t->reload & 0xffu) | ((unsigned)value << 8); break;
+        case 2: t->count = t->reload - 1; break;
+        case 3: t->snapshot = t->count; break;
+        }
+    } else {
+        if (part > 1) stop("unsupported timer read", a);
+        value = (uint8_t)(t->snapshot >> (8 * part));
+    }
+    if (timer_accesses++ < 24)
+        printf("IOMD %c T%u%s addr=%08x value=%02x pc=%08x\n",
+               write ? 'W' : 'R', i, labels[part], a, (unsigned)value, current);
+    return value;
+}
+
 static int iomd_bank(uint32_t a)
 {
     return (a & 0xffc70000u) == 0x03000000u;
@@ -216,6 +276,7 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     unsigned reg = a & 0x1fc;
     uint8_t value = (uint8_t)data;
     const char *name = NULL;
+    if (reg >= 0x040 && reg <= 0x05c) return timer_io(a, write, value);
     if (reg >= 0x1d0 && reg <= 0x1dc) {
         static const char *const labels[] = {"VIDCUR","VIDEND","VIDSTART","VIDINIT"};
         unsigned slot = (reg - 0x1d0) / 4;
@@ -437,6 +498,7 @@ void debugger_after_instruction(uint32_t pc, uint32_t op) {}
 void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) {}
 int debugger_instruction_hook(uint32_t pc, uint32_t op)
 {
+    if (steps && steps % 100 == 0) tick_timers();
     current = pc;
     last_op = op;
     if (steps < 16) printf("%06u PC=%08x OP=%08x\n", steps, pc, op);
@@ -483,7 +545,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.12 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.13 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     for (int i = 0; i < (self ? 1 : 500); ++i)
         if (arm_exec() != 200) stop("early return", current);
     if (!self) stop("instruction limit", PC);
