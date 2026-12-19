@@ -86,6 +86,29 @@ static void vram_summary(void)
     fprintf(stderr, "VRAM W32=%u W8=%u zero_stores=%u last_pc=%08x\n",
             vram_writes - byte_stores, byte_stores, zero_stores, last_store_pc);
 }
+// One bit per physical 32-bit RAM slot. Byte writes touch their containing slot.
+static uint8_t ram_seen[128 * MIB / 32];
+static unsigned ram_words, ram_w32, ram_w8, ram_zero32, ram_last, ram_pc;
+static void track_store(uint32_t a, uint32_t value, unsigned width)
+{
+    if (a - RAM >= 128 * MIB) {
+        track_vram(a, value, width);
+        return;
+    }
+    unsigned slot = (a - RAM) >> 2;
+    uint8_t bit = 1u << (slot & 7);
+    if (!(ram_seen[slot >> 3] & bit)) {
+        ram_seen[slot >> 3] |= bit;
+        ++ram_words;
+    }
+    if (width == 4) {
+        ++ram_w32;
+        ram_zero32 += value == 0;
+    } else ++ram_w8;
+    ram_last = width == 4 ? a & ~3u : a;
+    ram_pc = current;
+}
+
 static void timer_summary(void);
 
 static _Noreturn void stop(const char *why, uint32_t detail)
@@ -93,6 +116,8 @@ static _Noreturn void stop(const char *why, uint32_t detail)
     if (empty_reads || empty_writes || vram_writes)
         fprintf(stderr, "Memory SIMM1 empty reads=%u writes=%u VRAM writes=%u\n",
                 empty_reads, empty_writes, vram_writes);
+    fprintf(stderr, "RAM W32=%u W8=%u zero32=%u unique_words=%u last_pa=%08x last_pc=%08x\n",
+            ram_w32, ram_w8, ram_zero32, ram_words, ram_last, ram_pc);
     vram_summary();
     timer_summary();
     video_summary();
@@ -591,7 +616,7 @@ void writememfl(uint32_t a, uint32_t v)
     if (iomd_bank(a)) io_access(a, 1, v);
     else {
         *word(a, 1) = v;
-        track_vram(a, v, 4);
+        track_store(a, v, 4);
     }
 }
 uint32_t readmemfb(uint32_t a)
@@ -609,7 +634,7 @@ void writememfb(uint32_t a, uint8_t v)
     if (iomd_bank(a)) io_access(a, 1, v);
     else {
         ((unsigned char *)word(a, 1))[a & 3] = v;
-        track_vram(a, v, 1);
+        track_store(a, v, 1);
     }
 }
 const uint32_t *getpccache(uint32_t a)
@@ -748,13 +773,19 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.18 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.19 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    unsigned prev_writes = 0, prev_words = 0;
     unsigned batches = self ? 1 : limit / 200;
     for (unsigned i = 0; i < batches; ++i) {
         if (arm_exec() != 200) stop("early return", current);
-        if (steps % 1000000 == 0)
-            printf("Progress steps=%u pc=%08x VRAM writes=%u IRQs=%u\n",
-                   steps, current, vram_writes, irq_entries);
+        if (steps == 1000000 || steps == 2000000 || steps % 5000000 == 0) {
+            unsigned writes = ram_w32 + ram_w8;
+            printf("Progress steps=%u pc=%08x VRAM writes=%u IRQs=%u RAM stores=+%u new_words=+%u last_pa=%08x last_pc=%08x\n",
+                   steps, current, vram_writes, irq_entries, writes - prev_writes,
+                   ram_words - prev_words, ram_last, ram_pc);
+            prev_writes = writes;
+            prev_words = ram_words;
+        }
     }
     if (!self) stop("instruction limit", PC);
     if (steps != 200 || PC != 36 || !arm.arch_v4 || main_ram[0] != 42 ||
