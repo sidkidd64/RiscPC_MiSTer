@@ -54,6 +54,38 @@ static void video_summary(void)
 }
 
 static unsigned empty_reads, empty_writes, vram_writes;
+// One bit per physical VRAM byte. Mirrors share the same coverage.
+static uint8_t touched[2 * MIB / 8];
+static unsigned zero_stores, byte_stores, last_store_pc;
+static void track_vram(uint32_t a, uint32_t value, unsigned width)
+{
+    if (a - VRAM >= 16 * MIB) return;
+    unsigned off = (a - VRAM) & (2 * MIB - 1);
+    if (width == 4) off &= ~3u;
+    touched[off >> 3] |= ((1u << width) - 1) << (off & 7);
+    ++vram_writes;
+    zero_stores += value == 0;
+    byte_stores += width == 1;
+    last_store_pc = current;
+}
+
+static void vram_summary(void)
+{
+    if (!vram_writes) return;
+    unsigned lo = 2 * MIB, hi = 0, count = 0, nonzero = 0;
+    const unsigned char *bytes = (const unsigned char *)video;
+    for (unsigned i = 0; i < 2 * MIB; ++i) {
+        if (!(touched[i >> 3] & (1u << (i & 7)))) continue;
+        if (!count) lo = i;
+        hi = i;
+        count++;
+        nonzero += bytes[i] != 0;
+    }
+    fprintf(stderr, "VRAM range=%08x..%08x unique_bytes=%u nonzero_bytes=%u\n",
+            VRAM + lo, VRAM + hi, count, nonzero);
+    fprintf(stderr, "VRAM W32=%u W8=%u zero_stores=%u last_pc=%08x\n",
+            vram_writes - byte_stores, byte_stores, zero_stores, last_store_pc);
+}
 static void timer_summary(void);
 
 static _Noreturn void stop(const char *why, uint32_t detail)
@@ -61,6 +93,7 @@ static _Noreturn void stop(const char *why, uint32_t detail)
     if (empty_reads || empty_writes || vram_writes)
         fprintf(stderr, "Memory SIMM1 empty reads=%u writes=%u VRAM writes=%u\n",
                 empty_reads, empty_writes, vram_writes);
+    vram_summary();
     timer_summary();
     video_summary();
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
@@ -91,7 +124,6 @@ static uint32_t *word(uint32_t a, int writing)
     if (a - RAM < 128 * MIB) return main_ram + (a - RAM) / 4;
     // The 2 MiB VRAM is repeated across a 16 MiB aperture.
     if (a - VRAM < 16 * MIB) {
-        if (writing) ++vram_writes;
         return video + ((a - VRAM) & (2 * MIB - 1)) / 4;
     }
     stop(writing ? "unmapped write" : "unmapped read", a);
@@ -557,7 +589,10 @@ void writememfl(uint32_t a, uint32_t v)
         return;
     }
     if (iomd_bank(a)) io_access(a, 1, v);
-    else *word(a, 1) = v;
+    else {
+        *word(a, 1) = v;
+        track_vram(a, v, 4);
+    }
 }
 uint32_t readmemfb(uint32_t a)
 {
@@ -572,7 +607,10 @@ void writememfb(uint32_t a, uint8_t v)
     a = physical(a, 2);
     if (empty_simm(a, 1, 8)) return;
     if (iomd_bank(a)) io_access(a, 1, v);
-    else ((unsigned char *)word(a, 1))[a & 3] = v;
+    else {
+        ((unsigned char *)word(a, 1))[a & 3] = v;
+        track_vram(a, v, 1);
+    }
 }
 const uint32_t *getpccache(uint32_t a)
 {
@@ -687,8 +725,16 @@ int main(int argc, char **argv)
         0xee105f10,             // MRC p15,0,r5,c0,c0,0
         0xeafffffe              // spin
     };
-    if (argc != 2) { fprintf(stderr, "Usage: %s --selftest | ROM\n", argv[0]); return 1; }
-    int self = !strcmp(argv[1], "--selftest");
+    int self = argc == 2 && !strcmp(argv[1], "--selftest");
+    unsigned long limit = 10000000;
+    if (argc == 3 && strcmp(argv[1], "--selftest") && argv[2][0] &&
+        strspn(argv[2], "0123456789") == strlen(argv[2]))
+        limit = strtoul(argv[2], NULL, 10);
+    else if (argc != 2) limit = 0;
+    if (!limit || limit > 100000000 || limit % 200) {
+        fprintf(stderr, "Usage: %s --selftest | ROM [steps (200..100000000 in multiples of 200)]\n", argv[0]);
+        return 1;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
     image = calloc(1, ROM_WINDOW);
     main_ram = calloc(1, 128*MIB);
@@ -702,9 +748,14 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.17 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
-    for (int i = 0; i < (self ? 1 : 500); ++i)
+    puts("Icebird v0.0.18 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    unsigned batches = self ? 1 : limit / 200;
+    for (unsigned i = 0; i < batches; ++i) {
         if (arm_exec() != 200) stop("early return", current);
+        if (steps % 1000000 == 0)
+            printf("Progress steps=%u pc=%08x VRAM writes=%u IRQs=%u\n",
+                   steps, current, vram_writes, irq_entries);
+    }
     if (!self) stop("instruction limit", PC);
     if (steps != 200 || PC != 36 || !arm.arch_v4 || main_ram[0] != 42 ||
         video[0] != 42 || arm.reg[4] != 42 || arm.reg[5] != 0x4401a102)
