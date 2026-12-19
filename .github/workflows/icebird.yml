@@ -1,4 +1,4 @@
-name: Icebird v0.0.9 SA-110 reset tracer
+name: Icebird v0.0.10 SA-110 reset tracer
 on:
   push:
     paths:
@@ -222,8 +222,37 @@ jobs:
           grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
           grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
           grep -q 'STOP unsupported IOMD read detail=032001fc' dma.log
+      - name: Replay IOMD setup at 0x15594 and verify independent control latches
+        run: |
+          python3 - <<'PY'
+          import struct
+          rom = bytearray(4 << 20)
+          def put(addr, words):
+              struct.pack_into('<%dI' % len(words), rom, addr, *words)
+          put(0, [0xe59fc004, 0xe59f1004, 0xe59ff004, 0x03200000, 0x123456ab, 0x15590])
+          code = [
+              0xe3a00002, 0xe5cc0080, 0xe5cc0084,  # ROMCR0/1
+              0xe3a00041, 0xe5cc008c,              # VREFCR
+              0xe3a00014, 0xe5cc00c4,              # observed STRB at 0x155a8
+              0xe58c10c8, 0xe3a02035, 0xe5cc20cc]  # synthetic word and byte stores
+          for reg, expected in [(0xc4,0x14),(0xc8,0xab),(0xcc,0x35),(0x8c,0x41)]:
+              for load in (0xe59c3000, 0xe5dc3000):
+                  code.extend([load | reg, 0xe3530000 | expected, 0x1afffffe])
+          code.append(0xe59c31fc)  # deliberate unsupported read
+          put(0x15590, code)
+          with open('timing.img','wb') as f:
+              f.write(rom)
+          PY
+          rc=0
+          qemu-arm -cpu cortex-a9 dist/icebird timing.img > timing.log 2>&1 || rc=$?
+          cat timing.log
+          test "$rc" = 3
+          grep -q 'IOMD W IOTCR addr=032000c4 value=14 pc=000155a8' timing.log
+          grep -q 'IOMD R ECTCR addr=032000c8 value=ab' timing.log
+          grep -q 'IOMD R DMAEXT addr=032000cc value=35' timing.log
+          grep -q 'STOP unsupported IOMD read detail=032001fc' timing.log
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.9-armv7
+          name: icebird-v0.0.10-armv7
           path: dist/
           if-no-files-found: error
