@@ -83,11 +83,35 @@ def fixture(star=True):
     write(0x14, 8)
     code.append(0xe5d01014)
     expect(1, 0)
+    # The first flyback is over. Keep a separate CURSCUR until the next edge.
+    write(0x1e0, 0x78)
+    load(1, 0xe0000007)
+    code.extend([0xe58011c0, 0xe59011c0])
+    expect(1, 7)
+    load(1, 0xe0000041)
+    code.extend([0xe58011c4, 0xe59011c4])
+    expect(1, 0x41)
+    # Replay STR r0,[r12,#0x1c4] with the observed SIMM0 address.
+    code.append(0xe1a0c000)
+    load(0, 0x10003800)
+    code.extend([0xe58c01c4, 0xe59c11c4, 0xe1510000, 0x1afffffe])
+    code.extend([0xe1a04000, 0xe1a0000c, 0xe59011c0])
+    expect(1, 7)
+    for offset, value in [(0, 0xe4), (4, 0xc0000000), (8, 1)]:
+        load(1, value)
+        code.append(0xe5841000 | offset)
+    for value in (0x500000ff, 0x6000ff00, 0x70ff0000,
+                  0x86000003, 0x96000001, 0x97000003):
+        load(1, value)
+        code.append(0xe5831000)
     # Poll the next IOCR pulse and ensure the IRQ survives its falling edge.
     code.extend([0xe5d01000, 0xe3110080, 0x0afffffc,
                  0xe5d01000, 0xe3110080, 0x1afffffc, 0xe5d01014])
     expect(1, 8)
-    code.append(0xe59021fc)  # deliberate unsupported register
+    code.extend([0xe59011c0, 0xe1510004, 0x1afffffe])  # CURSCUR == r4
+    code.extend([0xe59011c4, 0xe1510004, 0x1afffffe])  # CURSINIT unchanged
+    code.extend([0xef0600c7, 0xef0400e1])  # XWimp_Poll and Wimp_PollIdle
+    code.append(0xe59021c8)  # adjacent register unsupported on Risc PC
     struct.pack_into('<%dI' % len(code), rom, 0x100, *code)
     return rom
 
@@ -120,7 +144,18 @@ with tempfile.TemporaryDirectory() as work:
         assert 'Desktop prompt_step=2000000 read=24/24 pending=0 cancelled=0' in log
         assert 'Desktop OS_CLI=1 OS_Byte19=0 Wimp_ReportError=0 flybacks=2' in log
         assert log.count('Desktop make=') == 8
-        assert 'STOP unsupported IOMD read detail=032001fc' in log
+        assert 'IOMD W CURSINIT addr=032001c4 latched=10003800' in log
+        assert 'Cursor CURSINIT=10003800 CURSCUR=10003800 reloads=1' in log
+        assert 'BMP cursor addr=10003800 x=3 y=1 height=2 pixels=5' in log
+        assert 'STOP unsupported IOMD read detail=032001c8' in log
+        assert log.count('BMP checkpoint steps=') == 2  # typed + first poll
+        frame = (root / 'guest-poll.bmp').read_bytes()
+        assert frame == (root / 'guest.bmp').read_bytes()
+        row = frame[-3840:-1920]
+        assert row[9:21] == bytes.fromhex('000000 0000ff 00ff00 ff0000')
+        assert row[102:105] == bytes.fromhex('ff0000')  # rightmost cursor pixel
+        assert frame[-5760+9:-5760+12] == bytes.fromhex('0000ff')
         assert typed.read_bytes()[-1920:-1914] == b'\xff'*3 + b'\0'*3
         assert (root / 'guest.bmp').read_bytes()[-1920:-1914] == b'\xff'*6
+    print('PASS: cursor DMA readback, flyback reload, transparency, palette and first poll BMP')
     print('PASS: prompt gating, ACK priority, 24 PS/2 bytes via IRQ, pre-Return BMP and flyback')

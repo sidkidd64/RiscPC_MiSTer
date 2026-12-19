@@ -33,9 +33,13 @@ static struct {
     unsigned long long writes, colours, controls;
 } display;
 
-// Register latches only. No DMA transfers or timer events.
+// Video address latches and a frame-level cursor DMA model.
 static uint32_t video_addr[4];
 static uint8_t video_ctrl;
+static struct {
+    uint32_t addr, init;
+    unsigned accesses, reloads;
+} cursor;
 
 // Optional one-shot CLI automation. The guest still handles each IRQ and SWI.
 static const uint8_t desktop_keys[] = {0x23,0x24,0x1b,0x42,0x2c,0x44,0x4d,0x5a};
@@ -44,6 +48,54 @@ static struct {
     unsigned enabled, matches, started, cancelled, pending, consumed, next;
     unsigned cli, wait_sync, errors;
 } desktop;
+
+// VIDC20 pointer data is independent of the indexed framebuffer. Use the
+// frame address without issuing guest reads or advancing any DMA register.
+struct cursor_view {
+    const uint8_t *shape;
+    int x, y, height;
+};
+
+static struct cursor_view cursor_view(void)
+{
+    struct cursor_view v = {0};
+    if (!(video_ctrl & 0x20) || !cursor.addr || !display.raw[0x86] ||
+        !display.raw[0x96] || !display.raw[0x97]) return v;
+    v.x = (int)(display.raw[0x86] & 0x3fff) - (int)(display.raw[0x83] & 0x3ffe);
+    int top = display.raw[0x96] & 0x1fff;
+    v.y = top - (int)(display.raw[0x93] & 0x1fff);
+    v.height = (int)(display.raw[0x97] & 0x1fff) - top;
+    if (v.height <= 1) return v;
+    unsigned size = 8u * v.height;
+    uint32_t a = cursor.addr;
+    if (a - RAM <= 128*MIB - size)
+        v.shape = (const uint8_t *)main_ram + (a - RAM);
+    else if (a - VRAM < 16*MIB) {
+        unsigned offset = (a - VRAM) & (2*MIB - 1);
+        if (offset <= 2*MIB - size) v.shape = (const uint8_t *)video + offset;
+    }
+    if (!v.shape) fprintf(stderr, "BMP cursor skipped addr=%08x bytes=%u\n", a, size);
+    return v;
+}
+
+static unsigned draw_cursor_row(struct cursor_view v, uint8_t *row, unsigned w, int y)
+{
+    int line = y - v.y;
+    if (!v.shape || line < 0 || line >= v.height) return 0;
+    const uint8_t *src = v.shape + 8*line;
+    unsigned pixels = 0;
+    for (int x = 0; x < 32; ++x) {
+        unsigned dest = (unsigned)(x + v.x);
+        unsigned colour = (src[x/4] >> (2*(x%4))) & 3;
+        if (!colour || dest >= w) continue;
+        uint32_t rgb = display.raw[0x40 + 0x10*colour];
+        row[3*dest] = rgb >> 16;
+        row[3*dest+1] = rgb >> 8;
+        row[3*dest+2] = rgb;
+        ++pixels;
+    }
+    return pixels;
+}
 
 // Diagnostic snapshot of linear indexed VRAM, independent of DMA timing.
 static void preview(const char *path)
@@ -75,7 +127,8 @@ static void preview(const char *path)
     const unsigned char *src = (const unsigned char *)video + offset;
     const char *mono = getenv("ICEBIRD_MONO");
     int raw = bpp == 1 && mono && !strcmp(mono, "1");
-    unsigned nonzero_idx = 0, lit = 0;
+    struct cursor_view pointer = raw ? (struct cursor_view){0} : cursor_view();
+    unsigned nonzero_idx = 0, lit = 0, pointer_pixels = 0;
     uint8_t row[3*2048] = {0};
     for (unsigned y = h; ok && y--;) {
         for (unsigned x = 0; x < w; ++x) {
@@ -89,6 +142,7 @@ static void preview(const char *path)
             row[3*x+1] = rgb >> 8;
             row[3*x+2] = rgb;
         }
+        if (pointer.shape) pointer_pixels += draw_cursor_row(pointer, row, w, (int)y);
         ok = fwrite(row, 1, stride, f) == stride;
     }
     if (fclose(f) || !ok) fprintf(stderr, "BMP incomplete: %s\n", path);
@@ -97,6 +151,9 @@ static void preview(const char *path)
         fprintf(stderr, "BMP source_bytes=%u nonzero_indices=%u palette_lit=%u pal0=%06x pal1=%06x mono=%d\n",
                 w*h*bpp/8, nonzero_idx, lit, display.palette[0] & 0xffffffu,
                 display.palette[1] & 0xffffffu, raw);
+        if (pointer.shape)
+            fprintf(stderr, "BMP cursor addr=%08x x=%d y=%d height=%d pixels=%u\n",
+                    cursor.addr, pointer.x, pointer.y, pointer.height, pointer_pixels);
     }
 }
 
@@ -262,6 +319,9 @@ static _Noreturn void stop(const char *why, uint32_t detail)
     sound_summary();
     desktop_summary();
     video_summary();
+    if (cursor.accesses)
+        fprintf(stderr, "Cursor CURSINIT=%08x CURSCUR=%08x reloads=%u\n",
+                cursor.init, cursor.addr, cursor.reloads);
     if (display.writes) preview(getenv("ICEBIRD_BMP"));
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
     fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%u\n",
@@ -737,6 +797,10 @@ static void tick_timers(void)
             frame_ticks = 0;
             ++frame_edges;
             flyback = 1;
+            if (video_ctrl & 0x20) {
+                cursor.addr = cursor.init;
+                ++cursor.reloads;
+            }
             bank_a.status |= IOMD_IRQA_FLYBACK;
             sync_lines();
         } else if (frame_ticks == 2000) {
@@ -815,6 +879,15 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     if (reg == 4 || reg == 8) return keyboard_io(reg, write, value);
     if (reg >= 0x040 && reg <= 0x05c) return timer_io(a, write, value);
     if (reg >= 0x180 && reg <= 0x194) return sound_io(reg, write, data);
+    // IOMD specification, fig. 4.9b. Separate 29-bit read/write latches.
+    if (reg == 0x1c0 || reg == 0x1c4) {
+        uint32_t *latch = reg == 0x1c4 ? &cursor.init : &cursor.addr;
+        if (write) *latch = data & 0x1fffffffu;
+        if (cursor.accesses++ < 12)
+            printf("IOMD %c %s addr=%08x latched=%08x pc=%08x\n", write ? 'W' : 'R',
+                   reg == 0x1c4 ? "CURSINIT" : "CURSCUR", a, *latch, current);
+        return *latch;
+    }
     if (reg >= 0x1d0 && reg <= 0x1dc) {
         static const char *const labels[] = {"VIDCUR","VIDEND","VIDSTART","VIDINIT"};
         unsigned slot = (reg - 0x1d0) / 4;
@@ -1430,6 +1503,9 @@ int opSWI(uint32_t op)
     }
     if (name)
         printf("Wimp_%s first call pc=%08x steps=%u\n", name, current, steps);
+    if (desktop.consumed > RETURN_MAKE && (number == 0x400c7 || number == 0x400e1) &&
+        wimp_poll + wimp_idle == 1)
+        checkpoint("poll");
     if (++swi_entries == 1) {
         first_swi_resume = current + 4;
         first_swi_mode = arm.mode;
@@ -1558,7 +1634,7 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.35 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.36 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     const char *autostart = getenv("ICEBIRD_DESKTOP");
     desktop.enabled = !self && autostart && !strcmp(autostart, "1");
     if (desktop.enabled) puts("Desktop waiting for 640x256 Supervisor prompt");

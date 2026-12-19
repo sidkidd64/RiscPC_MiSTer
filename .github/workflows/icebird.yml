@@ -1,4 +1,4 @@
-name: Icebird v0.0.35 SA-110 reset tracer
+name: Icebird v0.0.36 SA-110 reset tracer
 on:
   push:
     paths:
@@ -1366,7 +1366,7 @@ jobs:
           grep -q '^Wimp calls Initialise=1 Poll=2 PollIdle=1$' wimp.log
           grep -q '^SWI entries=7 first_resume_seen=1' wimp.log
           grep -q '^STOP unmapped write detail=00009d00 pc=03809d34' wimp.log
-      - name: Check Supervisor prompt detection, PS/2 IRQs, typed BMP and flyback
+      - name: Check PS/2 input, cursor DMA, flyback and first Wimp poll image
         run: python3 firmware/test_desktop.py qemu-arm -cpu cortex-a9 dist/icebird
       - name: Run 500 million instructions and compare four checkpoints and the final BMP
         run: |
@@ -1393,6 +1393,6 @@ jobs:
           echo 'PASS: four BMP checkpoints and final frame match at 500M'
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.35-armv7
+          name: icebird-v0.0.36-armv7
           path: dist/
           if-no-files-found: error

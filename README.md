@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.35 — SA-110 reset tracer
+## v0.0.36 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.35-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.36-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -26,6 +26,14 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
 
+### Cursor DMA during Desktop startup
+
+On MiSTer v0.0.35 echoed the Desktop command at the Supervisor prompt. The ROM read Return at step 170,402,343, called OS_CLI and first entered Wimp_Initialise at step 174,148,305. Before any observed Wimp poll, STR r0,[r12,#0x1C4] at PC 0x038150E4 wrote 0x10003800 to CURSINIT and stopped the run at step 174,402,459. The pending keyboard byte belonged to the release of Return.
+
+The [IOMD functional specification](https://bitsavers.computerhistory.org/components/arm/IOMD_Functional_Specification_199406.pdf#page=14) defines two 29-bit read/write cursor addresses. Icebird copies CURSINIT (0x032001C4) to CURSCUR (0x032001C0) on each simulated flyback when VIDCR bit 5 is set. This frame-level model does not advance CURSCUR per DMA burst or generate a separate interrupt.
+
+The BMP exporter overlays the [VIDC20 pointer](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/vidc20.c) using signed screen coordinates and the three cursor colours. Each row has 32 two-bit pixels, with zero transparent. The shape must fit in contiguous simulated SIMM0 or VRAM. A hidden or invalid pointer leaves the indexed image unchanged. Pixel counts still describe the framebuffer before the overlay. Raw monochrome previews omit the pointer.
+
 ### Start Desktop from the Supervisor prompt
 
 The v0.0.34 MiSTer run displayed the RISC OS Supervisor prompt by 200 million steps. All four images from 200 to 500 million matched. The guest continued servicing interrupts and made no observed direct Wimp initialisation or poll calls.
@@ -33,7 +41,7 @@ The v0.0.34 MiSTer run displayed the RISC OS Supervisor prompt by 200 million st
 To request one [Desktop command](https://www.riscos.com/support/developers/prm/wimp.html) from the guest, use a fresh BMP name and the same local ROM as before.
 
 ```sh
-ICEBIRD_DESKTOP=1 ICEBIRD_SHOTS=1 ICEBIRD_BMP=/media/fat/icebird35.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 500000000
+ICEBIRD_DESKTOP=1 ICEBIRD_SHOTS=1 ICEBIRD_BMP=/media/fat/icebird36.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 500000000
 ```
 
 With `ICEBIRD_DESKTOP=1`, Icebird samples the observed 640×256 1 bpp layout once per million steps. It looks for ten occupied character cells at row 40 and a lone star at row 56, measuring rows in pixels from the top of VRAM. It requires two consecutive matches, an enabled keyboard, unmasked receive interrupts and no previous Wimp initialisation or polling. Other fonts, resolutions or prompt positions can leave it waiting. Without this option the normal reset trace is unchanged.
@@ -42,11 +50,12 @@ Icebird sends `desktop` and Return once through the [PS/2 keyboard](https://gith
 
 After the guest reads the Return make code, the test supplies an approximate 50 Hz flyback even on a static screen. Each rising edge latches IRQ A bit 3 until acknowledged. IOCR bit 7 stays high for 1 ms of diagnostic time. This approximates the [RPCEmu frame event](https://github.com/andrewtimmins/rpcemu-extended/blob/94f7c9aed4af04a4b26bcb47e181da1e5480ef57/src/vidc20.c) independently of the programmed video mode.
 
-- Check `icebird35-typed.bmp` for the text echoed immediately before Return. This image uses the same optional checkpoint settings and exclusive file creation as the numbered images.
+- Check `icebird36-typed.bmp` for the text echoed immediately before Return. This image uses the same optional checkpoint settings and exclusive file creation as the numbered images.
 - `read=24/24` confirms receipt of the eight key presses and releases. The guest can dispatch the command before the last two release bytes arrive.
+- With checkpoints enabled, the first direct Wimp_Poll or Wimp_PollIdle after Return also requests `icebird36-poll.bmp`. Compare it with the final image. Entry into a SWI alone cannot confirm a successful desktop boot.
 - The tracer logs the first direct OS_CLI, OS_Byte 19 (wait for vsync) and Wimp_ReportError calls after Return. Compare the Wimp summary, later images and STOP line to determine how far the desktop got.
 
-The QEMU test in `firmware/test_desktop.py` generates an ARM fixture with a simulated prompt and checks the IRQ handler, receive parity, reply ordering, image timing and flyback. A real desktop boot still requires testing with a locally held OS ROM.
+The QEMU test in `firmware/test_desktop.py` generates an ARM fixture with a simulated prompt and checks the IRQ handler, receive parity, reply ordering, image timing, cursor registers, flyback reload and overlay colours. A real desktop boot still requires testing with a locally held OS ROM.
 
 ### First visible boot text and longer traces
 
@@ -190,7 +199,7 @@ To request a local BMP at the diagnostic stop, choose an unused filename:
 ICEBIRD_BMP=/media/fat/icebird23.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 100000000
 ```
 
-The optional preview uses VIDINIT, display bounds and palette for tightly packed linear 1/2/4/8 bpp VRAM up to 2048 pixels per axis. The export skips unsupported modes or wrapping buffers and never replaces an existing file. It omits DMA timing, blanking, cursor, border and aspect correction. It may show memory even when video output is disabled. Keep previews local. Report the first NET line and the final VIDC20, BMP and STOP lines.
+The optional preview uses VIDINIT, display bounds and palette for tightly packed linear 1/2/4/8 bpp VRAM up to 2048 pixels per axis. The export skips unsupported modes or wrapping buffers and never replaces an existing file. It omits per-transfer DMA timing, blanking, border and aspect correction. It may show memory even when video output is disabled. Keep previews local. Report the first NET line and the final VIDC20, BMP and STOP lines.
 
 ### StrongARM Risc PC Super I/O configuration
 
