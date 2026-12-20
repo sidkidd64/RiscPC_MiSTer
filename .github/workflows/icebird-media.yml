@@ -4,6 +4,8 @@ on:
     paths:
       - '.github/workflows/icebird-media.yml'
       - 'firmware/archives.py'
+      - 'firmware/bootdisc.py'
+      - 'firmware/adfs.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,3 +27,11 @@ jobs:
       - name: Check RISC OS archives for compatibility without publishing files
         shell: pwsh
         run: .\runtime\python.exe firmware\archives.py
+      - name: Build and verify a personal ADFS image in a temporary directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path Setup
+          Move-Item runtime Setup/runtime
+          Copy-Item firmware/adfs.py,firmware/archives.py,firmware/bootdisc.py Setup/
+          Add-Content -Encoding ascii Setup/runtime/python314._pth "`n.."
+          .\Setup\runtime\python.exe Setup/bootdisc.py --test
