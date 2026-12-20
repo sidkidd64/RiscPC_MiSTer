@@ -7,6 +7,8 @@ module test_link;
     reg input_blocked = 0, force_stall = 0;
     reg [18:0] pixel_addr = 0;
     wire [23:0] pixel;
+    wire [15:0] pcm_left, pcm_right;
+    wire [2:0] kbd_leds, kbd_led_use;
     wire live, rd, wr, indexed, vga;
     wire [28:0] addr;
     wire [7:0] burst;
@@ -75,7 +77,7 @@ module test_link;
             if (wr) begin
                 if (burst !== 1) $fatal(1,"unexpected write burst");
                 if (pa === 32'h34000000) begin
-                    if (wdata[63:32] !== 32'h52504344 || head < 0)
+                    if (wdata[63:32] !== 32'h52504345 || head < 0)
                         $fatal(1,"unexpected heartbeat %h",wdata);
                     if (heartbeats && tick === wdata[31:24]) $fatal(1,"stale heartbeat");
                     tick <= wdata[31:24];

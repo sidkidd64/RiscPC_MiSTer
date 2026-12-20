@@ -3,6 +3,7 @@
 static void mmu_selftest(void)
 {
 #define MMU_CHECK(c) do { if (!(c)) fatal("MMU self-test failed: %s\n", #c); } while (0)
+    const unsigned long long before = steps;
     const uint32_t va = 0x03800000, l1 = RAM + 4 * (va >> 20);
     const uint32_t l2 = RAM + 0x4000, data = RAM + 0xa000;
     mem_set_privilege(1);
@@ -50,6 +51,30 @@ static void mmu_selftest(void)
     mem_set_privilege(1);
     MMU_CHECK(arm_exec() == 200 && pccache == (va + 1024) >> 10);
 
+    // Hot scalar accesses and a full STM/LDM must share the same AP tags.
+    // The base is in the register list. SA-110 stores the old base, then
+    // writes back. Loading the base register overrides early writeback.
+    const uint32_t slot = va + 64;
+    rpc_write32(slot, 0x12345678);
+    rpc_write8(slot + 1, 0xbe);
+    MMU_CHECK(rpc_read32(slot) == 0x1234be78 && rpc_read8(slot + 1) == 0xbe);
+    arm.reg[0] = 27; arm.reg[2] = slot; arm.reg[9] = 83;
+    MMU_CHECK(rpc_multiple(0xe8a20205, slot, slot + 12));
+    MMU_CHECK(arm.reg[2] == slot + 12 && rpc_read32(slot + 4) == slot);
+    arm.reg[0] = arm.reg[9] = 0;
+    MMU_CHECK(rpc_multiple(0xe8b20205, slot, slot + 12));
+    MMU_CHECK(arm.reg[2] == slot && arm.reg[0] == 27 && arm.reg[9] == 83);
+    MMU_CHECK(!rpc_multiple(0xe8820003, va + 1020, 0)); // crosses AP boundary
+    mem_set_privilege(0);
+    MMU_CHECK(!rpc_scalar(slot, 1) && !rpc_scalar(slot, 2));
+    mem_set_privilege(1);
+    MMU_CHECK(arm_exec() == 200 && pccache == (va + 1024) >> 10);
+
+    // L2 is marked as a translation table, even when its write map is hot.
+    rpc_write32(l2 + 512, 0); // invalidates its old tag
+    rpc_write32(l2 + 512, 0); // refill before a walk marks this page
+    MMU_CHECK(arm_exec() == 200 && pccache == (va + 1024) >> 10);
+    MMU_CHECK(!rpc_scalar(l2, 2));
     arm.reg[0] = 0xff2;
     arm.reg[1] = 0;
     arm_store_multiple(0xe8820003, l2, 0); // STMIA r2,{r0,r1}
@@ -62,6 +87,9 @@ static void mmu_selftest(void)
     mem_write32(VRAM + 2*MIB, MIB | 0xff2);
     MMU_CHECK(*getpccache(va) == 43);
 
+    MMU_CHECK(!rpc_scalar(VRAM + 2*MIB, 2));
+    MMU_CHECK(!rpc_batch.done && steps == before + 1000);
+    puts("PASS: live scalar and ARM block transfers, writeback and RAM guards");
     cp15_write(0xee030f10, 0);
     MMU_CHECK(!mappings[0][0].tag && physical(va, PEEK) == UINT32_MAX);
     cp15_write(0xee010f10, 0x70);

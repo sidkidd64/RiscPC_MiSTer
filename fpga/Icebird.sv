@@ -39,9 +39,7 @@ assign HDMI_FREEZE = 0;
 assign HDMI_BLACKOUT = 0;
 assign HDMI_BOB_DEINT = 0;
 
-assign AUDIO_S = 0;
-assign AUDIO_L = 0;
-assign AUDIO_R = 0;
+assign AUDIO_S = 1'b1;
 assign AUDIO_MIX = 0;
 
 assign LED_DISK = 0;
@@ -55,13 +53,14 @@ localparam CONF_STR = {
     "-,StrongARM SA-110;",
     "O[5],Source,Auto,Test Only;",
     "O[6],USB input,On,Off;",
+    "O[7],Sound,On,Muted;",
     "O[2:1],Pattern,Test Card,Colour Bars,Grid,Greyscale;",
     "O[3],Sweep,Run,Pause;",
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "T[0],Restart Sweep;",
     "v,0;",
-    "V,v0.0.44"
+    "V,v0.0.45"
 };
 
 wire clk_sys;
@@ -69,6 +68,10 @@ wire [127:0] status;
 wire [1:0] buttons;
 wire [10:0] ps2_key;
 wire [24:0] ps2_mouse;
+wire [2:0] kbd_leds, kbd_led_use;
+wire [15:0] pcm_left, pcm_right;
+assign AUDIO_L = (status[5] || status[7]) ? 16'd0 : pcm_left;
+assign AUDIO_R = (status[5] || status[7]) ? 16'd0 : pcm_right;
 (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED" *)
 reg [1:0] osd_pipe = 2'b11;
 always @(posedge clk_sys) osd_pipe <= {osd_pipe[0],OSD_STATUS};
@@ -84,7 +87,7 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io (
     .buttons(buttons), .status(status), .status_menumask(16'd0),
     .status_set(1'b0), .status_in(128'd0), .ioctl_wait(1'b0),
     .ioctl_upload_req(1'b0), .sd_rd(1'b0), .sd_wr(1'b0),
-    .info_req(1'b0), .ps2_kbd_led_use(3'd0),
+    .info_req(1'b0), .ps2_kbd_led_use(kbd_led_use), .ps2_kbd_led_status(kbd_leds),
     .new_vmode(1'b0), .video_rotated(1'b0)
 );
 
@@ -108,6 +111,8 @@ icebird_link link (
     .clk(clk_sys), .reset(reset_pipe[1]), .vblank(vblank),
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
+    .kbd_leds(kbd_leds), .kbd_led_use(kbd_led_use),
+    .pcm_left(pcm_left), .pcm_right(pcm_right),
     .pixel_addr(pixel_addr), .pixel(pixel), .live(live), .indexed(indexed), .vga(vga),
     .addr(DDRAM_ADDR), .burst(DDRAM_BURSTCNT), .busy(DDRAM_BUSY),
     .rd(DDRAM_RD), .wr(DDRAM_WE), .wdata(DDRAM_DIN),

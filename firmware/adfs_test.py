@@ -61,6 +61,22 @@ class DiscTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             image.add_file('apps/!app/!RUN', b'')
 
+    def test_empty_files(self):
+        image = adfs.Image()
+        image.add_file('Blank1', b'')
+        image.add_file('Blank2', b'')
+        entries = image.write(self.path)
+        for n in ('Blank1', 'Blank2'):
+            self.assertEqual(entries[n][3], b'')
+        # Check the on-disc indirect addresses independently of verify().
+        with open(self.path, 'rb') as f:
+            f.seek(adfs.MAP_START * adfs.SECTOR + 2 * adfs.MAP_BYTES)
+            directory = f.read(2048)
+        for index, name in ((2, b'Blank1'), (3, b'Blank2')):
+            offset = 5 + 26 * index
+            self.assertEqual(directory[offset:offset+6], name)
+            self.assertEqual(directory[offset+22:offset+25], b'\x01\x00\x00')
+
     def test_refuse_invalid_paths(self):
         for name in ('/host', '../escape', 'a//b', 'elevenchars', 'A:/x'):
             with self.subTest(name=name), self.assertRaises(ValueError):

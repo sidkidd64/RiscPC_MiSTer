@@ -4,6 +4,75 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.45 — Two ADFS drives, German keyboard, stereo sound
+
+[Build the DE10-Nano package](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Test the Windows installer](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-media.yml)
+
+This experimental core targets the original DE10-Nano and the English RISC OS 3.70 ROM. It combines an SA-110 interpreter on the HPS, 128 MiB of RAM and 2 MiB of VRAM with MiSTer video, input and sound. The local test card has a pixel-art redraw of the green acorn and the RiscPC case badge. The F12 menu keeps the Icebird Edition scroll.
+
+### Windows setup
+
+1. Unzip the entire package on your Windows x64 PC in a new writable folder. Keep the **Setup** subfolder next to **RiscPC-Setup.cmd**. No installation of Quartus or Python is needed.
+2. Run **RiscPC-Setup.cmd**. Review the download terms and type **j** to build your personal **HD4.hdf**. The script downloads the original archives, checks their SHA-256 digests and creates a new 128 MiB FileCore disc named **Icebird**. It reads back both maps, the directories and every file with its load and execution addresses. It refuses to overwrite an existing image. The ROM stays separate. Never upload your ROM or personal disc to the repository.
+3. Stop the previous sender and back up your files. Copy these items to the SD card. Use a copy of your own trusted BINARY RISC OS 3.70 ROM and make backups of both disc images before testing. Only the first drive accepts writes.
+
+| File | Destination on MiSTer |
+| --- | --- |
+| RiscPC.rbf | `/media/fat/_Computer/RiscPC.rbf` |
+| riscpc-desktop and RiscPC.sh | `/media/fat/` |
+| HD4.hdf and your RISCOS.ROM | `/media/fat/games/RiscPC/` |
+| Optional second hard disc, e.g. Demos.hdf | `/media/fat/games/RiscPC/` |
+
+### Starting and stopping
+
+Reload **Computer → RiscPC**, check **V0.0.45** on the test card, then choose **Source → Auto**, **USB input → On** and **Sound → On** in F12. Close the menu. Start with low speaker volume. In an SSH session as root, run the tests and then start the desktop.
+
+```sh
+sh /media/fat/RiscPC.sh --selftest &&
+sh /media/fat/RiscPC.sh --sound-test &&
+sh /media/fat/RiscPC.sh
+```
+
+The two-second colour chart test plays 500 Hz on the left and 1 kHz on the right. It exercises synthetic DMA without the ROM. Normal startup uses **only guest sound**. Look for the RPC45 heartbeat, IDE :4 commands, a VGA desktop and rising PCM_nonzero if the guest plays sound. Try saving a file from !Edit to **ADFS::Icebird.$.Documents**. Shut down from RISC OS and wait for confirmation before pressing **Ctrl+C** in SSH. Wait for the process to finish before changing cores, unplugging storage or starting another session. Reboot and check that the file can be opened.
+
+For a second drive, start with the following command instead. Use quotes around paths containing spaces. Omit the argument on the next launch to detach the disc.
+
+```sh
+sh /media/fat/RiscPC.sh Demos.hdf
+```
+
+Drive **:4** is read/write and **:5** is read-only. Choose the second image at startup. There is no live hot-swap. Use trusted raw ADFS hard-disc images with 512-byte sectors, 1–16 heads and a valid FileCore boot block, optionally with a 512-byte prefix. Compressed archives, host directories and floppy images cannot be mounted this way. The guest ROM decides which filesystem versions and sizes it can read. A demo may require a different screen mode, CPU speed or write access. Copy such a demo to :4 before trying it.
+
+### What the installer supplies
+
+- **$.!Boot** from [Universal Boot](https://www.riscos.com/ftp_space/generic/uniboot/index.htm) provides the disc-based startup files for your existing ROM. Review the [personal download conditions](https://www.riscos.com/ftp_space/370/index.htm).
+- **$.Apps.!StrongED** and **!StrED_cfg** from [StrongED](https://stronged.iconbar.com/) 4.70a22 include a selection of editing modes. Some optional modes, tools and fonts exceed the 10-character names or 77 entries per directory supported here. The original ZIP remains in Setup.
+- **$.Tools.!SparkFS** comes from [David Pilling's full 1.46 distribution](https://www.davidpilling.com/wiki/index.php/SparkFS). Open the Tools folder and double-click !SparkFS. Actual application and module compatibility needs testing in the guest.
+- For manual installation place trusted RISC OS ZIPs in **Setup** as **StrongED.zip**, **SparkFS.zip** and **UniBoot.zip**. These local overrides are checked for structure and CRC but bypass the automatic download hashes. Keep the archives intact to retain ARC0 metadata. The Windows runtime is the [CPython 3.14.9 embedded package](https://www.python.org/downloads/release/python-3149/) with its licence in Setup/runtime.
+- For a minimal offline test, copy **Fallback/Blank.hdf** as **HD4.hdf** only if you have no existing HD4.hdf. This disc contains a short Desktop boot command and empty folders. The full installation is only created on your computer.
+
+### Diagnostics
+
+| Argument to `sh /media/fat/RiscPC.sh` | Function |
+| --- | --- |
+| `--check-ide Demos.hdf` | Verify both boot blocks through the emulated PIO data port without issuing a sector write |
+| `--no-boot` | Keep :4 mounted but skip its !Boot startup sequence |
+| `--rom-only` | Boot without either drive |
+| `--uk` | Pass raw UK scan codes to the guest, useful for games and guest keyboard drivers |
+| `--colours` | Run the VGA chart until Ctrl+C |
+
+The launcher copies the sender into a unique temporary directory for each run. Its direct command line is `riscpc-desktop [--uk] [--mono] [--hd4 FILE [--hd5 FILE] [--no-boot]] ROM`. The optional **riscpc-live** is a separate RGB565 animation.
+
+The default DE adapter maps physical ISO QWERTZ keys for a UK guest. Test **Yy Zz ÄÖÜ äöü ß @ [] {}** and Caps Lock in !Edit. Symbols translated via UK combinations or decimal Alt codes are taps. Latin-1 has no euro sign. PS/2 command ED controls the lock LEDs through MiSTer. Check the low bit of `leds` for Caps Lock. LED support also depends on the physical keyboard and MiSTer Main.
+
+### Engineering notes
+
+The primary IDE channel emulates 16-bit PIO with CHS and LBA28, interrupt delivery and a read-only secondary drive. The host opens only explicitly selected regular images, locks them and flushes completed write commands. CMOS is recreated in memory on every launch. The default profile selects Mode 28, IDE drive count, ADFS :4 and Boot when a disk is mounted, plus Loud and the 16-bit sound DAC.
+
+The live ARM path reduces per-instruction tracing and accelerates scalar operations and LDM/STM within a single MMU permission region. Device accesses and translation table writes retain the checked path. The earlier headless tracer remains separate. Compare MIPS under similar workloads with v0.0.44. The 60 Hz ACK counter includes repeated frames.
+
+Stereo SD0 buffers feed a signed PCM ring at 0x34010000. The FPGA prebuffers samples and plays them at 48 kHz. The upper half of the publication register carries the audio position, session and lock LEDs. Earlier logarithmic sound formats are silent. Check `IDE=reads/writes/errors`, `PCM_nonzero`, `PCM_starved` and `PCM_late` in Live lines. Report any STOP lines together with the last IDE commands. CI tests synthetic guests under QEMU, image creation and readback, PCM, locks, DDR stalls, video, input and Quartus timing. Actual ROM behaviour, audio and speed require the DE10-Nano.
+
 ## v0.0.44 — 640 × 480 desktop in 256 colours
 
 [Build the matching DE10-Nano package on GitHub Actions](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml)

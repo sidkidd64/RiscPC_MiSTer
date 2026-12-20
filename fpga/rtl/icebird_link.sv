@@ -6,6 +6,8 @@ module icebird_link (
     input  wire [10:0] ps2_key,
     input  wire [24:0] ps2_mouse,
     input  wire input_blocked,
+    output wire [2:0] kbd_leds, kbd_led_use,
+    output wire [15:0] pcm_left, pcm_right,
     input  wire [18:0] pixel_addr,
     output wire [23:0] pixel,
     output wire live, indexed, vga,
@@ -19,11 +21,13 @@ module icebird_link (
     // Byte addresses. The 64-bit DDR port takes bits 31..3.
     localparam [31:0] STATUS = 32'h34000000, HEADER = 32'h34000040,
                      INPUT_HEAD = 32'h34000080, INPUT_RING = 32'h34000400,
+                     PCM_BASE = 32'h34010000,
                      EVEN_BUF = 32'h34040000, ODD_BUF = 32'h34080000,
                      EVEN_VGA = 32'h34100000, ODD_VGA = 32'h34180000;
     localparam [3:0] IDLE=0, BEACON=1, REQUEST=2, HEADER_DATA=3,
                      READ_BLOCK=4, COPY=5, CHECK=6, CHECK_DATA=7,
-                     WRITE_EVENT=8, WRITE_HEAD=9, SCAN_REQ=10, SCAN_COPY=11;
+                     WRITE_EVENT=8, WRITE_HEAD=9, SCAN_REQ=10, SCAN_COPY=11,
+                     PCM_REQ=12, PCM_COPY=13;
     reg [3:0] state = IDLE;
     reg [23:0] ack;
     reg [31:0] last_header;
@@ -51,14 +55,88 @@ module icebird_link (
     reg [13:0] delay_count;
     reg [14:0] word_no;
     wire accept_word = state == COPY && ready;
+
+    // Audio is independent of video tickets. HPS appends a 32-bit control
+    // word in the top half of HEADER: A5, keyboard LEDs, session, head.
+    // The 16 KiB ring holds 64 blocks of 64 signed stereo samples.
+    reg [31:0] control;
+    reg [15:0] pcm_block;
+    reg [11:0] pcm_put, pcm_take;
+    reg [9:0] pcm_counter;
+    reg [31:0] pcm_out;
+    reg pcm_running, pcm_pair_valid;
+    wire pcm_busy = state == PCM_REQ || state == PCM_COPY;
+    wire control_valid = live && indexed && control[31:24] == 8'ha5;
+    wire [11:0] level = pcm_put - pcm_take;
+    wire [15:0] blocks = control[15:0] - pcm_block;
+    wire [15:0] new_blocks = rdata[47:32] - pcm_block;
+    wire need_pcm = control_valid && blocks != 0 && blocks < 48 && level <= 1984;
+    assign kbd_leds = control[23:21];
+    assign kbd_led_use = {3{control_valid && !input_blocked}};
+    // SoundDMA linear words have signed left in 31:16, right in 15:0.
+    // Leave 6 dB headroom before the framework's mixer and low-pass filter.
+    assign pcm_left  = control_valid ? {pcm_out[31],pcm_out[31:17]} : 16'd0;
+    assign pcm_right = control_valid ? {pcm_out[15],pcm_out[15:1]}  : 16'd0;
+    (* ramstyle = "M10K" *) reg [63:0] pcm_fifo [0:1023];
+    reg [63:0] pcm_pair;
+    always @(posedge clk) begin
+        if (state == PCM_COPY && ready) pcm_fifo[pcm_put[10:1]] <= rdata;
+        pcm_pair <= pcm_fifo[pcm_take[10:1]];
+        pcm_pair_valid <= level != 0;
+    end
+    // 25.2 MHz / 525 = 48 kHz. A 1024-frame prefill absorbs scheduler
+    // jitter. An underrun mutes the output until the buffer fills again.
+    always @(posedge clk) begin
+        if (reset) begin
+            control <= 0;
+            pcm_counter <= 0;
+            pcm_block <= 0;
+            pcm_put <= 0;
+            pcm_take <= 0;
+            pcm_out <= 0;
+            pcm_running <= 0;
+        end else begin
+            if (state == PCM_COPY && ready) begin
+                pcm_put <= pcm_put + 2'd2;
+                if (&pcm_put[5:1]) pcm_block <= pcm_block + 1'd1;
+            end
+            if (pcm_counter == 10'd524) begin
+                pcm_counter <= 0;
+                if (pcm_pair_valid && level != 0 && (pcm_running || level >= 1024)) begin
+                    pcm_out <= pcm_take[0] ? pcm_pair[63:32] : pcm_pair[31:0];
+                    pcm_take <= pcm_take + 1'd1;
+                    pcm_running <= 1;
+                end else begin
+                    pcm_out <= 0;
+                    pcm_running <= 0;
+                end
+            end else pcm_counter <= pcm_counter + 1'd1;
+            if (state == HEADER_DATA && ready) begin
+                control <= rdata[63:32];
+                // Discard retained DDR contents at startup/reattach.
+                // Never cancel an outstanding Avalon request.
+                if (!control_valid || rdata[63:56] != 8'ha5 ||
+                    control[20:16] != rdata[52:48] || new_blocks >= 48) begin
+                    pcm_block <= rdata[47:32];
+                    pcm_put <= 0;
+                    pcm_take <= 0;
+                    pcm_running <= 0;
+                    pcm_out <= 0;
+                end
+            end
+        end
+    end
+
     assign live = age < 30;
     assign indexed = front_indexed;
-    assign rd = state == REQUEST || state == READ_BLOCK || state == CHECK || state == SCAN_REQ;
+    assign rd = state == REQUEST || state == READ_BLOCK || state == CHECK ||
+                state == SCAN_REQ || state == PCM_REQ;
     assign wr = state == BEACON || state == WRITE_EVENT || state == WRITE_HEAD;
-    assign burst = (scan_busy || state == READ_BLOCK || state == COPY) ? 8'd32 : 8'd1;
+    assign burst = (scan_busy || pcm_busy || state == READ_BLOCK || state == COPY) ? 8'd32 : 8'd1;
     assign addr = state == WRITE_EVENT ? {INPUT_RING[31:10],event_seq[6:0]} :
                   state == WRITE_HEAD ? INPUT_HEAD[31:3] :
                   state == BEACON ? STATUS[31:3] :
+                  pcm_busy ? {PCM_BASE[31:14],pcm_block[5:0],5'b0} :
                   scan_busy ? scan_base[31:3] + {13'd0,fetched[15:5],5'b0} :
                   (state == READ_BLOCK || state == COPY) ?
                   (base[31:3] + {14'b0,word_no[14:5],5'b0}) : HEADER[31:3];
@@ -203,7 +281,7 @@ module icebird_link (
                         state <= WRITE_HEAD;
                     end else if (notify_hps) begin
                         notify_hps <= vblank;
-                        wdata <= {32'h52504344,tick,ack};
+                        wdata <= {32'h52504345,tick,ack};
                         state <= BEACON;
                     end else if (dequeue) begin
                         event_seq <= event_seq + 32'd1;
@@ -215,10 +293,12 @@ module icebird_link (
                         restart_scan <= 0;
                     end else if (need_pixels && !vblank) begin
                         state <= SCAN_REQ;
+                    end else if (need_pcm) begin
+                        state <= PCM_REQ;
                     end else if (resume_copy) begin
                         resume_copy <= 0;
                         state <= READ_BLOCK;
-                    end else if (!frame_pending && !delay_count) state <= REQUEST;
+                    end else if (!delay_count) state <= REQUEST;
                 end
                 // Commit the slot before the producer index, one write each.
                 WRITE_EVENT: if (!busy) begin
@@ -227,6 +307,8 @@ module icebird_link (
                 end
                 WRITE_HEAD: if (!busy) state <= IDLE;
                 BEACON: if (!busy) state <= IDLE;
+                PCM_REQ: if (!busy) state <= PCM_COPY;
+                PCM_COPY: if (ready && &pcm_put[5:1]) state <= IDLE;
                 SCAN_REQ: if (!busy) state <= SCAN_COPY;
                 SCAN_COPY: if (ready) begin
                     fetched <= fetched + 1'd1;
@@ -237,8 +319,10 @@ module icebird_link (
                     // Ignore the initial DDR contents, even if a previous
                     // run left a valid ticket in memory.
                     primed <= 1;
-                    last_header <= rdata[31:0];
-                    if (primed && rdata[31:0] != last_header && rdata[23:0] != 0 &&
+                    // Keep polling the upper word during a pending flip.
+                    // The pending bank's video ticket is immutable.
+                    if (!frame_pending) last_header <= rdata[31:0];
+                    if (!frame_pending && primed && rdata[31:0] != last_header && rdata[23:0] != 0 &&
                         (rdata[31:24] == 8'h41 || rdata[31:24] == 8'h42 ||
                          rdata[31:24] == 8'h44)) begin
                         word_no <= 0;

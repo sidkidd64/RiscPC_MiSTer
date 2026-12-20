@@ -93,6 +93,10 @@ class Allocation:
         return stop - start - sum(n for _, n in self.zones[self.current])
 
     def allocate(self, length):
+        # FileCore31 represents every empty file by indirect address 1.
+        # It has no object in the map, even if other files are also empty.
+        if length == 0:
+            return 1, []
         # The search for this fragment starts in its first zone. Never
         # split a fragment into pieces smaller than the id + stop bit.
         remaining = max(MIN_FRAG, (length + SECTOR - 1) // SECTOR)
@@ -344,6 +348,9 @@ def verify(path):
                 'Boot block or root allocation invalid')
 
         def contents(address, length):
+            if length == 0:
+                require(address == 1, 'Invalid empty file address')
+                return b''
             ident = address >> 8
             require(ident in objects, 'Missing or duplicate fragment')
             extents = objects.pop(ident)

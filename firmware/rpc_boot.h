@@ -9,7 +9,7 @@ static int module_title(unsigned base, const char *name)
            !memcmp((uint8_t *)image + base + off, name, n);
 }
 
-static void configure_display(int mono)
+static void configure_machine(int mono, unsigned drives, int noboot)
 {
     // Match the WindowManager and Desktop headers of the English 3.70 ROM
     // before selecting its startup module. No code or ROM data is patched.
@@ -20,6 +20,15 @@ static void configure_display(int mono)
     bus.ram[0xf9] = direct ? 10 : 0;      // 185 Language
     bus.ram[0x13] &= ~0x10;                // 195 use numbered mode
     bus.ram[0x14] = mono ? 0 : 28;        // 196 Mode and WimpMode
+    // RISC OS 3 PRM, CMOS allocation. IDE is optional and its count
+    // must match the selected drives before ADFS probes the controller.
+    bus.ram[0x45] = drives ? 8 : 0;        // 5 filing system, 8 = ADFS
+    bus.ram[0x4b] = (bus.ram[0x4b] & ~7) | (drives ? 4 : 0);
+    bus.ram[0xc7] = (bus.ram[0xc7] & 63) | (drives << 6);
+    bus.ram[0x50] = 2 | ((drives && !noboot) ? 16 : 0); // Loud, Boot
+    bus.ram[0xc4] = 0x20;                 // 132 serial 16-bit DAC
+    bus.ram[0xd4] = 0xc1;                 // 148 speaker on, volume 4, voice 1
+    if (drives) bus.ram[0xc5] |= 2;        // retain numbered mode during !Boot
     unsigned sum = 1;
     for (unsigned i = 16; i < 256; ++i)
         if (i != 0x3f) sum += bus.ram[i];
@@ -27,6 +36,8 @@ static void configure_display(int mono)
     printf("CMOS mode=%u monitor=%u language=%u checksum=%02x startup=%s\n",
            bus.ram[0x14],bus.ram[0xc5] >> 2,bus.ram[0xf9],bus.ram[0x3f],
            direct ? "Desktop" : "prompt");
+    printf("CMOS IDEDiscs=%u ADFS=%s Boot=%s Sound=16bit Loud\n",
+           drives, drives ? ":4" : "off", (bus.ram[0x50]&16) ? "on" : "off");
 }
 
 // Fallback for ROMs which return to Supervisor. Require an isolated '*'
@@ -72,9 +83,15 @@ static void boot_selftest(void)
     if (!vga_prompt()) fatal("VGA prompt missing\n");
     base[3*640 + 16] = 0;
     if (vga_prompt()) fatal("Unexpected VGA prompt match\n");
-    configure_display(0);
-    if (bus.ram[0x3f] != 43 || bus.ram[0xf9]) fatal("CMOS fallback failed\n");
-    configure_display(1);
-    if (bus.ram[0x3f] != 3 || bus.ram[0x14]) fatal("Mono fallback failed\n");
-    puts("PASS: Mode 28, unknown ROM, mono fallback and VGA Supervisor detection");
+    configure_machine(0,2,0);
+    if (bus.ram[0x3f] != 172 || bus.ram[0xc7] != 128 || bus.ram[0x4b] != 4 ||
+        bus.ram[0x45] != 8 || bus.ram[0x50] != 18) fatal("Dual IDE CMOS failed\n");
+    configure_machine(0,1,1);
+    if (bus.ram[0x3f] != 92 || bus.ram[0xc7] != 64 || bus.ram[0x50] != 2)
+        fatal("ADFS without !Boot failed\n");
+    configure_machine(0,0,0);
+    if (bus.ram[0x3f] != 14 || bus.ram[0xf9]) fatal("CMOS fallback failed\n");
+    configure_machine(1,0,0);
+    if (bus.ram[0x3f] != 230 || bus.ram[0x14]) fatal("Mono fallback failed\n");
+    puts("PASS: CMOS, dual IDE, !Boot, 16-bit sound, Mode 28 and VGA Supervisor detection");
 }

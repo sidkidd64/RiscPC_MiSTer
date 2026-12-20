@@ -79,6 +79,15 @@ module test_video;
                         0: begin
                             if (x == 0 && y == 0) check_rgb(24'hffffff);
                             if (x == 10 && y == 10) check_rgb(24'h081226);
+                            // RiscPC badge. Check the doubled pixel rows at
+                            // the acorn's cup and both weights of lettering.
+                            if (x == 186 || x == 187) begin
+                                if (y == 328 || y == 329) check_rgb(24'h081226);
+                                if (y == 330 || y == 331) check_rgb(24'h75ed20);
+                            end
+                            if (x == 232 && y == 327) check_rgb(24'hffffff);
+                            if (x == 248 && y == 310) check_rgb(24'h081226);
+                            if (x == 390 && y == 345) check_rgb(24'hffffff);
                             if (x >= 64 && x < 72 && y >= 410 && y < 416)
                                 check_rgb(24'hff9c46);
                         end

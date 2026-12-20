@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Icebird reset tracer. Only use trusted ROMs. No host SWI passthrough.
+#define _FILE_OFFSET_BITS 64
 #include <stdarg.h>
 #include <strings.h>
 #include <time.h>
@@ -17,8 +18,16 @@
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
 static unsigned long long gap_reads;
+#ifdef ICEBIRD_HDMI
+#include "rpc_cpu.h"
+struct rpc_batch rpc_batch = { .trace = 1 };
+unsigned current, last_op;
+#define steps (rpc_batch.completed + rpc_batch.done)
+#else
 static unsigned long long steps;
-static unsigned current, last_op, irq_entries, irq_fetch_logged;
+static unsigned current, last_op;
+#endif
+static unsigned irq_entries, irq_fetch_logged;
 static unsigned wimp_init, wimp_poll, wimp_idle;
 static unsigned fpa_traps, fpa_pending, fpa_resume, fpa_mode;
 static int watch_fpa;
@@ -296,12 +305,8 @@ static unsigned long long ram_zero32;
 // ARM small pages can assign a different AP to every 1 KiB quarter.
 // Tag successful translations by access type and privilege. Cache a pointer
 // into the current backing store, never an opcode or a device register.
-struct mapping {
-    uint32_t tag, pa;
-    uint32_t *base;
-};
-static struct mapping mappings[3][64];
-static uint8_t table_used[130 * MIB / 1024];
+struct mapping mappings[3][64];
+uint8_t table_used[130 * MIB / 1024];
 
 static void invalidate_mappings(void)
 {
@@ -547,6 +552,7 @@ static struct {
 static uint16_t position[2];
 #ifdef ICEBIRD_HDMI
 static int rpc_realtime;
+#include "rpc_ide.h"
 #include "rpc_input.h"
 #endif
 
@@ -670,7 +676,7 @@ static uint8_t keyboard_io(unsigned reg, int write, uint8_t value)
         keyboard.reply = value == 0xff ? 0xaa : 0xfa;
         keyboard.reply_ticks = value == 0xff ? 20 : 4;
 #ifdef ICEBIRD_HDMI
-        if (value == 0xff) rpc_input_reset();
+        rpc_key_command(value);
 #endif
     }
 #ifdef ICEBIRD_HDMI
@@ -786,8 +792,8 @@ static uint8_t floppy_io(unsigned port, int write, uint8_t v)
     return v;
 }
 
-// IOMD sound DMA channel 0, with a silent sink. RPCEmu uses a 2 MHz
-// timebase and polls sound every 2 ms. No physical audio output here.
+// IOMD sound DMA channel 0. Live PCM uses rpc_audio.h. The diagnostic
+// sink uses a 2 MHz timebase and polls sound every 2 ms like RPCEmu.
 static struct {
     uint32_t addr[4];
     uint8_t status, control, initialized;
@@ -836,8 +842,15 @@ static uint32_t sound_io(unsigned reg, int write, uint32_t data)
     return data;
 }
 
+#ifdef ICEBIRD_HDMI
+static int rpc_pcm_live;
+#endif
+
 static void sound_tick(void)
 {
+#ifdef ICEBIRD_HDMI
+    if (rpc_pcm_live) return;
+#endif
     if (++sd0.phase < 4000) return;
     sd0.phase = 0;
     if (!sd0.initialized || !(sd0.control & 0x20)) return;
@@ -1392,8 +1405,9 @@ static void tick_timers(void)
 {
     keyboard_tick();
 #ifdef ICEBIRD_HDMI
+    rpc_ide_tick();
     if (rpc_realtime) {
-        // The FDC handshake and silent sound sink remain CPU-paced.
+        // The FDC handshake and diagnostic sound sink remain CPU-paced.
         fdc_tick();
         sound_tick();
         return;
@@ -1705,8 +1719,8 @@ static uint32_t physical(uint32_t va, unsigned kind)
 // Uncached accesses return the physical address for the device decoder.
 static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
 {
-    struct mapping *m = &mappings[kind][(va >> 10) & 63];
-    uint32_t tag = (va & ~1023u) | 2u | !!memmode; // bit 1 = valid
+    struct mapping *m = rpc_entry(va, kind);
+    uint32_t tag = rpc_tag(va);
     if (m->tag != tag) {
         uint32_t addr = physical(va, kind);
         if (!plain_memory(addr) || (kind == 2 && addr < ROM_WINDOW)) {
@@ -1871,6 +1885,13 @@ static uint8_t superio(uint32_t a, int write, uint8_t v)
     enum { NORMAL, KEY, CONFIG };
     static unsigned mode, index, logs;
     unsigned port = (a - SIO_BASE) >> 2;
+#ifdef ICEBIRD_HDMI
+    if (rpc_ide_port(port)) {
+        if (write && mode == KEY) mode = NORMAL;
+        if (write && mode == CONFIG) return 0;
+        return rpc_ide_io(port,write,v);
+    }
+#endif
     if ((port & 0x6f8u) == 0x2f8u) {
         if (write && mode == KEY) mode = NORMAL;
         if (write && mode == CONFIG) return 0;
@@ -1972,6 +1993,10 @@ uint32_t readmemfl(uint32_t a)
     if (empty_033a(a, 0, 32, &data)) return data;
     if (empty_podule(a, 0, 32, &data)) return data;
     if (empty_simm(a, 0, 32)) return 0;
+#ifdef ICEBIRD_HDMI
+    if (a - SIO_BASE < 0x2000 && (a & 0xffc) == 0x7c0)
+        return rpc_ide_data(0,0);
+#endif
     if (a - SIO_BASE < 0x2000) return superio(a, 0, 0) * 0x01010101u;
     if (a == BOARD_INPUT) return board_input();
     return iomd_bank(a) ? io_access(a, 0, 0) : *word(a, 0);
@@ -2039,6 +2064,12 @@ void writememfl(uint32_t a, uint32_t v)
     if (empty_podule(a, 1, 32, &v)) return;
     if (empty_simm(a, 1, 32)) return;
     if (a - SIO_BASE < 0x2000) {
+#ifdef ICEBIRD_HDMI
+        if ((a & 0xffc) == 0x7c0) {
+            rpc_ide_data(1,v);
+            return;
+        }
+#endif
         superio(a, 1, v >> ((a & 3) * 8));
         return;
     }
@@ -2441,6 +2472,10 @@ void fpaopcode(uint32_t op)
 int debugger_bad_mode(uint32_t mode, uint32_t pc) { stop("CPU mode", mode); }
 void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
 {
+#ifdef ICEBIRD_HDMI
+    rpc_batch.trace = 1;
+    rpc_batch.boundary = 0;
+#endif
     // RPCEmu passes vector + 4 before switching modes and saving LR/SPSR.
     if (mode == UNDEFINED && vector == 8 && fpa_pending) return;
     if (mode == SUPERVISOR && vector == 0x0c && swi_pending) return;
@@ -2487,6 +2522,20 @@ static __attribute__((cold,noinline)) void trace_instruction(uint32_t pc, uint32
     if (steps < 16) printf("%06llu PC=%08x OP=%08x\n", steps, pc, op);
 }
 
+#ifdef ICEBIRD_HDMI
+// Only exceptional instructions need the tracer. Arm the next fetch from
+// debugger_exception_hook and retain tracing through the first SWI/FPA return.
+void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle)
+{
+    if (cycle == 100 || (!cycle && rpc_batch.completed)) tick_timers();
+    if (rpc_batch.trace) {
+        if (paint.resume && pc == paint.resume && arm.mode == paint.mode) paint_return();
+        trace_instruction(pc, op);
+        rpc_batch.trace = steps < 15 || watch_fpa || watch_first_swi || paint.resume;
+    }
+    rpc_batch.boundary = rpc_batch.trace ? 0 : (cycle < 100 ? 100 : 200);
+}
+#else
 int debugger_instruction_hook(uint32_t pc, uint32_t op)
 {
     static unsigned tick_phase;
@@ -2504,6 +2553,7 @@ int debugger_instruction_hook(uint32_t pc, uint32_t op)
     steps++;
     return 0;
 }
+#endif
 
 static void load_rom(const char *path)
 {
@@ -2523,6 +2573,7 @@ static void load_rom(const char *path)
 #include "hdmi.h"
 #include "rpc_boot.h"
 #include "test_mmu.h"
+#include "test_ide.h"
 #endif
 
 int main(int argc, char **argv)
@@ -2539,15 +2590,36 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     int simulate = argc == 3 && !strcmp(argv[1], "--simulate");
     if (argc == 3 && !strcmp(argv[1], "--simulate-vga")) simulate = 2;
-    int mono = argc == 3 && !strcmp(argv[1], "--mono");
+    int mono = 0, noboot = 0;
+    const char *hd4 = NULL, *hd5 = NULL;
     int vga_test = argc == 2 && !strcmp(argv[1], "--vga-test");
     int chart = argc == 2 && !strcmp(argv[1], "--colours");
+    if (argc == 2 && !strcmp(argv[1], "--sound-test")) chart = 2;
     int frame_test = argc == 2 && !strcmp(argv[1], "--frame-test");
-    if (argc != 2 && !simulate && !mono) {
-        fprintf(stderr, "Usage: %s [--mono] ROM | --selftest | --colours\n",argv[0]);
-        return 1;
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1],"--check-ide"))
+        return rpc_check_ide(argv[2],argc == 4 ? argv[3] : NULL);
+    if (simulate) { ++argv; --argc; }
+    else if (!self && !vga_test && !chart && !frame_test) {
+        int arg = 1;
+        while (arg < argc-1) {
+            const char *opt = argv[arg++];
+            if (!strcmp(opt,"--mono")) mono = 1;
+            else if (!strcmp(opt,"--uk")) rpc_uk = 1;
+            else if (!strcmp(opt,"--no-boot")) noboot = 1;
+            else if (!strcmp(opt,"--hd4") && !hd4 && arg < argc-1) hd4 = argv[arg++];
+            else if (!strcmp(opt,"--hd5") && !hd5 && arg < argc-1) hd5 = argv[arg++];
+            else { arg = argc; break; }
+        }
+        if (arg != argc-1 || argv[arg][0] == '-' || !argv[arg][0] ||
+            (!hd4 && (hd5 || noboot)) || (hd4 && !hd4[0]) || (hd5 && !hd5[0])) {
+            fprintf(stderr, "Usage: %s [--uk] [--mono] [--hd4 writable.hdf "
+                    "[--hd5 readonly.hdf] [--no-boot]] ROM | --selftest | --colours | "
+                    "--sound-test | --check-ide HD4 [HD5]\n", argv[0]);
+            return 1;
+        }
+        argv += arg-1;
+        argc = 2;
     }
-    if (simulate || mono) { ++argv; --argc; }
 #endif
     unsigned long limit = 10000000;
     if (argc == 3 && strcmp(argv[1], "--selftest") && argv[2][0] &&
@@ -2568,8 +2640,8 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.44 / 640x480 / 256-colour HDMI test. No guest ROM.");
-            return hdmi_run(0,1);
+            puts("RiscPC v0.0.45 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
         return fwrite(frame,sizeof frame,1,stdout) != 1;
@@ -2590,12 +2662,16 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.44 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.45 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     if (!self) {
-        configure_display(mono || simulate == 1);
+        if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
+        configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);
+        printf("Keyboard %s\n",rpc_uk ? "UK (raw)" : "DE (UK ROM)");
         desktop.enabled = 1;
         puts("Waiting for Wimp or a recognised Supervisor prompt");
-        return hdmi_run(simulate,0);
+        int rc = hdmi_run(simulate,0);
+        if (hd4 && rpc_ide_close()) return 1;
+        return rc;
     }
 #else
     puts("Icebird v0.0.39 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
@@ -2654,6 +2730,7 @@ int main(int argc, char **argv)
     boot_selftest();
     rpc_clock_selftest();
     hdmi_selftest();
+    if (rpc_ide_test()) fatal("IDE self-test failed\n");
     mmu_selftest();
 #endif
     free(image); free(main_ram); free(video);
