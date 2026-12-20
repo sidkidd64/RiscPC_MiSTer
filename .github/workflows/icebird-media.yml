@@ -1,0 +1,27 @@
+name: RiscPC ADFS installation sources
+on:
+  push:
+    paths:
+      - '.github/workflows/icebird-media.yml'
+      - 'firmware/archives.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  media:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the portable runtime for Windows x64
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.14.9/python-3.14.9-embed-amd64.zip' -OutFile runtime.zip
+          if ((Get-FileHash runtime.zip).Hash -ne '3c01d7cfc666f746a6f064f60fb2156ab0ec464d3d738ab796371a46a9bb24a2') { throw 'Incorrect runtime digest' }
+          Expand-Archive runtime.zip runtime
+          .\runtime\python.exe -V
+      - name: Check RISC OS archives for compatibility without publishing files
+        shell: pwsh
+        run: .\runtime\python.exe firmware\archives.py
