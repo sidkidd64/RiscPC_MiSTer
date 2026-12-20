@@ -82,27 +82,3 @@ def acquire(filename, folder):
         except Exception as exc:
             print(filename, 'download failed:', repr(exc)[:180])
     raise RuntimeError(f'Bitte {filename} selbst herunterladen und im Setup-Ordner ablegen.')
-
-
-if __name__ == '__main__':
-    # CI smoke check only. No redistribution of the fetched archives.
-    with tempfile.TemporaryDirectory() as work:
-        for name in PACKAGES:
-            try:
-                path, root = acquire(name, Path(work))
-                with ZipFile(path) as z:
-                    print('Layout', name, ascii(sorted({p.split('/')[0] for p in z.namelist()}))[:220])
-                    print('Methods', sorted({f.compress_type for f in z.filelist}))
-                    print('Long leaves', ascii([p for p in z.namelist()
-                          if any(len(part)>10 for part in p.split('/'))][:10]))
-                    print('Neighbours', ascii(sorted({p for p in z.namelist()
-                          if p.count('/') <= 2 and (p.startswith('StrongED/') or
-                          p.startswith('26Bit/'))}))[:400])
-                    import re
-                    for p in z.namelist():
-                        if p.casefold() in ('readme', '!readme', '26bit/readme', (root+'/!run').casefold()):
-                            text = z.read(p).decode('latin1')
-                            print('Requirements', p, ascii(re.findall(
-                                r'(?i)RMEnsure\s+\w+\s+[\d.]+|RISC OS [0-9][.0-9]+|26bit[.a-z_]*', text))[:480])
-            except Exception as exc:
-                print('Unavailable', name, repr(exc)[:180])

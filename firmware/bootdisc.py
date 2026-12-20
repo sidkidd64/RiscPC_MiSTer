@@ -46,13 +46,14 @@ def install(target, folder):
                          'filetype', 'modes', 'tokenise', 'lua', 'taskwindow', 'zap')):
                     skipped.add(parts[3])
                     return
-                if len(parts) > 2 and parts[1].lower() == 'defaults' and parts[2].lower() in ('modes','bitmaps'):
-                    try:
-                        for part in parts[3:]:
-                            encoded(part)
-                    except (UnicodeError, ValueError):
-                        skipped.add('/'.join(parts[2:4]))
-                        return
+                try:
+                    for part in parts:
+                        encoded(part)
+                except (UnicodeError, ValueError):
+                    if len(skipped) < 120:
+                        print('Omitted incompatible editor entry', ascii(n))
+                    skipped.add(n)
+                    return
             selected.add('/'.join(parts).lower())
             return '/'.join(parts) + ('/' if info.is_dir() else '')
 

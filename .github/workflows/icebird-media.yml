@@ -24,9 +24,6 @@ jobs:
           if ((Get-FileHash runtime.zip).Hash -ne '3c01d7cfc666f746a6f064f60fb2156ab0ec464d3d738ab796371a46a9bb24a2') { throw 'Incorrect runtime digest' }
           Expand-Archive runtime.zip runtime
           .\runtime\python.exe -V
-      - name: Check RISC OS archives for compatibility without publishing files
-        shell: pwsh
-        run: .\runtime\python.exe firmware\archives.py
       - name: Build and verify a personal ADFS image in a temporary directory
         shell: pwsh
         run: |
