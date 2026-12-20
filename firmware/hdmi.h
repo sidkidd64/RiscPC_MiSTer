@@ -14,7 +14,7 @@
 
 enum {
     IB_BASE = 0x34000000, IB_EVEN = 0x34040000, IB_ODD = 0x34080000,
-    IB_ID = 0x52504345, IB_HEADER = 16, IB_MASK = 0xffffff,
+    IB_ID = 0x52504346, IB_HEADER = 16, IB_MASK = 0xffffff,
     IB_MODE = 0x42000000, IB_WORDS = (640*256/2 + 256)/4,
     VGA_EVEN = 0x34100000, VGA_ODD = 0x34180000,
     VGA_MODE = 0x44000000, VGA_WORDS = (640*480 + 256*4)/4
@@ -27,7 +27,7 @@ struct hdmi_port {
     volatile uint32_t *pcm;
     uint32_t tick, sent, accepted;
     unsigned long long acknowledgements, heartbeat_ms, published_ms;
-    unsigned bpp, height, size[2], fresh;
+    unsigned width, height, bpp, transport, scaled, size[2], fresh;
     uint32_t seq, keys, mouse, releases, lost;
     unsigned long long bytes;
 };
@@ -75,7 +75,7 @@ static volatile uint32_t *hdmi_map(int fd, unsigned base, size_t bytes)
 
 static int hdmi_open(struct hdmi_port *p)
 {
-    if (!hdmi_core()) fatal("Load Computer -> RiscPC v0.0.45 first (check /tmp/CORENAME)\n");
+    if (!hdmi_core()) fatal("Load Computer -> RiscPC v0.0.46 first (check /tmp/CORENAME)\n");
     FILE *f = fopen("/proc/iomem","r");
     if (!f || !hdmi_check_ram(f)) fatal("Cannot verify the MiSTer DDR window. No writes.\n");
     fclose(f);
@@ -99,9 +99,9 @@ static int hdmi_open(struct hdmi_port *p)
         if (p->status[1] != IB_ID) changes = 0;
         else if (tick != next) ++changes;
         tick = next;
-        if (hdmi_ms() >= deadline) fatal("No RPC45 heartbeat. Check RiscPC.rbf version.\n");
+        if (hdmi_ms() >= deadline) fatal("No RPC46 heartbeat. Check RiscPC.rbf version.\n");
     }
-    if (!hdmi_stop) puts("RPC45 heartbeat OK. Source -> Auto. Ctrl+C stops the desktop.");
+    if (!hdmi_stop) puts("RPC46 heartbeat OK. Source -> Auto. Ctrl+C stops the desktop.");
     return lock;
 }
 
@@ -232,7 +232,7 @@ static void hdmi_selftest(void)
 static void hdmi_update(struct hdmi_port *p, unsigned long long now, int simulate)
 {
     uint32_t status = p->status[0], tick = status >> 24;
-    if (p->status[1] != IB_ID) fatal("RPC45 signature lost. Stopping.\n");
+    if (p->status[1] != IB_ID) fatal("RPC46 signature lost. Stopping.\n");
     if (p->sent && p->sent != p->accepted) {
         if ((status & IB_MASK) == p->sent) {
             p->accepted = p->sent;
@@ -261,17 +261,40 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now, int simulat
         saved_ctrl != video_ctrl || saved_addr != cursor.addr ||
         memcmp(video_addr,dma,sizeof dma) || length > sizeof shape ||
         (length && memcmp(shape,c.shape,length))) {
-        unsigned bpp = vidc_vga(frame), height = 480;
+        unsigned bpp = vidc_vga(frame), transport = VGA_MODE, scaled = 0;
         if (!bpp) {
             bpp = vidc_frame(frame);
-            height = bpp ? 256 : 0;
+            if (bpp) transport = IB_MODE;
+            else {
+                bpp = vidc_scaled(frame);
+                scaled = bpp != 0;
+            }
         }
-        if (height != p->height || bpp != p->bpp) {
-            if (bpp) printf("HDMI VIDC20 640x%u %ubpp steps=%llu\n",height,bpp,steps);
-            else puts("HDMI waiting for a supported 640x256 or 640x480 VIDC20 screen");
-            p->bpp = bpp;
-            p->height = height;
+        unsigned width = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
+        unsigned height = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
+        if (!bpp) {
+            // After the first valid frame, continue sending a black field
+            // while blanked. The FPGA gates audio and input on live tickets.
+            if (!p->transport) return;
+            if (p->bpp) {
+                printf("HDMI blank H=%u..%u V=%u..%u CTRL=%08x VIDCR=%02x "
+                       "INIT=%08x START=%08x END=%08x steps=%llu\n",
+                       display.raw[0x83]&0x3ffe,display.raw[0x84]&0x3ffe,
+                       display.raw[0x93]&0x1fff,display.raw[0x94]&0x1fff,
+                       display.raw[0xe0],video_ctrl,video_addr[3],video_addr[2],video_addr[1],steps);
+                memset(frame,0,sizeof frame);
+            }
+            width = height = 0;
+        } else if (width != p->width || height != p->height ||
+                   bpp != p->bpp || scaled != p->scaled) {
+            printf("HDMI VIDC20 %ux%u %ubpp steps=%llu output=%s\n",
+                   width,height,bpp,steps,scaled ? "scaled-640x480" : "native");
         }
+        p->width = width;
+        p->height = height;
+        p->bpp = bpp;
+        p->scaled = scaled;
+        p->transport = transport;
         stores = vram_writes;
         writes = display.writes;
         saved_ctrl = video_ctrl;
@@ -280,15 +303,15 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now, int simulat
         if (length && length <= sizeof shape) memcpy(shape,c.shape,length);
         p->fresh = 0;
     }
-    if (!p->bpp || hdmi_stop) return;
+    if (!p->transport || hdmi_stop) return;
     unsigned ticket = hdmi_ticket(p->status[IB_HEADER],status);
     unsigned bank = ticket & 1;
     if (!(p->fresh & (1u << bank))) {
-        hdmi_copy(p,bank,frame,p->height == 480 ? VGA_WORDS : IB_WORDS);
+        hdmi_copy(p,bank,frame,p->transport == VGA_MODE ? VGA_WORDS : IB_WORDS);
         p->fresh |= 1u << bank;
     }
     hdmi_fence();
-    p->status[IB_HEADER] = (p->height == 480 ? VGA_MODE : IB_MODE) | ticket;
+    p->status[IB_HEADER] = p->transport | ticket;
     hdmi_fence();
     p->sent = ticket;
     p->published_ms = now;
@@ -324,6 +347,7 @@ static int hdmi_run(int simulate, int chart)
         else {
             rpc_pcm_live = 1;
             rpc_audio_start(&pcm,port.pcm,port.status,rpc_now());
+            if (chart == 2) rpc_realtime = 1;
             puts("SD0 stereo -> MiSTer 48000 Hz. OSD Sound controls mute.");
         }
     }
@@ -358,7 +382,7 @@ static int hdmi_run(int simulate, int chart)
             now = steps/20000;
         } else {
             unsigned long long tick = rpc_now();
-            if (tick >= next_io && port.status[1] != IB_ID) fatal("RPC45 signature lost. Stopping.\n");
+            if (tick >= next_io && port.status[1] != IB_ID) fatal("RPC46 signature lost. Stopping.\n");
             rpc_audio_tick(&pcm,tick);
             if (rpc_realtime) {
                 rpc_sync(tick);
@@ -384,6 +408,7 @@ static int hdmi_run(int simulate, int chart)
             for (unsigned i = 16; i < 256; ++i)
                 if (i != 0x3f) sum += bus.ram[i];
             if (!port.acknowledgements || (mailbox[IB_HEADER] >> 24) != 0x44 ||
+                port.acknowledgements != 4 || port.scaled ||
                 !wimp_init || !wimp_poll || !wimp_idle || desktop.started ||
                 bus.ram[0xc5] != 12 || bus.ram[0x14] != 28 || bus.ram[0xf9] != 10 ||
                 bus.ram[0x3f] != (uint8_t)sum || port.bpp != 8 || port.height != 480)
@@ -411,18 +436,20 @@ static int hdmi_run(int simulate, int chart)
             printf("Live steps=%llu pc=%08x MIPS=%.2f ACK_fps=%.2f frames=%llu "
                    "Wimp Initialise=%u Poll=%u PollIdle=%u errors=%u "
                    "clock=%s T0_Hz=%.1f flyback_Hz=%.1f DDR_KiB_s=%.1f "
-                   "keys=%u mouse=%u releases=%u lost=%u screen=640x%u/%u "
+                   "keys=%u mouse=%u releases=%u lost=%u screen=%ux%u/%u output=%s "
                    "layout=%s leds=%u IDE=%llu/%llu/%llu "
-                   "SD0_Hz=%u PCM_nonzero=%llu PCM_starved=%llu PCM_late=%u\n",
+                   "SD0_Hz=%u PCM_nonzero=%llu PCM_starved=%llu PCM_late=%u "
+                   "PCM_queued=%u PCM_gaps=%u\n",
                    steps,current,(steps-prior_steps)/(ms*1000.0),
                    (port.acknowledgements-prior_ack)*1000.0/ms,port.acknowledgements,
                    wimp_init,wimp_poll,wimp_idle,desktop.errors,
                    rpc_realtime ? "live" : "boot", (clocks[0].expiries-prior_t0)*1000.0/ms,
                    (frame_edges-prior_edges)*1000.0/ms,(port.bytes-prior_bytes)*1000.0/(1024*ms),
-                   port.keys,port.mouse,port.releases,port.lost,port.height,port.bpp,
+                   port.keys,port.mouse,port.releases,port.lost,port.width,port.height,port.bpp,
+                   !port.bpp ? "blank" : port.scaled ? "scaled" : "native",
                    rpc_uk ? "UK" : "DE",rpc_key_leds(),
                    (unsigned long long)rpc_ide.reads,(unsigned long long)rpc_ide.writes,
-                   (unsigned long long)rpc_ide.errors,sd0.hz,pcm.audible,pcm.stalled,pcm.late);
+                   (unsigned long long)rpc_ide.errors,sd0.hz,pcm.audible,pcm.stalled,pcm.late,pcm.queued,pcm.gaps);
             prior_t0 = clocks[0].expiries;
             prior_edges = frame_edges;
             prior_bytes = port.bytes;

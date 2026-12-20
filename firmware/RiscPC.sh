@@ -4,7 +4,10 @@
 set -eu
 dir=/media/fat/games/RiscPC
 rom="$dir/RISCOS.ROM"
-hd4="$dir/HD4.hdf"
+original="$dir/HD4.hdf"
+upgrade="$dir/HD4-46.hdf"
+hd4="$original"
+if [ -f "$upgrade" ]; then hd4="$upgrade"; fi
 hd5=
 uk=
 noboot=
@@ -12,6 +15,9 @@ standalone=
 for opt do
     case "$opt" in
         --uk) uk=--uk ;;
+        --upgrade)
+            if [ "$#" != 1 ]; then echo "Run --upgrade alone while the desktop is stopped." >&2; exit 1; fi
+            standalone=--upgrade ;;
         --no-boot) noboot=--no-boot ;;
         --rom-only|--sound-test|--selftest|--colours|--check-ide) standalone=$opt ;;
         -*) echo "Unknown option: $opt" >&2; exit 1 ;;
@@ -22,19 +28,21 @@ done
 if [ -n "$hd5" ] && [ -n "$standalone" ] && [ "$standalone" != --check-ide ]; then
     echo "Demo images require the boot disc." >&2; exit 1
 fi
-tmp=$(mktemp -d /tmp/riscpc45.XXXXXX)
-bin="$tmp/riscpc45"
+tmp=$(mktemp -d /tmp/riscpc46.XXXXXX)
+bin="$tmp/riscpc46"
 trap 'rm -f "$bin"; rmdir "$tmp"' EXIT
 cp /media/fat/riscpc-desktop "$bin"
 chmod +x "$bin"
 case "$standalone" in
     --selftest|--sound-test|--colours) "$bin" "$standalone"; exit ;;
+    --upgrade) "$bin" --upgrade-ide "$original" "$upgrade"; exit ;;
     --rom-only) "$bin" ${uk:+"$uk"} "$rom"; exit ;;
 esac
 if [ ! -f "$hd4" ]; then
     echo "Missing $hd4. Run RiscPC-Setup.cmd on Windows or use --rom-only." >&2
     exit 1
 fi
+echo "Using :4 $hd4"
 "$bin" --check-ide "$hd4" ${hd5:+"$hd5"}
 if [ "$standalone" = --check-ide ]; then exit 0; fi
 set -- --hd4 "$hd4"

@@ -9,7 +9,34 @@ from archives import PACKAGES, acquire
 from adfs import Image, encoded
 
 
-def install(target, folder):
+# The stock 3.70 PreDesk scripts select 800x600 or 1024x768. The
+# numbered VGA mode needs no monitor file. Preserve command positions,
+# file length and ARC0 metadata for the guest's configuration utility.
+PROFILE = '!Boot/RO370Hook/Boot/PreDesk/Configure/'
+MONITOR = b'LoadModeFile BootResources:Configure.Monitors.Acorn.AKF60\n'
+MODES = {'VRAM': b'WimpMode X800 Y600 C256\n', 'NoVRAM': b'WimpMode X1024 Y768 C256\n'}
+
+
+def mode28(image):
+    expected = {}
+    for leaf, command in MODES.items():
+        name = PROFILE + leaf
+        node = image.root
+        for part in name.split('/'):
+            node = node.children.get(encoded(part).upper())
+            if node is None:
+                break
+        if not node or node.data not in (MONITOR + command, b'|' + MONITOR[1:] + command):
+            print('Custom or absent profile, leaving unchanged:', name)
+            continue
+        node.data = b'|' + MONITOR[1:] + b'WimpMode 28'.ljust(len(command)-1) + b'\n'
+        if len(node.data) != node.length or node.meta[0] >> 8 != 0xffffeb:
+            raise ValueError('Unexpected screen profile format: ' + name)
+        expected[name] = node.data
+    return expected
+
+
+def install(target, folder, test=False):
     if target.exists():
         raise FileExistsError(f'{target} existiert bereits. Keine Datei wurde ersetzt.')
     image = Image()
@@ -61,10 +88,13 @@ def install(target, folder):
         if app == '!StrongED' and '!stronged/!runimage' not in selected:
             raise ValueError('!StrongED.!RunImage fehlt')
         print('Import', dest or '$', app, len(selected))
+    profiles = mode28(image)
+    if test and len(profiles) != 2:
+        raise ValueError('Expected both UniBoot 3.70 screen profiles')
     if skipped:
         print('StrongED: optionale Modi und Zeichensaetze ausgelassen', len(skipped))
     image.add_file('LiesMich', (
-        'RiscPC v0.0.45  /  Icebird Edition\n\n'
+        'RiscPC v0.0.46  /  Icebird Edition\n\n'
         'Apps.!StrongED    Texteditor\nTools.!SparkFS    Archive\n'
         'Documents         Hier kannst du dein Bild aus !Paint speichern.\n'
         'Die zweite IDE-Platte :5 ist schreibgeschuetzt.\n'
@@ -73,6 +103,11 @@ def install(target, folder):
         tmpfile = Path(tmp)/'new.hdf'
         entries = image.write(tmpfile)
         folded = {k.lower(): v for k,v in entries.items()}
+        for name, body in profiles.items():
+            load, _, _, data = folded[name.lower()]
+            if load >> 8 != 0xffffeb or data != body:
+                raise ValueError('Bad Mode 28 readback: ' + name)
+            print('PASS: WimpMode 28 readback', name, len(data), 'bytes')
         for name in expected:
             load, _, flags, data = folded[name.lower()]
             if not data or not flags & 1 or load >> 20 != 0xfff:
@@ -93,7 +128,7 @@ def main():
     if sys.argv[1:] == ['--test']:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)/'HD4.hdf'
-            install(path, Path(temp))
+            install(path, Path(temp), test=True)
             try:
                 install(path, Path(temp))
             except FileExistsError:
@@ -101,7 +136,7 @@ def main():
             else:
                 raise AssertionError('Overwrite protection failed')
         return
-    print('RiscPC v0.0.45 - Persoenliche ADFS-Bootplatte fuer RISC OS 3.70\n')
+    print('RiscPC v0.0.46 - Persoenliche ADFS-Bootplatte fuer RISC OS 3.70\n')
     print('Laedt UniBoot, StrongED und SparkFS direkt von den Anbietern.')
     print('Es gelten deren Bedingungen. Nur fuer deinen eigenen RiscPC verwenden.')
     print('https://www.riscos.com/ftp_space/370/index.htm')

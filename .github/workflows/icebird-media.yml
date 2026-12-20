@@ -6,6 +6,9 @@ on:
       - 'firmware/archives.py'
       - 'firmware/bootdisc.py'
       - 'firmware/adfs.py'
+      - 'firmware/test_upgrade.py'
+      - 'firmware/rpc_vga_disc.h'
+      - 'firmware/rpc_upgrade.h'
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,23 +34,23 @@ jobs:
           Move-Item runtime Setup/runtime
           Copy-Item firmware/adfs.py,firmware/archives.py,firmware/bootdisc.py Setup/
           Add-Content -Encoding ascii Setup/runtime/python314._pth "`n.."
-          @'
-          from archives import acquire
-          from pathlib import Path
-          from zipfile import ZipFile
-          from adfs import arc0
-          import re,hashlib
-          p, _ = acquire("UniBoot.zip",Path("Setup"))
-          with ZipFile(p) as z:
-              for item in z.infolist():
-                  name = item.filename
-                  if not name.lower().startswith("!boot/") or not item.file_size: continue
-                  meta = arc0(item.extra)
-                  ft = (meta[0] >> 8 & 4095) if meta else 0
-                  data = z.read(item)
-                  commands = re.findall(rb"(?i)\b(?:wimpmode|setmode|loadmodefile|os_screenmode|setmonitortype|monitortype|wimp_setmode|blanktime)\b(?:[ \t]+[A-Za-z0-9:@._-]+)?",data)
-                  if commands or re.search(r"(?i)(/choices/|/configure/|/monitor$|/predesk/|/screen$|/desktop$|/tasks/)",name) and name.count("/") < 6:
-                      print('Screen audit',ascii(name),hex(ft),len(data),hashlib.sha256(data).hexdigest()[:16],ascii(commands[:8]))
-          '@ | .\Setup\runtime\python.exe -
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\Setup\runtime\python.exe Setup/bootdisc.py --test
+  migrate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: andrewtimmins/rpcemu-extended
+          ref: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
+          persist-credentials: false
+          path: upstream
+      - name: Compare migration of the official UniBoot files with a fresh Mode 28 image
+        working-directory: firmware
+        run: |
+          cp -R ../upstream/src .
+          CC=gcc CPUFLAGS="-DICEBIRD_HDMI" sh build.sh
+          python3 -B test_upgrade.py --upstream ./icebird

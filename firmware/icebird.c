@@ -2410,6 +2410,24 @@ static void paint_return(void)
     }
 }
 
+#ifdef ICEBIRD_HDMI
+// Bounded, read-only view of the error block supplied by Wimp_ReportError.
+static void rpc_wimp_report(uint32_t address)
+{
+    uint32_t number;
+    if (address > UINT32_MAX-256 || !inspect(address,&number,4)) return;
+    char msg[161];
+    unsigned n = 0;
+    while (n < sizeof msg - 1) {
+        uint8_t c;
+        if (!inspect(address+4+n,&c,1) || c < 32) break;
+        msg[n++] = c < 127 ? (char)c : '?';
+    }
+    msg[n] = 0;
+    printf("Wimp error %08x %s\n",number,msg);
+}
+#endif
+
 // Follow the guest exception path only. No host services or SWI shortcuts.
 int opSWI(uint32_t op)
 {
@@ -2421,7 +2439,12 @@ int opSWI(uint32_t op)
         if (number == 0x05 && ++desktop.cli == 1) event = "OS_CLI";
         if (number == 0x06 && (arm.reg[0] & 255) == 19 && ++desktop.wait_sync == 1)
             event = "OS_Byte19";
-        if (number == 0x400df && ++desktop.errors == 1) event = "Wimp_ReportError";
+        if (number == 0x400df) {
+            if (++desktop.errors == 1) event = "Wimp_ReportError";
+#ifdef ICEBIRD_HDMI
+            if (desktop.errors <= 8) rpc_wimp_report(arm.reg[0]);
+#endif
+        }
         if (event) printf("Desktop %s pc=%08x steps=%llu\n", event, current, steps);
     }
     if (paint.target != APPS_ICON && mouse.phase != DONE && mouse.phase != BLOCKED)
@@ -2572,6 +2595,7 @@ static void load_rom(const char *path)
 #ifdef ICEBIRD_HDMI
 #include "hdmi.h"
 #include "rpc_boot.h"
+#include "rpc_upgrade.h"
 #include "test_mmu.h"
 #include "test_ide.h"
 #endif
@@ -2596,6 +2620,8 @@ int main(int argc, char **argv)
     int chart = argc == 2 && !strcmp(argv[1], "--colours");
     if (argc == 2 && !strcmp(argv[1], "--sound-test")) chart = 2;
     int frame_test = argc == 2 && !strcmp(argv[1], "--frame-test");
+    if (argc == 4 && !strcmp(argv[1],"--upgrade-ide"))
+        return rpc_upgrade(argv[2],argv[3]);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1],"--check-ide"))
         return rpc_check_ide(argv[2],argc == 4 ? argv[3] : NULL);
     if (simulate) { ++argv; --argc; }
@@ -2614,7 +2640,7 @@ int main(int argc, char **argv)
             (!hd4 && (hd5 || noboot)) || (hd4 && !hd4[0]) || (hd5 && !hd5[0])) {
             fprintf(stderr, "Usage: %s [--uk] [--mono] [--hd4 writable.hdf "
                     "[--hd5 readonly.hdf] [--no-boot]] ROM | --selftest | --colours | "
-                    "--sound-test | --check-ide HD4 [HD5]\n", argv[0]);
+                    "--sound-test | --check-ide HD4 [HD5] | --upgrade-ide OLD NEW\n", argv[0]);
             return 1;
         }
         argv += arg-1;
@@ -2640,7 +2666,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.45 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.46 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2662,7 +2688,7 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.45 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.46 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     if (!self) {
         if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
         configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);
@@ -2726,7 +2752,7 @@ int main(int argc, char **argv)
     if (vidc_frame_selftest()) fatal("VIDC20 self-test failed\n");
     puts("PASS: VIDC20 640x256, palette, 1/2/4 bpp and cursor clipping");
     if (vidc_vga_selftest()) fatal("VGA self-test failed\n");
-    puts("PASS: VGA 640x480, 256 colours, cursor, VRAM and VIDEND wrap");
+    puts("PASS: VGA 640x480, 256 colours, scaled 800x600 and 1024x768, cursor, VRAM and VIDEND wrap");
     boot_selftest();
     rpc_clock_selftest();
     hdmi_selftest();

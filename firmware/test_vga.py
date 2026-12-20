@@ -46,6 +46,25 @@ def fixture():
     load(5, 640*480//4)
     code.extend([0xe4941004, 0xe4821004, 0xe2555001, 0x1afffffb])
     code.extend([0xe3a01078, 0xe5c011e0])  # enable VIDCR
+    # The simulated monitor samples at each million instructions.
+    def pause():
+        load(4, 500000)
+        code.extend([0xe2544001, 0x1afffffd])
+
+    pause()
+    # v45's UniBoot preference, then a blank field, then numbered Mode 28.
+    load(1, 0x02000000 + 800*600 - 2048)
+    code.append(0xe58011d4)
+    vidc(0x84000080 + 800)
+    vidc(0x94000021 + 600)
+    pause()
+    code.extend([0xe3a01008, 0xe5c011e0])
+    pause()
+    vidc(0x84000300)
+    vidc(0x94000201)
+    load(1, 0x02000000 + 640*480 - 2048)
+    code.append(0xe58011d4)
+    code.extend([0xe3a01078, 0xe5c011e0])
     code.extend([0xef0600c0, 0xef0600c7, 0xef0400e1, 0xeafffffe])
     assert 0x100 + 4*len(code) <= src
     struct.pack_into('<%dI' % len(code), rom, 0x100, *code)
@@ -64,6 +83,14 @@ def main(command):
     proc.check_returncode()
     if 'Desktop prompt matched' in proc.stdout or 'HDMI VIDC20 640x480 8bpp' not in proc.stdout:
         raise SystemExit('Expected direct 640x480 8bpp desktop')
+    pos = 0
+    for message in ('HDMI VIDC20 640x480 8bpp', 'HDMI VIDC20 800x600 8bpp',
+                    'output=scaled-640x480', 'HDMI blank', 'HDMI VIDC20 640x480 8bpp'):
+        offset = proc.stdout.find(message, pos)
+        if offset < 0:
+            raise SystemExit('Missing mode transition: ' + message)
+        pos = offset + len(message)
+    print('PASS: native VGA -> scaled UniBoot -> blank -> native VGA')
     pos = 0
     for call in ('Wimp_Initialise', 'Wimp_Poll', 'Wimp_PollIdle'):
         start = proc.stdout.find(call + ' first call', pos)

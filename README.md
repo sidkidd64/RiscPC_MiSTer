@@ -4,6 +4,62 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.46 — Native Mode 28 with !Boot and buffered stereo
+
+[Build for DE10-Nano](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Test UniBoot and the Windows installer](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-media.yml)
+
+The RISC OS 3.70 Universal Boot VRAM profile normally asks for 800×600. This build sets the original PreDesk screen profiles to **WimpMode 28** (640×480, 256 colours), keeps !Boot enabled, and leaves the ROM and other startup files alone. Existing images need a one-time migration to change those preferences. Physical hardware and individual ROMs require testing.
+
+### Updating from v0.0.45
+
+1. Shut down RISC OS, wait for confirmation, then press Ctrl+C in SSH. Back up your files. Allow **at least 128 MiB plus filesystem overhead** on the MiSTer SD card for the extra copy.
+2. Extract the ZIP and replace **all three** files in the table below. Keep your existing HD4.hdf and ROM in place.
+3. While the desktop is stopped, run this once in a root SSH session. No Windows reinstall is needed.
+
+```sh
+sh /media/fat/RiscPC.sh --upgrade
+```
+
+Wait for **PASS: verified Mode 28 copy**. This command only prepares the new image, it does not boot the computer. It opens HD4.hdf read-only, checks the generated 128 MiB FileCore layout and looks for the original VRAM and NoVRAM files in !Boot.RO370Hook.Boot.PreDesk.Configure and the corresponding Choices.Boot directory. It changes only matching stock profiles in the copy and verifies every byte before publishing **HD4-46.hdf**. It refuses to overwrite an existing target. Custom preferences are preserved. Leave the session running until the command exits.
+
+The launcher automatically uses HD4-46.hdf for :4 whenever present. Subsequent guest writes go to this copy. To return to the original, shut down and move HD4-46.hdf elsewhere. Back up any files created on the copy first. If conversion fails, keep the original safe and use `--no-boot` for diagnosis. Do not run setup over an existing disk.
+
+### Files to copy
+
+| File | MiSTer destination |
+| --- | --- |
+| RiscPC.rbf | /media/fat/_Computer/ |
+| riscpc-desktop and RiscPC.sh | /media/fat/ |
+| Your raw RISC OS 3.70 RISCOS.ROM and HD4.hdf | /media/fat/games/RiscPC/ |
+| Optional raw second ADFS hard disc, e.g. Demos.hdf | /media/fat/games/RiscPC/ |
+
+### Fresh Windows x64 setup only
+
+Unzip into a new writable directory, keeping the Setup subfolder. Run **RiscPC-Setup.cmd**, review the terms and type **j**. No separate Python or Quartus installation is needed. The script downloads the original archives and verifies their SHA-256 digests, builds a new 128 MiB Icebird ADFS HD4.hdf and reads it back. The two Mode 28 profiles are installed automatically. Do not run --upgrade on this new image. The minimal offline Fallback/Blank.hdf contains only a Desktop command and empty folders.
+
+The personal image includes [Universal !Boot](https://www.riscos.com/ftp_space/generic/uniboot/index.htm) for your existing ROM, [StrongED](https://stronged.iconbar.com/) 4.70a22 under Apps with selected modes that fit ADFS filename and directory limits, and [SparkFS](https://www.davidpilling.com/wiki/index.php/SparkFS) 1.46 under Tools. Review the [personal download conditions](https://www.riscos.com/ftp_space/370/index.htm). Trusted local UniBoot.zip, StrongED.zip and SparkFS.zip in Setup take precedence and bypass the download hashes. The embedded CPython runtime includes its licence. Never upload your ROM or private images.
+
+### Start and test
+
+Reload **Computer → RiscPC** and check **V0.0.46** on the test card. In F12 choose **Source → Auto**, **USB input → On**, **Sound → On**. Close the menu, set low volume and run in SSH.
+
+```sh
+sh /media/fat/RiscPC.sh --selftest &&
+sh /media/fat/RiscPC.sh --sound-test &&
+sh /media/fat/RiscPC.sh
+```
+
+The two-second test plays a 500 Hz tone on the left and 1 kHz on the right. The normal start plays the guest's own PCM. Expect **RPC46 heartbeat OK**, **Boot=on**, **screen=640x480/8 output=native** and ongoing ACKs. Verify the desktop and open the Icebird drive. To stop, shut down in RISC OS and wait for confirmation before Ctrl+C in SSH. Wait for the process to finish before changing cores or media.
+
+Use `sh /media/fat/RiscPC.sh Demos.hdf` instead of the last command for a read-only :5 alongside writable :4. Choose the second image at startup. Use raw ADFS HDDs with 512-byte sectors and a valid FileCore boot block. The emulated CMOS is reset at each launch. Other launcher options are `--check-ide Demos.hdf` to test both boot blocks, `--no-boot` to skip !Boot while keeping :4, `--rom-only` for no drives, `--uk` for raw key codes instead of DE translation, and `--colours` for the VGA chart. The optional riscpc-live animation is separate.
+
+### Diagnostics
+
+- **screen** reports decoded guest geometry. **output=scaled** uses a 640×480 indexed preview of alternate VRAM modes. 16/32-bit colour is approximated with RGB332. Native Mode 28 remains pixel-for-pixel. During blanking after a valid frame the HPS keeps sending black frames so input and audio stay connected. Look for HDMI blank or HDMI VIDC20 lines. ACK_fps includes repeated frames.
+- Boot audio uses up to 320 ms of prebuffering, normal desktop playback targets 32 ms. **PCM_starved** counts late source slots. **PCM_gaps** counts playback FIFO underruns. Delayed interrupts may raise the first without audible gaps. Check **SD0 first 100ms**, **PCM_queued** and **PCM_late**. Only 16-bit guest DMA is supported.
+- **IDE** counts sector reads/writes/errors. **errors** counts Wimp_ReportError calls. The first eight reports print a bounded excerpt. Check the log for private information before sharing it.
+- Automated tests exercise the actual installer files, a copy-only upgrade, a synthetic ARM guest, monitor transitions, 208-frame DMA with delayed IRQs and MiSTer RTL. They do not contain or boot your commercial ROM.
+
 ## v0.0.45 — Two ADFS drives, German keyboard, stereo sound
 
 [Build the DE10-Nano package](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Test the Windows installer](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-media.yml)

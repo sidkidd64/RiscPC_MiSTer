@@ -281,7 +281,7 @@ module icebird_link (
                         state <= WRITE_HEAD;
                     end else if (notify_hps) begin
                         notify_hps <= vblank;
-                        wdata <= {32'h52504345,tick,ack};
+                        wdata <= {32'h52504346,tick,ack};
                         state <= BEACON;
                     end else if (dequeue) begin
                         event_seq <= event_seq + 32'd1;

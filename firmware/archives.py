@@ -65,7 +65,7 @@ def acquire(filename, folder):
         print('GET', url)
         try:
             opener = build_opener(SecureRedirect)
-            req = Request(url, headers={'User-Agent': 'RiscPC-MiSTer/0.0.45 (ADFS image builder)'})
+            req = Request(url, headers={'User-Agent': 'RiscPC-MiSTer/0.0.46 (ADFS image builder)'})
             with opener.open(req, timeout=30) as resp:
                 data = resp.read(LIMIT+1)
             if len(data) > LIMIT or not data.startswith(b'PK'):

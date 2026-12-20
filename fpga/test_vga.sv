@@ -68,7 +68,7 @@ module test_vga;
             if (wr) begin
                 if (burst !== 1) $fatal(1,"unexpected write burst");
                 if (pa == 32'h34000000) begin
-                    if (wdata[63:32] !== 32'h52504345) $fatal(1,"wrong VGA signature");
+                    if (wdata[63:32] !== 32'h52504346) $fatal(1,"wrong VGA signature");
                     ack <= wdata[23:0];
                 end else if (pa !== 32'h34000080) $fatal(1,"unexpected write %h",pa);
             end else begin

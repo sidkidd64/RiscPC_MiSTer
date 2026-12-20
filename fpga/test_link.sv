@@ -77,7 +77,7 @@ module test_link;
             if (wr) begin
                 if (burst !== 1) $fatal(1,"unexpected write burst");
                 if (pa === 32'h34000000) begin
-                    if (wdata[63:32] !== 32'h52504345 || head < 0)
+                    if (wdata[63:32] !== 32'h52504346 || head < 0)
                         $fatal(1,"unexpected heartbeat %h",wdata);
                     if (heartbeats && tick === wdata[31:24]) $fatal(1,"stale heartbeat");
                     tick <= wdata[31:24];

@@ -1,4 +1,4 @@
-name: RiscPC v0.0.45 FPGA, ADFS, German keyboard and stereo
+name: RiscPC v0.0.46 Mode 28 boot and buffered stereo
 on:
   push:
     paths:
@@ -47,7 +47,7 @@ jobs:
           bash fpga/prepare.sh framework build
           mkdir dist
           cp -R build dist/source
-          sed -n '/^## v0.0.45 /,/^## v0.0.44 /{ /^## v0.0.44 /!p; }' README.md > dist/START.md
+          sed -n '/^## v0.0.46 /,/^## v0.0.45 /{ /^## v0.0.45 /!p; }' README.md > dist/START.md
           test -s dist/START.md
           cp fpga/{card.py,test_audio.sv,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/{icebird-fpga,icebird-media}.yml dist/source/
@@ -87,6 +87,7 @@ jobs:
           if qemu-arm -cpu cortex-a9 dist/riscpc-desktop --check-ide dist/Fallback/Blank.hdf dist/Fallback/Blank.hdf; then exit 1; fi
           python3 firmware/test_hdmi.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
           python3 firmware/test_vga.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
+          python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
           qemu-arm -cpu cortex-a9 dist/riscpc-desktop --vga-test > build/frame.vga
           test "$(stat -c%s build/frame.vga)" = 308224
           qemu-arm -cpu cortex-a9 dist/riscpc-desktop --frame-test > build/frame.idx
@@ -151,14 +152,14 @@ jobs:
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.45-DE10-Nano
+          name: RiscPC-v0.0.46-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.45-reports
+          name: RiscPC-v0.0.46-reports
           path: |
             compile.log
             build/frame.rgb565
