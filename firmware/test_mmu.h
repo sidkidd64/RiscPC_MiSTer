@@ -33,10 +33,27 @@ static void mmu_selftest(void)
     MMU_CHECK(physical(va + 1024, PEEK) == UINT32_MAX);
     mem_set_privilege(1);
 
+    // Execute across AP quarters. Keep both 26-bit mode and PSR intact.
+    arm.reg[15] = (arm.reg[15] & ~arm.r15_mask) | (va + 1020 + 8);
+    arm.reg[10] = 0;
+    mem_write32(va + 1020, 0xe28aa001); // ADD r10,r10,#1
+    mem_write32(va + 1024, 0xe28aa002);
+    mem_write32(va + 1028, 0xeafffffe); // B .
+    MMU_CHECK(arm_exec() == 200 && arm.reg[10] == 3 && PC == va + 1028);
+    MMU_CHECK(pccache == (va + 1024) >> 10);
+    // New opcodes in the same subpage must be immediately visible.
+    mem_write32(data + 1028, 0xe28aa004);
+    mem_write32(data + 1032, 0xeafffffe);
+    MMU_CHECK(arm_exec() == 200 && arm.reg[10] == 7 && PC == va + 1032);
+    mem_set_privilege(0);
+    MMU_CHECK(pccache == UINT32_MAX);
+    mem_set_privilege(1);
+    MMU_CHECK(arm_exec() == 200 && pccache == (va + 1024) >> 10);
+
     arm.reg[0] = 0xff2;
     arm.reg[1] = 0;
     arm_store_multiple(0xe8820003, l2, 0); // STMIA r2,{r0,r1}
-    MMU_CHECK(*getpccache(va) == 42);
+    MMU_CHECK(pccache == UINT32_MAX && *getpccache(va) == 42);
     mem_write32(RAM + 4 * (VRAM >> 20), VRAM | 0xc02);
     mem_write32(RAM + 4 * ((VRAM + 2*MIB) >> 20), (VRAM + 2*MIB) | 0xc02);
     mem_write32(l1, VRAM | 1);

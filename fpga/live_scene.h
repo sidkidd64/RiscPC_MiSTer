@@ -239,7 +239,7 @@ static void render_frame(uint16_t *pixels, uint32_t frame)
     ib_span(pixels,0,218,320,0x4d39);
     for (int y=226;y<232;y++) ib_span(pixels,10,y,6,frame%60<35 ? 0x4ff8 : 0x1c12);
     ib_text(pixels,22,"HPS LIVE",0xafff);
-    ib_text(pixels,134,"V0.0.43",0x6dfe);
+    ib_text(pixels,134,"V0.0.44",0x6dfe);
     char count[10]="#00000000";
     for (int i=8;i>0;i--) {
         count[i]=(char)('0'+frame%10);

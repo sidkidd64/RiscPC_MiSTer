@@ -2,6 +2,9 @@
 // Desktop time is independent of CPU throughput and FPGA presentation.
 // Absolute 500 ns timestamps retain fractional ticks across host batches.
 static unsigned long long rpc_last_tick;
+// One field is 200000 units, so a 500 ns tick advances by exactly 5 or 6.
+// The first live batch inherits the 50 Hz phase of the boot-time clock.
+static unsigned rpc_field_phase = UINT32_MAX;
 
 static unsigned long long rpc_now(void)
 {
@@ -29,21 +32,28 @@ static void rpc_advance(unsigned long long ticks)
         }
     }
 
-    // Mode 0 at 50 Hz. IOCR is high for the first 1 ms of each field.
-    unsigned long long phase = frame_ticks + ticks;
-    if (phase >= 40000) {
-        unsigned edges = phase / 40000;
+    // Keep fractional phase across 50/60 Hz mode changes and host delays.
+    // Track the actual ticks since an edge separately for the 1 ms IOCR pulse.
+    int vga = (video_ctrl & 0x20) && display.bounds == 15 &&
+        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) == 640 &&
+        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) == 480;
+    unsigned rate = vga ? 6 : 5;
+    if (rpc_field_phase == UINT32_MAX) rpc_field_phase = frame_ticks * 5;
+    unsigned long long phase = rpc_field_phase + ticks * rate;
+    if (phase >= 200000) {
+        unsigned edges = phase / 200000;
         frame_edges += edges;
-        phase %= 40000;
+        phase %= 200000;
+        frame_ticks = (unsigned)phase / rate;
         if (video_ctrl & 0x20) {
             cursor.addr = cursor.init;
             cursor.reloads += edges;
         }
         irq |= IOMD_IRQA_FLYBACK;
         flyback = 1;
-    }
-    frame_ticks = phase;
-    if (phase >= 2000) flyback = 0;
+    } else frame_ticks += (unsigned)ticks;
+    rpc_field_phase = (unsigned)phase;
+    if (frame_ticks >= 2000) flyback = 0;
     if (irq) {
         bank_a.status |= irq;
         sync_lines();
@@ -61,6 +71,10 @@ static void rpc_clock_selftest(void)
     clocks[0] = (struct countdown){0x4e1f,0x4e1f,0,0};
     clocks[1] = (struct countdown){0xffff,0xffff,0,0};
     frame_edges = frame_ticks = flyback = 0;
+    rpc_field_phase = UINT32_MAX;
+    display.bounds = 15;
+    display.raw[0x83] = 128; display.raw[0x84] = 768;
+    display.raw[0x93] = 33; display.raw[0x94] = 289;
     bank_a.mask = IOMD_IRQA_TIMER_0 | IOMD_IRQA_FLYBACK;
     bank_a.status = 0;
     cursor.reloads = 0;
@@ -83,7 +97,42 @@ static void rpc_clock_selftest(void)
         clocks[1].expiries != 30 || clocks[1].count != 31615 ||
         frame_edges != 50 || frame_ticks || !flyback || cursor.reloads != 50 ||
         cursor.addr != cursor.init) fatal("Desktop clock drift\n");
+
+    // Mode 28 has three uneven fields in 100000 ticks. Test the first
+    // fractional transition, then let a single late batch span 57 more.
+    display.raw[0x94] = 513;
+    rpc_advance(33333);
+    if (frame_edges != 50 || flyback) fatal("Early VGA flyback\n");
+    rpc_advance(1);
+    if (frame_edges != 51 || !flyback || frame_ticks) fatal("VGA flyback missing\n");
+    rpc_advance(1999);
+    if (!flyback) fatal("Short VGA flyback\n");
+    rpc_advance(1);
+    if (flyback) fatal("Long VGA flyback\n");
+    rpc_advance(100000 - 35334);
+    if (frame_edges != 53 || rpc_field_phase || frame_ticks) fatal("VGA phase drift\n");
+    rpc_advance(1900000);
+    if (frame_edges != 110 || frame_ticks || rpc_field_phase || !flyback ||
+        cursor.reloads != 110 || clocks[0].expiries != 200) fatal("VGA clock drift\n");
+
+    // Simulate handoff from a partly elapsed diagnostic field. Half a
+    // legacy field leaves half a VGA field, with no extra edge at handoff.
+    frame_ticks = 20000;
+    flyback = 0;
+    rpc_field_phase = UINT32_MAX;
+    rpc_advance(16666);
+    if (frame_edges != 110 || flyback) fatal("Boot phase lost\n");
+    rpc_advance(1);
+    if (frame_edges != 111 || !flyback) fatal("VGA handoff failed\n");
+    rpc_advance(1500);
+    display.raw[0x94] = 289;
+    rpc_advance(499);
+    if (!flyback) fatal("Truncated flyback on mode change\n");
+    rpc_advance(1);
+    if (flyback) fatal("Extended flyback on mode change\n");
+    rpc_advance(2000000);
+    if (frame_edges != 161) fatal("Legacy timing did not resume\n");
     bank_a.mask = 0;
     sync_lines();
-    puts("PASS: IOMD 2 MHz, T0 100 Hz, 50 Hz flyback, IRQ latch and delayed batches");
+    puts("PASS: IOMD 2 MHz, T0 100 Hz, 50/60 Hz flyback, boot phase, IRQ latch and delayed batches");
 }

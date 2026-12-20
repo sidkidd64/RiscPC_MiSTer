@@ -4,9 +4,9 @@ module icebird_video (
     input  wire clk, reset,
     input  wire [1:0] pattern,
     input  wire freeze,
-    input  wire use_live, indexed, osd_open,
+    input  wire use_live, indexed, vga, osd_open,
     input  wire [23:0] pixel,
-    output wire [17:0] pixel_addr,
+    output wire [18:0] pixel_addr,
     output wire vblank,
     output reg [23:0] rgb,
     output reg hs, vs, de
@@ -73,7 +73,15 @@ module icebird_video (
     // 320 = 256 + 64. Clamp addresses during blanking.
     wire active = x < 640 && y < 480;
     wire [16:0] addr = active ? {y[9:1],8'b0} + {y[9:1],6'b0} + x[9:1] : 17'd0;
-    assign pixel_addr = indexed && active ? desktop_row + {8'd0,x} : {1'b0,addr};
+    // Keep the native VGA fetch position running under both the OSD and
+    // Test Only. The DDR reader sees one linear 640x480 raster per frame.
+    reg [18:0] vga_pos = 0;
+    always @(posedge clk) begin
+        if (vblank) vga_pos <= 0;
+        else if (active) vga_pos <= vga_pos + 1'd1;
+    end
+    assign pixel_addr = !active ? 19'd0 : vga ? vga_pos :
+                        indexed ? {1'b0,desktop_row} + {9'd0,x} : {2'b0,addr};
     assign vblank = x == 0 && y == 480;
     (* ramstyle = "M10K" *) reg [3:0] card [0:76799];
     initial $readmemh("card.mem", card);

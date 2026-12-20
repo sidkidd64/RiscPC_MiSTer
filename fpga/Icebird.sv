@@ -61,7 +61,7 @@ localparam CONF_STR = {
     "-;",
     "T[0],Restart Sweep;",
     "v,0;",
-    "V,v0.0.43"
+    "V,v0.0.44"
 };
 
 wire clk_sys;
@@ -99,16 +99,16 @@ assign LED_USER = 1'b0;
 reg [1:0] reset_pipe = 2'b11;
 always @(posedge clk_sys) reset_pipe <= {reset_pipe[0],RESET};
 
-wire [17:0] pixel_addr;
+wire [18:0] pixel_addr;
 wire [23:0] pixel;
-wire live, indexed, vblank;
+wire live, indexed, vga, vblank;
 assign DDRAM_CLK = clk_sys;
 assign DDRAM_BE = 8'hff;
 icebird_link link (
     .clk(clk_sys), .reset(reset_pipe[1]), .vblank(vblank),
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
-    .pixel_addr(pixel_addr), .pixel(pixel), .live(live), .indexed(indexed),
+    .pixel_addr(pixel_addr), .pixel(pixel), .live(live), .indexed(indexed), .vga(vga),
     .addr(DDRAM_ADDR), .burst(DDRAM_BURSTCNT), .busy(DDRAM_BUSY),
     .rd(DDRAM_RD), .wr(DDRAM_WE), .wdata(DDRAM_DIN),
     .rdata(DDRAM_DOUT), .ready(DDRAM_DOUT_READY)
@@ -116,7 +116,7 @@ icebird_link link (
 
 icebird_video video (
     .clk(clk_sys), .reset(reset_pipe[1] | status[0] | buttons[1]),
-    .use_live(live && !status[5]), .indexed(indexed), .pixel(pixel),
+    .use_live(live && !status[5]), .indexed(indexed), .vga(vga), .pixel(pixel),
     .pixel_addr(pixel_addr), .vblank(vblank),
     .osd_open(osd_pipe[1]), .pattern(status[2:1]), .freeze(status[3]),
     .rgb({VGA_R,VGA_G,VGA_B}), .hs(VGA_HS), .vs(VGA_VS), .de(VGA_DE)

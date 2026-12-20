@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// RiscPC v0.0.43. For the standard MiSTer DE10-Nano memory layout only.
+// RiscPC v0.0.44. For the standard MiSTer DE10-Nano memory layout only.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +21,7 @@
 #endif
 enum {
     BASE = 0x34000000, SLOT0 = 0x34040000, SLOT1 = 0x34080000,
-    MAGIC = 0x52504343, PUBLISH = 0x41000000, MASK = 0xffffff,
+    MAGIC = 0x52504344, PUBLISH = 0x41000000, MASK = 0xffffff,
     HEADER = 0x40 / 4, PIXELS = 320*240
 };
 static uint16_t image[PIXELS];
@@ -125,14 +125,14 @@ static int stream(volatile uint32_t *ctrl, volatile uint32_t *slots[2])
         if (ctrl[1] == MAGIC && current != tick) ++changes;
         tick = current;
         if (now_ms() >= deadline) {
-            fprintf(stderr,"No RPC43 heartbeat. Load RiscPC.rbf v0.0.43 first.\n");
+            fprintf(stderr,"No RPC44 heartbeat. Load RiscPC.rbf v0.0.44 first.\n");
             return 1;
         }
     }
     if (stopping) return 0;
     uint32_t seq = next_seq(ctrl[HEADER] & MASK);
     if (seq == (ctrl[0]&MASK)) seq = next_seq(seq);
-    printf("RPC43 heartbeat OK. Select Source -> Auto in the OSD. Ctrl+C stops.\n");
+    printf("RPC44 heartbeat OK. Select Source -> Auto in the OSD. Ctrl+C stops.\n");
     uint64_t start = now_ms();
     for (uint32_t frame=1; !stopping; ++frame) {
         render_frame(image,frame);
@@ -175,7 +175,7 @@ int main(int argc, char **argv)
         return 2;
     }
     setvbuf(stdout,NULL,_IOLBF,0);
-    puts("RiscPC HPS live v0.0.43 / 320x240 RGB565 / DE10-Nano");
+    puts("RiscPC HPS live v0.0.44 / 320x240 RGB565 / DE10-Nano");
     if (!riscpc_loaded()) {
         fprintf(stderr,"Load RiscPC first. Expected RiscPC in /tmp/CORENAME.\n");
         return 1;

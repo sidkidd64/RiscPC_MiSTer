@@ -5,9 +5,9 @@ module test_link;
     reg [10:0] ps2_key = 0;
     reg [24:0] ps2_mouse = 0;
     reg input_blocked = 0, force_stall = 0;
-    reg [17:0] pixel_addr = 0;
+    reg [18:0] pixel_addr = 0;
     wire [23:0] pixel;
-    wire live, rd, wr, indexed;
+    wire live, rd, wr, indexed, vga;
     wire [28:0] addr;
     wire [7:0] burst;
     wire [63:0] wdata;
@@ -75,7 +75,7 @@ module test_link;
             if (wr) begin
                 if (burst !== 1) $fatal(1,"unexpected write burst");
                 if (pa === 32'h34000000) begin
-                    if (wdata[63:32] !== 32'h52504343 || head < 0)
+                    if (wdata[63:32] !== 32'h52504344 || head < 0)
                         $fatal(1,"unexpected heartbeat %h",wdata);
                     if (heartbeats && tick === wdata[31:24]) $fatal(1,"stale heartbeat");
                     tick <= wdata[31:24];

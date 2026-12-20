@@ -4,6 +4,41 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.44 — 640 × 480 desktop in 256 colours
+
+[Build the matching DE10-Nano package on GitHub Actions](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml)
+
+This version starts the RiscPC with Mode 28 selected in volatile CMOS. It targets the English RISC OS 3.70 ROM on an original DE10-Nano running stock MiSTer Linux. The HPS runs the SA-110 interpreter with 128 MiB of guest RAM and 2 MiB of VRAM. Supply your own trusted, raw little-endian ROM. It stays local and unchanged.
+
+1. Stop the previous sender with **Ctrl+C**. Back up the old files outside the core folders. Extract **RiscPC-v0.0.44-DE10-Nano** and replace **both** `/media/fat/_Computer/RiscPC.rbf` and `/media/fat/riscpc-desktop`. The two programs in the package share a lock. The optional `riscpc-live` animation runs separately.
+2. Reload **Computer → RiscPC**. Check **V0.0.44** on the test card, select **Source → Auto** and **USB input → On** in F12 and close the menu.
+3. Run this in a root SSH session. Adjust the ROM path if necessary.
+
+```sh
+cp /media/fat/riscpc-desktop /tmp/riscpc-desktop &&
+chmod +x /tmp/riscpc-desktop &&
+/tmp/riscpc-desktop --selftest &&
+/tmp/riscpc-desktop /media/fat/games/RiscPC/RISCOS.ROM
+```
+
+Look for `RPC44 heartbeat OK`, `HDMI VIDC20 640x480 8bpp`, `FPGA ACK` and `Wimp ready`. Earlier monochrome frames or a temporarily black screen are possible. Once the desktop has settled, check for `screen=640x480/8`, T0 near 100 Hz, flyback near 60 Hz and ACK close to 60 fps. ACK counts repeated frames too. Compare idle MIPS with v0.0.43 and try dragging a window in !Draw. The mouse buttons are Select, Menu and Adjust from left to right. F12 remains reserved for MiSTer.
+
+**Stop with Ctrl+C before changing cores or starting another test.** Guest edits are volatile. There is no mass storage or audio output yet. Keep the last Live or STOP lines if a test fails.
+
+### Optional checks
+
+- `/tmp/riscpc-desktop --colours` displays 16 rows of 16 colours using the complete VGA path without a ROM. Stop it with Ctrl+C before starting the desktop.
+- `/tmp/riscpc-desktop --mono /media/fat/games/RiscPC/RISCOS.ROM` restores the previous boot configuration for this run, including the 640 × 256 desktop and 50 Hz guest flyback.
+- The new sender checks the MiSTer core name, DDR window and advancing RPC44 heartbeat. Mixing versions will fail the handshake. No Quartus installation is needed on the target.
+
+### Boot and scanout
+
+The emulator sets VGA monitor type 3, MouseStep 2, the numbered [Mode 28](https://www.riscos.com/support/users/userguide3/book3b/book3_17.html) and the [CMOS checksum](https://www.riscos.com/support/developers/prm/cmos.html). It selects startup language 10 only if the expected WindowManager and Desktop module headers match the target ROM layout. Other layouts use the Supervisor prompt detector and one-shot keyboard sequence. No guest code is patched. Only testing with the actual ROM can establish compatibility.
+
+The FPGA reads 8-bit pixels from DDR at 0x34100000 and 0x34180000 through a 16 KiB circular buffer. Each slot contains 307,200 pixel indices and 256 little-endian 0x00RRGGBB entries. The FPGA loads the next palette in advance, selects the new bank at vertical blank and acknowledges the ticket. The HPS updates the other bank and skips unchanged blocks. Cursor colours use the nearest available palette colours. The previous indexed 640 × 256 and RGB565 paths remain available.
+
+The live interpreter reuses a fetch pointer within each 1 KiB permission region. Changes to privilege, translation tables and relevant CP15 registers invalidate it. Desktop timers run independently of CPU throughput. The firmware in the source package builds with `CPUFLAGS="-mcpu=cortex-a9 -O3 -flto -DICEBIRD_HDMI" sh build.sh`. CI uses synthetic ARM guests and checks full VGA frames in RTL simulation, including DDR stalls and a mid-frame publication.
+
 ## v0.0.43 — RiscPC with USB keyboard and mouse
 
 [Build the matching DE10-Nano package on GitHub Actions](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml)

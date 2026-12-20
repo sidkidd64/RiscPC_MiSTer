@@ -196,9 +196,18 @@ static int boot_layout(void)
 
 // Recognise the v0.0.34 Supervisor screen, not a particular ROM address.
 // In this mode one byte represents an 8-pixel row of a character.
+#ifdef ICEBIRD_HDMI
+static int vga_prompt(void);
+#endif
 static int supervisor_prompt(void)
 {
-    if (!boot_layout()) return 0;
+    if (!boot_layout()) {
+#ifdef ICEBIRD_HDMI
+        return vga_prompt();
+#else
+        return 0;
+#endif
+    }
     const uint8_t *src = (const uint8_t *)video;
     static const uint8_t star[8] = {0,0x18,0x7e,0x3c,0x7e,0x18,0,0};
     for (unsigned y = 0; y < 8; ++y) {
@@ -296,6 +305,7 @@ static uint8_t table_used[130 * MIB / 1024];
 
 static void invalidate_mappings(void)
 {
+    pccache = UINT32_MAX;
     memset(mappings, 0, sizeof mappings);
 }
 
@@ -1392,7 +1402,11 @@ static void tick_timers(void)
     // Once Return reaches the guest, supply a diagnostic 50 Hz display
     // clock, even on an unchanged screen. IOCR is high for 1 ms. The
     // interrupt remains latched until the guest acknowledges IRQRQA.
-    if (desktop.consumed > RETURN_MAKE) {
+    if (desktop.consumed > RETURN_MAKE
+#ifdef ICEBIRD_HDMI
+        || wimp_init || (bank_a.mask & IOMD_IRQA_FLYBACK)
+#endif
+    ) {
         if (++frame_ticks == 40000) {
             frame_ticks = 0;
             ++frame_edges;
@@ -2119,7 +2133,13 @@ const uint32_t *getpccache(uint32_t a)
     return word(pa, 0);
 #endif
 }
-void mem_set_privilege(int priv) { memmode = priv; }
+void mem_set_privilege(int priv)
+{
+#ifdef ICEBIRD_HDMI
+    if (priv != memmode) pccache = UINT32_MAX;
+#endif
+    memmode = priv;
+}
 static unsigned cp_count;
 
 static unsigned cp_reg(uint32_t op)
@@ -2436,15 +2456,8 @@ void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
 }
 void debugger_after_instruction(uint32_t pc, uint32_t op) {}
 void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) {}
-int debugger_instruction_hook(uint32_t pc, uint32_t op)
+static __attribute__((cold,noinline)) void trace_instruction(uint32_t pc, uint32_t op)
 {
-    if (paint.resume && pc == paint.resume && arm.mode == paint.mode) paint_return();
-    static unsigned tick_phase;
-    if (tick_phase == 100) {
-        tick_timers();
-        tick_phase = 0;
-    }
-    ++tick_phase;
     if (fpa_pending) {
         fpa_pending = 0;
         if (fpa_traps <= 12)
@@ -2471,9 +2484,23 @@ int debugger_instruction_hook(uint32_t pc, uint32_t op)
         printf("IRQ fetch pc=%08x op=%08x lr=%08x spsr=%08x\n",
                pc, op, arm.reg[14], arm.spsr[IRQ]);
     }
+    if (steps < 16) printf("%06llu PC=%08x OP=%08x\n", steps, pc, op);
+}
+
+int debugger_instruction_hook(uint32_t pc, uint32_t op)
+{
+    static unsigned tick_phase;
+    if (paint.resume && pc == paint.resume && arm.mode == paint.mode) paint_return();
+    if (tick_phase == 100) {
+        tick_timers();
+        tick_phase = 0;
+    }
+    ++tick_phase;
+    if (fpa_pending || swi_pending || watch_fpa || watch_first_swi ||
+        pc == 0x18 || steps < 16)
+        trace_instruction(pc, op);
     current = pc;
     last_op = op;
-    if (steps < 16) printf("%06llu PC=%08x OP=%08x\n", steps, pc, op);
     steps++;
     return 0;
 }
@@ -2494,6 +2521,7 @@ static void load_rom(const char *path)
 
 #ifdef ICEBIRD_HDMI
 #include "hdmi.h"
+#include "rpc_boot.h"
 #include "test_mmu.h"
 #endif
 
@@ -2510,12 +2538,16 @@ int main(int argc, char **argv)
     int self = argc == 2 && !strcmp(argv[1], "--selftest");
 #ifdef ICEBIRD_HDMI
     int simulate = argc == 3 && !strcmp(argv[1], "--simulate");
+    if (argc == 3 && !strcmp(argv[1], "--simulate-vga")) simulate = 2;
+    int mono = argc == 3 && !strcmp(argv[1], "--mono");
+    int vga_test = argc == 2 && !strcmp(argv[1], "--vga-test");
+    int chart = argc == 2 && !strcmp(argv[1], "--colours");
     int frame_test = argc == 2 && !strcmp(argv[1], "--frame-test");
-    if (argc != 2 && !simulate) {
-        fprintf(stderr, "Usage: %s ROM | --selftest\n",argv[0]);
+    if (argc != 2 && !simulate && !mono) {
+        fprintf(stderr, "Usage: %s [--mono] ROM | --selftest | --colours\n",argv[0]);
         return 1;
     }
-    if (simulate) { ++argv; --argc; }
+    if (simulate || mono) { ++argv; --argc; }
 #endif
     unsigned long limit = 10000000;
     if (argc == 3 && strcmp(argv[1], "--selftest") && argv[2][0] &&
@@ -2532,6 +2564,16 @@ int main(int argc, char **argv)
     video = calloc(1, 2*MIB);
     if (!image || !main_ram || !video) fatal("Allocation failed\n");
 #ifdef ICEBIRD_HDMI
+    if (vga_test || chart) {
+        static uint32_t frame[VGA_WORDS];
+        if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
+        if (chart) {
+            puts("RiscPC v0.0.44 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            return hdmi_run(0,1);
+        }
+        if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
+        return fwrite(frame,sizeof frame,1,stdout) != 1;
+    }
     if (frame_test) {
         static uint32_t frame[IB_WORDS];
         if (isatty(STDOUT_FILENO) || vidc_frame_selftest() || vidc_frame(frame) != 1)
@@ -2548,16 +2590,12 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.43 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.44 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     if (!self) {
-        if (!simulate) {
-            // Same volatile MouseStep as the successful pointer probe.
-            bus.ram[0x12] = 2;
-            bus.ram[0x3f] = 1 + bus.ram[0x12];
-        }
+        configure_display(mono || simulate == 1);
         desktop.enabled = 1;
-        puts("Desktop waiting for 640x256 Supervisor prompt");
-        return hdmi_run(simulate);
+        puts("Waiting for Wimp or a recognised Supervisor prompt");
+        return hdmi_run(simulate,0);
     }
 #else
     puts("Icebird v0.0.39 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
@@ -2611,6 +2649,9 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     if (vidc_frame_selftest()) fatal("VIDC20 self-test failed\n");
     puts("PASS: VIDC20 640x256, palette, 1/2/4 bpp and cursor clipping");
+    if (vidc_vga_selftest()) fatal("VGA self-test failed\n");
+    puts("PASS: VGA 640x480, 256 colours, cursor, VRAM and VIDEND wrap");
+    boot_selftest();
     rpc_clock_selftest();
     hdmi_selftest();
     mmu_selftest();

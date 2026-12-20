@@ -1,4 +1,4 @@
-name: RiscPC v0.0.43 FPGA, USB input and real-time desktop
+name: RiscPC v0.0.44 FPGA and 640x480 256-colour desktop
 on:
   push:
     paths:
@@ -7,6 +7,8 @@ on:
       - 'firmware/hdmi.h'
       - 'firmware/rpc_input.h'
       - 'firmware/rpc_clock.h'
+      - 'firmware/rpc_boot.h'
+      - 'firmware/test_vga.py'
       - 'firmware/test_mmu.h'
       - 'firmware/vidc_frame.h'
       - 'firmware/build.sh'
@@ -51,14 +53,14 @@ jobs:
           bash fpga/prepare.sh framework build
           mkdir dist
           cp -R build dist/source
-          sed -n '/^## v0.0.43 /,/^## v0.0.42 /{ /^## v0.0.42 /!p; }' README.md > dist/START.md
+          sed -n '/^## v0.0.44 /,/^## v0.0.43 /{ /^## v0.0.43 /!p; }' README.md > dist/START.md
           test -s dist/START.md
-          cp fpga/{card.py,test_video.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
+          cp fpga/{card.py,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/icebird-fpga.yml dist/source/
           printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" "$RPCEMU" > dist/source/REVISIONS
           mkdir -p dist/source/firmware/src
           (cd upstream && cp --parents src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} COPYING ../dist/source/firmware/)
-          cp firmware/{icebird.c,build.sh,hdmi.h,vidc_frame.h,rpc_input.h,rpc_clock.h,test_mmu.h,test_desktop.py,test_hdmi.py} dist/source/firmware/
+          cp firmware/{icebird.c,build.sh,hdmi.h,vidc_frame.h,rpc_input.h,rpc_clock.h,rpc_boot.h,test_vga.py,test_mmu.h,test_desktop.py,test_hdmi.py} dist/source/firmware/
           cp -R dist/source/firmware desktop
           (cd desktop && CPUFLAGS="-mcpu=cortex-a9 -O3 -flto -DICEBIRD_HDMI" sh build.sh)
           mv desktop/icebird dist/riscpc-desktop
@@ -69,10 +71,13 @@ jobs:
         run: |
           qemu-arm -cpu cortex-a9 dist/riscpc-desktop --selftest
           python3 firmware/test_hdmi.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
+          python3 firmware/test_vga.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
+          qemu-arm -cpu cortex-a9 dist/riscpc-desktop --vga-test > build/frame.vga
+          test "$(stat -c%s build/frame.vga)" = 308224
           qemu-arm -cpu cortex-a9 dist/riscpc-desktop --frame-test > build/frame.idx
           test "$(stat -c%s build/frame.idx)" = 82176
 
-      - name: Simulate both DDR formats and HDMI scanout
+      - name: Simulate VGA, boot video and RGB565 with DDR stalls
         run: |
           qemu-arm -cpu cortex-a9 dist/riscpc-live --selftest
           qemu-arm -cpu cortex-a9 dist/riscpc-live --preview > build/frame.rgb565
@@ -80,6 +85,8 @@ jobs:
           cd build
           iverilog -g2012 -Wall -s test_link -o ../link_sim rtl/icebird_link.sv ../fpga/test_link.sv
           vvp ../link_sim
+          iverilog -g2012 -Wall -s test_vga -o ../vga_sim rtl/icebird_link.sv ../fpga/test_vga.sv
+          vvp ../vga_sim
           iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
           vvp ../video_sim
 
@@ -127,18 +134,19 @@ jobs:
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.43-DE10-Nano
+          name: RiscPC-v0.0.44-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.43-reports
+          name: RiscPC-v0.0.44-reports
           path: |
             compile.log
             build/frame.rgb565
             build/frame.idx
+            build/frame.vga
             build/output_files/*.summary
             build/output_files/*.rpt
           if-no-files-found: ignore
