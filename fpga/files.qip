@@ -1,0 +1,3 @@
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/icebird_video.sv
+set_global_assignment -name SYSTEMVERILOG_FILE Icebird.sv
+set_global_assignment -name SDC_FILE Icebird.sdc

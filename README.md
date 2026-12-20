@@ -4,6 +4,26 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.40 — Icebird FPGA test card
+
+[Build Icebird.rbf on GitHub Actions](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml)
+
+1. Download **Icebird-v0.0.40-DE10-Nano** from a successful FPGA run and extract the ZIP.
+2. Copy only `Icebird.rbf` into `/media/fat/_Computer/` on the MiSTer SD card.
+3. Choose **Computer → Icebird** in the MiSTer menu. Look for the bird, the version and an orange marker moving along the scale.
+4. Press **F12** or the OSD button. Change **Pattern** and check that switching back to **Icebird** restores the card.
+
+| OSD setting | What to check |
+| --- | --- |
+| Pattern | Icebird, eight colour bars, 40-pixel grid with cyan axes, 16 greyscale steps |
+| Sweep | Run or pause the orange marker on the card |
+| Aspect ratio | Default 4:3 or Full Screen |
+| Restart Sweep | Return the marker to the left edge |
+
+The FPGA produces a 640×480 progressive source at 60 Hz. HDMI output follows the MiSTer scaler settings. The target is the original DE10-Nano with the standard MiSTer pin configuration. This standalone video and OSD test needs no RISC OS ROM, external SDRAM or SSH command. The v0.0.39 HPS program below runs independently. Live video from the emulated Risc PC is still to come.
+
+The [FPGA workflow](.github/workflows/icebird-fpga.yml) pins [Template_MiSTer](https://github.com/MiSTer-devel/Template_MiSTer/tree/d6324f239f43d3b357ddcd82326e10533e32af6e) and a Quartus 17.0.2 container. It prepares the project with `bash fpga/prepare.sh framework build`, generates the original indexed artwork, simulates four video frames with Icarus and runs Quartus for the Cyclone V. The download includes the assembled source project and a checksum. The separate reports artifact contains compiler and timing diagnostics.
+
 ## v0.0.39 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)

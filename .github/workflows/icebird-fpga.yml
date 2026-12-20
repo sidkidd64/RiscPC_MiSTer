@@ -1,0 +1,101 @@
+name: Icebird v0.0.40 FPGA
+on:
+  push:
+    paths:
+      - 'fpga/**'
+      - '.github/workflows/icebird-fpga.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fpga:
+    name: DE10-Nano test card and OSD
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
+      QUARTUS: raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: MiSTer-devel/Template_MiSTer
+          ref: ${{ env.TEMPLATE }}
+          persist-credentials: false
+          path: framework
+
+      - name: Assemble the project and simulate four frames
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+          bash fpga/prepare.sh framework build
+          mkdir dist
+          cp -R build dist/source
+          cp fpga/{card.py,test_video.sv,prepare.sh} dist/source/
+          cp .github/workflows/icebird-fpga.yml dist/source/
+          printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" > dist/source/REVISIONS
+          cd build
+          iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
+          vvp ../video_sim
+
+      - name: Pull Quartus Prime Lite 17.0.2
+        run: |
+          # Reserve space on the disposable hosted VM for the Cyclone V tools.
+          if [ "$(df -BG --output=avail / | tail -1 | tr -dc '0-9')" -lt 23 ]; then
+            sudo rm -rf /usr/local/lib/android/sdk
+          fi
+          df -h /
+          image="ghcr.io/$QUARTUS"
+          if ! docker pull "$image"; then
+            image="$QUARTUS"
+            docker pull "$image"
+          fi
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker run --rm --network none "$image" quartus_sh --version
+
+      - name: Compile Icebird for Cyclone V and check timing
+        run: |
+          set -o pipefail
+          quartus() {
+            docker run --rm --network none -v "$PWD/build:/build" -w /build "$IMAGE" "$@"
+          }
+          quartus quartus_sh --flow compile Icebird 2>&1 | tee compile.log
+          cat build/output_files/Icebird.fit.summary
+          cat build/output_files/Icebird.sta.summary
+          python3 - <<'PY'
+          import pathlib, re
+          out = pathlib.Path('build/output_files')
+          summary = (out/'Icebird.sta.summary').read_text(errors='replace')
+          slacks = [float(v) for v in re.findall(r'^\s*Slack\s*:\s*(-?[0-9.]+)', summary, re.M)]
+          if not slacks or min(slacks) < 0:
+              raise SystemExit('Missing or negative timing slack. Check the STA report.')
+          print('PASS: minimum reported slack %.3f ns' % min(slacks))
+          PY
+          # Request a compressed MiSTer bitstream explicitly.
+          quartus quartus_cpf -c -o bitstream_compression=on output_files/Icebird.sof Icebird.rbf
+          test -s build/Icebird.rbf
+          cp build/Icebird.rbf dist/
+          cd dist
+          stat -c '%n %s bytes' Icebird.rbf
+          sha256sum Icebird.rbf | tee SHA256SUMS
+
+      - name: Upload the MiSTer core and matching sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: Icebird-v0.0.40-DE10-Nano
+          path: dist/
+          if-no-files-found: error
+      - name: Keep Quartus diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Icebird-v0.0.40-reports
+          path: |
+            compile.log
+            build/output_files/*.summary
+            build/output_files/*.rpt
+          if-no-files-found: ignore
