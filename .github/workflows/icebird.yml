@@ -1,4 +1,4 @@
-name: Icebird v0.0.38 SA-110 reset tracer
+name: Icebird v0.0.39 SA-110 reset tracer
 on:
   push:
     paths:
@@ -12,7 +12,7 @@ permissions:
 jobs:
   trace:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,9 +51,9 @@ jobs:
           grep -q 'Progress steps=1000000 pc=' trace.txt
           # Exercise the new upper bound without spinning on a valid ROM.
           rc=0
-          run_trace short.img 2000000000 || rc=$?
+          run_trace short.img 4000000000 || rc=$?
           test "$rc" = 4
-          for n in 0 201 2000000200 -200 200x; do
+          for n in 0 201 4000000200 4294967296 -200 200x; do
             rc=0
             run_trace sample.img "$n" || rc=$?
             test "$rc" = 1
@@ -1372,6 +1372,11 @@ jobs:
           grep -q '^STOP unmapped write detail=00009d00 pc=03809d34' wimp.log
       - name: Check Desktop, Apps, Paint double-click and new sprite via guest input
         run: python3 firmware/test_desktop.py qemu-arm -cpu cortex-a9 dist/icebird
+      - name: Verify the diagonal, ICEBIRD strokes and missing redraw on a native build
+        run: |
+          cp -R dist/source native
+          (cd native && CC=gcc CPUFLAGS='' sh build.sh)
+          python3 firmware/test_desktop.py --draw ./native/icebird
       - name: Run 500 million instructions and compare four checkpoints and the final BMP
         run: |
           python3 - <<'PY'
@@ -1397,6 +1402,6 @@ jobs:
           echo 'PASS: four BMP checkpoints and final frame match at 500M'
       - uses: actions/upload-artifact@v4
         with:
-          name: icebird-v0.0.38-armv7
+          name: icebird-v0.0.39-armv7
           path: dist/
           if-no-files-found: error

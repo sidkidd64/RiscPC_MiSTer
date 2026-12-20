@@ -4,11 +4,11 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
-## v0.0.38 — SA-110 reset tracer
+## v0.0.39 — SA-110 reset tracer
 
 [Cloud builds](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird.yml)
 
-Download the **icebird-v0.0.38-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
+Download the **icebird-v0.0.39-armv7** artifact from a successful run. Extract the ZIP and copy only `icebird` to `/media/fat/` on MiSTer. In an SSH shell:
 
 ```sh
 cp /media/fat/icebird /tmp/icebird
@@ -25,6 +25,30 @@ For a reset trace use a trusted, locally held, raw little-endian 2, 4 or 8 MiB R
 ```
 
 The tracer prints up to 16 PC/opcode pairs. Exit 3 is an intentional diagnostic stop. Report the Last fetch and STOP lines and any preceding CP15 value. Exit 4 indicates a fatal error such as a bad image size. No boot changes are needed.
+
+### Draw a black diagonal and ICEBIRD in !Paint
+
+The v0.0.38 MiSTer run opened the editor for `newsprite` at 640×256 in mode 0. This test targets that English RISC OS 3.7 layout. Choose a fresh BMP name for each run. Allow four billion instructions for the full sequence.
+
+```sh
+ICEBIRD_DRAW=1 ICEBIRD_SHOTS=1 ICEBIRD_BMP=/media/fat/icebird39.bmp /tmp/icebird /media/fat/games/RiscPC/RISCOS.ROM 4000000000
+```
+
+`ICEBIRD_DRAW=1` includes the Desktop, Apps and Paint tests. For just the diagonal, use `ICEBIRD_DRAW=line` with a fresh filename and a budget of `2200000000`. The previous `ICEBIRD_PAINT=1` test alone still stops sending input at the blank editor.
+
+Icebird checks the window edges, tool label, colour cells and blank strip above the tools. It clicks the black swatch and waits for Paint to highlight it. Each stroke holds Select and moves the IOMD counters one pixel at a time because [Paint's pixel tool](https://github.com/stardot/RiscOS_371/blob/master/Sources/Apps/Paint/c/Tools#L626-L725) samples individual points. The first dot establishes the offset from the visible arrow tip. Each subsequent move waits for guest sampling, cursor position and black ink. Only the guest updates the sprite and framebuffer.
+
+| Capture suffix | Expected result |
+| --- | --- |
+| `-paint-result.bmp` | Blank editor |
+| `-paint-black.bmp` | Black selected in Colours |
+| `-paint-diagonal.bmp` | 25 black pixels in a rising diagonal, pointer moved away |
+| `-paint-icebird.bmp` | Diagonal and seven hand-drawn capitals, 390 black pixels in total |
+| `-paint-error.bmp` | Diagnostic capture on a rejected layout, guest error or timeout |
+
+Look for `Draw diagonal verified` and `Draw ICEBIRD verified`. Both compare the entire drawing strip in raw VRAM with the expected path, excluding the hardware cursor. At the final stop, `Draw phase=done strokes=11 diagonal=25 pixels=390` and `final_match=1` confirm the image is still present. The separate `sprite_changes` counter checks white-to-black bit transitions in the private mono sprite across successful [OS_SpriteOp 42](https://www.riscos.com/support/developers/prm/sprites.html) calls. The expected count is 390, or 25 for the line alone. If a counter differs, keep the Draw lines and BMPs for diagnosis. The captures are screenshots. The sprite itself remains in guest memory only.
+
+CI exercises the ARMv7 binary through sprite creation under QEMU. A native build runs the longer mouse and drawing tests with a synthetic ARM guest, including a stalled redraw that must release Select. Both tests run without private ROMs. Confirm the full application on MiSTer.
 
 ### Double-click !Paint and create a blank sprite
 
@@ -286,7 +310,7 @@ The synthetic QEMU test clears 128 MiB using STMIA, writes one byte through a mi
 
 ### Extended boot trace and VRAM coverage
 
-The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 2000000000. Numbered BMPs are requested every 100 million steps through 500 million, then every 500 million before the final stop. For example, append `100000` to reproduce the previous budget. Progress is printed at 1 and 2 million instructions, then every 5 million through 100 million and every 25 million after that.
+The v0.0.17 MiSTer run reached its 100,000 instruction limit with 113,662 VRAM writes. The default budget is now 10 million instructions. An optional decimal argument after the ROM path sets a multiple of 200 from 200 through 4000000000. Numbered BMPs are requested every 100 million steps through 500 million, then every 500 million before the final stop. For example, append `100000` to reproduce the previous budget. Progress is printed at 1 and 2 million instructions, then every 5 million through 100 million and every 25 million after that.
 
 At a diagnostic stop, the VRAM range shows the inclusive lowest and highest physical bytes written after folding mirrors. It may contain gaps. The unique byte count excludes repeated writes. The nonzero byte count reflects the final contents of those touched bytes. W32 and W8 count individual word and byte stores, including repeats. Zero stores count writes of a zero value. No pixel format or visible image is inferred from these counts.
 

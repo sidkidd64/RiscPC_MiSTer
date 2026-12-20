@@ -796,8 +796,10 @@ static void sound_tick(void)
 // One gesture at a time. Only the guest moves the visible cursor and
 // dispatches events. The counters persist across targets.
 enum pointer_phase { OFF, WAITING, MOVING, DOWN, UP, DONE, BLOCKED };
-enum target { APPS_ICON, PAINT_FILE, PAINT_BAR, PAINT_OK };
-static const char *const targets[] = {"Apps", "Paint file", "Paint bar", "Paint OK"};
+enum target { APPS_ICON, PAINT_FILE, PAINT_BAR, PAINT_OK, BLACK, STROKE, PARK };
+static const char *const targets[] = {
+    "Apps", "Paint file", "Paint bar", "Paint OK", "Draw black", "Draw pen", "Draw park"
+};
 static const char *const shots[] = {"target", "paint-target", "paint-bar", "paint-ok"};
 static uint16_t position[2];
 static struct gesture {
@@ -806,15 +808,42 @@ static struct gesture {
     unsigned pressed, released, down_reads, up_reads, clicks, creates, opens;
     unsigned long long stores;
     int x, y, tx, ty;
-} mouse, apps_result;
+} mouse, apps_result, paint_result;
 static struct {
     enum target target;
     unsigned enabled, init, icon, dialog, visible, created, selected, opens, errors;
-    unsigned width, height, area, name, created_frame;
+    unsigned width, height, area, name, created_frame, sprite_mode;
     int ox, oy, x, y;
     // At most one synchronous Wimp or SpriteOp return is of interest.
     unsigned resume, mode, call, block;
 } paint;
+
+// Each polyline is one continuous Select drag. The upper strip of the
+// v0.0.38 editor is clear of both floating palettes. Coordinates refer to
+// the visible arrow, with y increasing downwards. Zero terminates a stroke.
+struct point { int x, y; };
+static const struct point strokes[][8] = {
+    {{142,86},{166,62}},                                      // /
+    {{185,66},{185,82}},                                      // I
+    {{217,66},{201,66},{197,70},{197,78},{201,82},{217,82}},   // C
+    {{249,66},{229,66},{229,82},{249,82}},                    // E
+    {{230,74},{244,74}},
+    {{261,82},{261,66},{278,66},{281,69},{281,71},{278,74},{262,74}}, // B
+    {{279,75},{281,77},{281,79},{278,82},{262,82}},
+    {{293,66},{293,82}},                                      // I
+    {{305,82},{305,66},{322,66},{325,69},{325,71},{322,74},{306,74}}, // R
+    {{318,75},{325,82}},
+    {{337,82},{337,66},{352,66},{357,71},{357,77},{352,82},{338,82}}  // D
+};
+enum { STROKES = sizeof strokes / sizeof strokes[0],
+       STRIP_X = 112, STRIP_Y = 58, STRIP_BYTES = 37, STRIP_ROWS = 35 };
+static struct {
+    unsigned enabled, line_only, stroke, vertex, pixels, diagonal, finished, waits;
+    int dx, dy; // hardware pointer to painted pixel, calibrated on first dot
+    uint8_t expected[STRIP_ROWS][STRIP_BYTES];
+    unsigned sprite_calls, sprite_changes, byte_addr, bit;
+    int sx, sy;
+} draw;
 
 static unsigned black_pixels(const uint8_t *src, unsigned row, unsigned first, unsigned bytes)
 {
@@ -903,8 +932,8 @@ static int pointer_target(int *tx, int *ty)
             for (int x = *tx-10; x <= *tx+10; ++x) pixels += ink(x,y);
         return pixels >= 8 && pixels < 180;
     }
+    default: return 0; // Drawing uses precise movement and held-button feedback.
     }
-    return 0;
 }
 
 // The arrow in this mode has transparent padding before the tip.
@@ -940,12 +969,32 @@ static void press_select(void)
            targets[paint.target], steps, mouse.x, mouse.y, mouse.clicks);
 }
 
+static void release_select(void)
+{
+    mouse.phase = UP;
+    mouse.released = frame_edges;
+    printf("%s Select up steps=%u down_reads=%u\n",
+           targets[paint.target], steps, mouse.down_reads);
+}
+
+static void move_counters(int dx, int dy)
+{
+    position[0] = (uint16_t)(position[0] + dx);
+    position[1] = (uint16_t)(position[1] - dy);
+    mouse.axes = 0;
+    mouse.last_move = frame_edges;
+    ++mouse.moves;
+}
+
 static void next_target(void)
 {
     if (paint.target == APPS_ICON) {
         apps_result = mouse;
         apps_result.phase = DONE;
         apps_result.stores = vram_writes - mouse.stores;
+    } else if (paint.target == PAINT_OK) {
+        paint_result = mouse;
+        paint_result.phase = DONE;
     }
     ++paint.target;
     mouse = (struct gesture){.phase = WAITING};
@@ -978,11 +1027,192 @@ static void after_release(void)
         if (gap >= 25 && paint.created && paint.selected && paint.opens &&
             frame_edges - paint.created_frame >= 15) {
             checkpoint("paint-result");
-            mouse.phase = DONE;
+            if (draw.enabled) next_target();
+            else mouse.phase = DONE;
         }
         return;
     }
     if (gap >= 5) next_target();
+}
+
+// Compare the entire strip in guest VRAM, excluding the independent VIDC
+// cursor. A transient redraw or a few dark pixels cannot pass this test.
+static int strip_matches(void)
+{
+    const uint8_t *src = (const uint8_t *)video + 80*STRIP_Y + STRIP_X/8;
+    for (unsigned row = 0; row < STRIP_ROWS; ++row)
+        if (memcmp(src + row*80,draw.expected[row],STRIP_BYTES)) return 0;
+    return 1;
+}
+
+static int ink_rect(int x, int y, int width, int height)
+{
+    int total = 0;
+    for (int j = 0; j < height; ++j)
+        for (int i = 0; i < width; ++i) total += ink(x+i,y+j);
+    return total;
+}
+
+static int paint_layout(void)
+{
+    // Editor top edge, tools window, Set/clear pixels label, colour cells.
+    return paint.selected && !paint.visible && paint.width == 640 && paint.height == 256 &&
+           paint.sprite_mode == 0 && ink_rect(104,54,316,1) == 316 &&
+           ink_rect(192,95,214,1) == 214 && ink_rect(200,158,196,12) == 272 &&
+           ink_rect(426,55,30,15) == 450 && ink_rect(460,56,20,13) == 19 &&
+           strip_matches();
+}
+
+static void draw_block(const char *reason)
+{
+    if (mouse.phase == DOWN) release_select();
+    mouse.phase = BLOCKED; // board_input immediately reports all buttons up
+    printf("Draw blocked %s steps=%u target=%s tip=%d,%d want=%d,%d axes=%u pixels=%u\n",
+           reason,steps,targets[paint.target],mouse.x,mouse.y,mouse.tx,mouse.ty,
+           mouse.axes,draw.pixels);
+    printf("Draw editor top=%d tools=%d label=%d black=%d white=%d strip_match=%d\n",
+           ink_rect(104,54,316,1),ink_rect(192,95,214,1),ink_rect(200,158,196,12),
+           ink_rect(426,55,30,15),ink_rect(460,56,20,13),strip_matches());
+    checkpoint("paint-error");
+}
+
+static void draw_move(enum target target, int x, int y)
+{
+    paint.target = target;
+    mouse = (struct gesture){.phase = MOVING, .tx = x, .ty = y};
+    draw.waits = 0;
+}
+
+static void begin_stroke(void)
+{
+    struct point p = strokes[draw.stroke][0];
+    draw.vertex = 1;
+    draw_move(STROKE,p.x,p.y);
+}
+
+// Only the guest can paint a pixel. Calibrate the pointer hotspot on the
+// first one, then require a new black dot at every subsequent target.
+static void drag_point(void)
+{
+    if (!draw.pixels) {
+        int found = 0;
+        for (int y = -3; y <= 3; ++y)
+            for (int x = -4; x <= 4; ++x)
+                if (ink(mouse.tx+x,mouse.ty+y)) {
+                    draw.dx = x;
+                    draw.dy = y;
+                    ++found;
+                }
+        if (found != 1) return;
+        printf("Draw first black pixel=%d,%d offset=%d,%d steps=%u\n",
+               mouse.tx+draw.dx,mouse.ty+draw.dy,draw.dx,draw.dy,steps);
+    }
+    int x = mouse.tx + draw.dx, y = mouse.ty + draw.dy;
+    unsigned col = x - STRIP_X, row = y - STRIP_Y;
+    if (col >= STRIP_BYTES*8 || row >= STRIP_ROWS) {
+        draw_block("outside canvas strip");
+        return;
+    }
+    if (!ink(x,y)) return;
+    draw.expected[row][col/8] |= 1u << (col%8);
+    ++draw.pixels;
+    draw.waits = 0;
+    const struct point *path = strokes[draw.stroke];
+    if (path[draw.vertex].x == mouse.tx && path[draw.vertex].y == mouse.ty)
+        ++draw.vertex;
+    struct point next = path[draw.vertex];
+    if (!next.x) {
+        release_select();
+        return;
+    }
+    // All segments are axial or 45 degrees. Move only one pixel per
+    // acknowledged point, as Paint samples the mouse on Wimp null events.
+    mouse.tx += (next.x > mouse.tx) - (next.x < mouse.tx);
+    mouse.ty += (next.y > mouse.ty) - (next.y < mouse.ty);
+    move_counters(mouse.tx-mouse.x,2*(mouse.ty-mouse.y));
+}
+
+static void draw_frame(void)
+{
+    if (!mono_desktop() || desktop.errors || paint.errors) {
+        draw_block("mode or guest error");
+        return;
+    }
+    if (++draw.waits > 16) {
+        draw_block(mouse.phase == WAITING ? "editor layout" :
+                   mouse.phase == DOWN ? "pen feedback timeout" :
+                   mouse.phase == UP ? "release or redraw timeout" : "motion timeout");
+        return;
+    }
+    if (mouse.phase == WAITING) {
+        if (!paint_layout()) { mouse.match = 0; return; }
+        if (++mouse.match == 3) draw_move(BLACK,440,62);
+        return;
+    }
+    if (mouse.phase == DOWN && paint.target == BLACK) {
+        if (mouse.down_reads && frame_edges - mouse.pressed >= 4) {
+            release_select();
+            draw.waits = 0;
+        }
+        return;
+    }
+    if (mouse.phase == UP) {
+        if (!mouse.up_reads || frame_edges - mouse.released < 4 || !strip_matches()) return;
+        if (paint.target == BLACK) {
+            // Paint prints the selected colour number over the solid cell.
+            int n = ink_rect(432,56,16,13);
+            if (n < 120 || n == 208) return;
+            printf("Draw black selected steps=%u\n", steps);
+            checkpoint("paint-black");
+            begin_stroke();
+        } else {
+            ++draw.stroke;
+            printf("Draw stroke=%u pixels=%u sprite_changes=%u steps=%u\n",
+                   draw.stroke,draw.pixels,draw.sprite_changes,steps);
+            if (draw.stroke == 1 || draw.stroke == STROKES)
+                draw_move(PARK,draw.stroke == 1 ? 176 : 410,106);
+            else begin_stroke();
+        }
+        return;
+    }
+
+    int x, y;
+    if ((mouse.moves && mouse.axes != 3) || !arrow_tip(&x,&y)) return;
+    int same = mouse.moves && mouse.x == x && mouse.y == y;
+    mouse.x = x;
+    mouse.y = y;
+    if (mouse.phase == DOWN) {
+        if (mouse.down_reads && x == mouse.tx && y == mouse.ty) drag_point();
+        return;
+    }
+    if (x != mouse.tx || y != mouse.ty) {
+        if (same) return; // never queue a second delta behind an unseen move
+        if (mouse.moves >= 40) { draw_block("motion limit"); return; }
+        mouse.settled = draw.waits = 0;
+        move_counters(mouse_delta(mouse.tx-x),mouse_delta(2*(mouse.ty-y)));
+        return;
+    }
+    if (!strip_matches() || ++mouse.settled < 3) return;
+    if (paint.target == PARK) {
+        if (!draw.diagonal) {
+            draw.diagonal = draw.pixels;
+            printf("Draw diagonal verified pixels=%u steps=%u\n", draw.pixels,steps);
+            checkpoint("paint-diagonal");
+            if (!draw.line_only) { begin_stroke(); return; }
+        } else {
+            printf("Draw ICEBIRD verified pixels=%u steps=%u\n", draw.pixels,steps);
+            checkpoint("paint-icebird");
+        }
+        draw.finished = 1;
+        mouse.phase = DONE;
+        return;
+    }
+    if (paint.target == BLACK && !paint_layout()) {
+        draw_block("palette changed");
+        return;
+    }
+    draw.waits = 0;
+    press_select();
 }
 
 // Once per 50 Hz diagnostic flyback. Release is unconditional even if a
@@ -990,14 +1220,10 @@ static void after_release(void)
 static void pointer_frame(void)
 {
     if (mouse.phase == OFF || mouse.phase == DONE || mouse.phase == BLOCKED) return;
+    if (paint.target >= BLACK) { draw_frame(); return; }
     if (mouse.phase == DOWN) {
         unsigned held = frame_edges - mouse.pressed;
-        if (held >= 4 && (mouse.down_reads || held >= 10)) {
-            mouse.phase = UP;
-            mouse.released = frame_edges;
-            printf("%s Select up steps=%u down_reads=%u\n",
-                   targets[paint.target], steps, mouse.down_reads);
-        }
+        if (held >= 4 && (mouse.down_reads || held >= 10)) release_select();
         return;
     }
     if (paint.enabled && (desktop.errors || paint.errors)) {
@@ -1056,11 +1282,7 @@ static void pointer_frame(void)
     // pointer after each movement instead of assuming a fixed pixel gain.
     int dx = abs(ex) <= 4 ? 0 : mouse_delta(ex/2);
     int dy = abs(ey) <= 3 ? 0 : mouse_delta(ey);
-    position[0] = (uint16_t)(position[0] + dx);
-    position[1] = (uint16_t)(position[1] - dy);
-    mouse.axes = 0;
-    mouse.last_move = frame_edges;
-    ++mouse.moves;
+    move_counters(dx,dy);
     if (mouse.moves <= 4 || mouse.moves % 8 == 0)
         printf("%s move=%u tip=%d,%d delta=%d,%d counters=%04x,%04x\n",
                targets[paint.target], mouse.moves, x, y, dx, -dy, position[0], position[1]);
@@ -1078,12 +1300,18 @@ static void apps_summary(void)
         fprintf(stderr, "Apps after press Wimp_CreateWindow=%u Wimp_OpenWindow=%u VRAM stores=%llu\n",
                 a->creates, a->opens, a == &mouse ? vram_writes - a->stores : a->stores);
     if (!paint.enabled) return;
+    const struct gesture *p = paint.target < BLACK ? &mouse : &paint_result;
     fprintf(stderr, "Paint phase=%s target=%s moves=%u tip=%d,%d clicks=%u down_reads=%u up_reads=%u\n",
-            phases[mouse.phase], targets[paint.target], mouse.moves, mouse.x, mouse.y, mouse.clicks,
-            mouse.down_reads, mouse.up_reads);
+            phases[p->phase], targets[paint.target < BLACK ? paint.target : PAINT_OK],
+            p->moves, p->x, p->y, p->clicks, p->down_reads, p->up_reads);
     fprintf(stderr, "Paint init=%u icon=%u dialog=%08x visible=%u created=%u selected=%u opens=%u errors=%u\n",
             paint.init, paint.icon, paint.dialog, paint.visible, paint.created, paint.selected,
             paint.opens, paint.errors);
+    if (draw.enabled)
+        fprintf(stderr, "Draw phase=%s strokes=%u diagonal=%u pixels=%u sprite_calls=%u sprite_changes=%u final_match=%u\n",
+                paint.target < BLACK ? "waiting" : phases[mouse.phase],draw.stroke,
+                draw.diagonal,draw.pixels,draw.sprite_calls,draw.sprite_changes,
+                draw.finished && mono_desktop() && strip_matches());
 }
 
 static void tick_timers(void)
@@ -1169,7 +1397,8 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
         static unsigned logs;
         unsigned axis = (reg - 0x0a0) / 4;
         if (write) position[axis] = (uint16_t)data;
-        else if (mouse.phase == MOVING) mouse.axes |= 1u << axis;
+        else if (mouse.phase == MOVING || (paint.target == STROKE && mouse.phase == DOWN))
+            mouse.axes |= 1u << axis;
         if (logs++ < 16)
             printf("IOMD %c MOUSE%c addr=%08x value=%04x pc=%08x\n",
                    write ? 'W' : 'R', axis ? 'Y' : 'X', a,
@@ -1280,7 +1509,8 @@ static uint32_t board_input(void)
     const uint32_t value = mouse.phase == DOWN ? 0x30 : 0x70;
     if (mouse.phase == DOWN && ++mouse.down_reads == 1)
         printf("%s guest read Select down value=30 pc=%08x steps=%u\n", targets[paint.target], current, steps);
-    if ((mouse.phase == UP || mouse.phase == DONE) && ++mouse.up_reads == 1)
+    if ((mouse.phase == UP || mouse.phase == DONE ||
+         (mouse.phase == BLOCKED && mouse.released)) && ++mouse.up_reads == 1)
         printf("%s guest read Select up value=70 pc=%08x steps=%u\n", targets[paint.target], current, steps);
     if (io_count++ < 32)
         printf("BOARD R BUTTONS addr=%08x value=%08x pc=%08x\n",
@@ -1849,6 +2079,31 @@ static void dialog_position(void)
     printf("Paint dialog visible OK=%d,%d steps=%u\n", paint.x, paint.y, steps);
 }
 
+// Observe OS_SpriteOp 42 in the calling task's mapping. Paint can move
+// its sprite area, so acquire the header anew for each write. Mode 0 has
+// 80 bytes per row here. Sprite coordinates start at the bottom left.
+static int watch_pixel(void)
+{
+    uint32_t addr = arm.reg[2], x = arm.reg[3], y = arm.reg[4], h[15];
+    if (x >= 640 || y >= 256 || !inspect(addr,h,sizeof h) ||
+        !guest_label(addr+4,"newsprite") || h[4] != 19 || h[5] != 255 ||
+        h[6] || h[7] != 31 || h[10] || h[8] != 60 || h[0] < 60+20480 ||
+        addr > UINT32_MAX-h[0]) return 0;
+    if (!draw.sprite_calls++)
+        printf("Draw SpriteOp 42 xy=%u,%u colour=%u palette=%06x,%06x steps=%u\n",
+               x,y,arm.reg[5],h[11]>>8,h[13]>>8,steps);
+    // The mono sprite's own palette is reversed relative to the VIDC.
+    if ((h[11] >> 8) || (h[13] >> 8) != 0xffffff || arm.reg[5]) return 0;
+    int sx = (int)x - mouse.tx, sy = 255 - (int)y - mouse.ty;
+    if (draw.pixels && (sx != draw.sx || sy != draw.sy)) return 0;
+    draw.sx = sx;
+    draw.sy = sy;
+    draw.byte_addr = addr + h[8] + (255-y)*80 + x/8;
+    draw.bit = 1u << (x%8);
+    uint8_t before;
+    return inspect(draw.byte_addr,&before,1) && (before & draw.bit);
+}
+
 static void paint_swi(unsigned number)
 {
     // The StrongARM RISC_OSLib veneers commonly use OS_CallASWIR12.
@@ -1884,6 +2139,8 @@ static void paint_swi(unsigned number)
             paint.visible = 0;
         return;
     case 0x2e: // OS_SpriteOp in Paint's private area
+        if (paint.target == STROKE && mouse.phase == DOWN &&
+            arm.reg[0] == 0x22a && watch_pixel()) break;
         if (paint.target != PAINT_OK || !mouse.pressed || paint.selected) return;
         if (arm.reg[0] == 0x10f && !paint.created) {
             printf("Paint sprite request %ux%u mode=%08x steps=%u\n",
@@ -1891,6 +2148,7 @@ static void paint_swi(unsigned number)
             if (!guest_label(arm.reg[2],"newsprite")) return;
             paint.width = arm.reg[4];
             paint.height = arm.reg[5];
+            paint.sprite_mode = arm.reg[6];
             paint.area = block;
             paint.name = arm.reg[2];
         } else if (arm.reg[0] != 0x118 || !paint.created ||
@@ -1935,7 +2193,11 @@ static void paint_return(void)
         break;
     }
     case 0x2e:
-        if (!paint.created) {
+        if (paint.selected) {
+            uint8_t after;
+            if (inspect(draw.byte_addr,&after,1) && !(after & draw.bit))
+                ++draw.sprite_changes;
+        } else if (!paint.created) {
             paint.created = 1;
             paint.created_frame = frame_edges;
             printf("Paint sprite created %ux%u name=newsprite steps=%u\n",
@@ -2092,8 +2354,8 @@ int main(int argc, char **argv)
         strspn(argv[2], "0123456789") == strlen(argv[2]))
         limit = strtoul(argv[2], NULL, 10);
     else if (argc != 2) limit = 0;
-    if (!limit || limit > 2000000000 || limit % 200) {
-        fprintf(stderr, "Usage: %s --selftest | ROM [steps (200..2000000000 in multiples of 200)]\n", argv[0]);
+    if (!limit || limit > 4000000000UL || limit % 200) {
+        fprintf(stderr, "Usage: %s --selftest | ROM [steps (200..4000000000 in multiples of 200)]\n", argv[0]);
         return 1;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -2109,11 +2371,14 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
-    puts("Icebird v0.0.38 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+    puts("Icebird v0.0.39 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
     const char *autostart = getenv("ICEBIRD_DESKTOP");
     const char *apps = getenv("ICEBIRD_APPS");
     const char *launch = getenv("ICEBIRD_PAINT");
-    paint.enabled = !self && launch && !strcmp(launch, "1");
+    const char *drawing = getenv("ICEBIRD_DRAW");
+    draw.line_only = drawing && !strcmp(drawing, "line");
+    draw.enabled = !self && drawing && (draw.line_only || !strcmp(drawing, "1"));
+    paint.enabled = draw.enabled || (!self && launch && !strcmp(launch, "1"));
     if (paint.enabled || (!self && apps && !strcmp(apps, "1"))) {
         mouse.phase = WAITING;
         // Only this test seeds the otherwise blank, volatile PCF8583.
@@ -2122,6 +2387,8 @@ int main(int argc, char **argv)
         bus.ram[0x3f] = 1 + bus.ram[0x12];
         puts("Apps waiting for icon bar, temporary MouseStep=2");
         if (paint.enabled) puts("Paint waiting for Apps, double-click and new sprite");
+        if (draw.enabled) printf("Draw waiting for editor, goal=%s\n",
+                                 draw.line_only ? "diagonal" : "diagonal + ICEBIRD");
     }
     desktop.enabled = mouse.phase != OFF || (!self && autostart && !strcmp(autostart, "1"));
     if (desktop.enabled) puts("Desktop waiting for 640x256 Supervisor prompt");

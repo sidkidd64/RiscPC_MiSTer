@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def apps_guest(code, load, expect, valid, rom, paint):
+def apps_guest(code, load, expect, valid, rom, paint, draw):
     # Synthetic bar with simple blocks of the measured pixel counts. No
     # OS artwork is used. Change one pixel in the negative test.
     load(5, 0x02000000 + 222*80)
@@ -65,6 +65,8 @@ def apps_guest(code, load, expect, valid, rom, paint):
     code.extend([0xef0600c1, 0xef0400c5, 0xe3a010ff, 0xe5c21008])
     if paint is not None:
         paint_guest(code, load, click, rom, paint)
+    if draw is not None:
+        draw_guest(code, load, click, rom, draw)
     code.append(0xeafffffe)
 
 
@@ -147,7 +149,82 @@ def paint_guest(code, load, click, rom, valid):
     row(128, 0, 8)
 
 
-def fixture(star=True, apps=None, paint=None):
+def draw_guest(code, load, click, rom, redraw):
+    # Mock editor with a real, independent mode 0 sprite in guest RAM.
+    # Use flat blocks for tool and swatch signatures, no Paint artwork.
+    def copy(src, dest, data):
+        rom[src:src+len(data)] = data
+        load(0, src)
+        load(1, dest)
+        load(5, len(data)//4)
+        code.extend([0xe4902004, 0xe4812004, 0xe2555001, 0x1afffffb])
+
+    load(1, 0x03808800)
+    code.append(0xef0600c6)  # close Create new sprite
+    screen = bytearray(80 * 176)
+    for left, y, width, height in [(104, 54, 316, 1), (192, 95, 214, 1),
+                                   (426, 55, 30, 15), (460, 56, 19, 1),
+                                   (200, 158, 136, 2)]:
+        for row in range(y, y+height):
+            for x in range(left, left+width):
+                screen[80*row+x//8] |= 1 << (x % 8)
+    copy(0x10000, 0x02000000, screen)
+    size = 60 + 2*20480
+    area = struct.pack('<5I12s11I', 16+size, 1, 16, 16+size, size, b'newsprite',
+                       19, 255, 0, 31, 60, 60+20480, 0, 0, 0, 0xffffff00, 0xffffff00)
+    copy(0x20000, 0x10010000, area + b'\xff'*(size-60))
+
+    load(3, 0x03400000)
+    click()
+    # Require the swatch click within 4 x 3 pixels of (440,62). r6 and
+    # r7 are the last counters, shifted left by 16 in the click routine.
+    code.extend([0xe1a01846, 0xe2411073, 0xe3510008, 0x8afffffe,
+                 0xe1a018c7, 0xe241103e, 0xe3510006, 0x8afffffe])
+    load(1, 0x02000000 + 62*80 + 55)
+    code.extend([0xe3a05000, 0xe5c15000])  # highlight the black entry
+
+    # The SWI vector now implements only SpriteOp 42, returning as before
+    # for the other calls. Clear the addressed bit in the sprite image
+    # using the bottom-left coordinates, without touching video memory.
+    handler = [
+        0xe240dc02, 0xe35d002a, 0x11b0f00e,      # r0 == 512+42?
+        0xe264d0ff, 0xe08dd10d,                  # r13 = (255-y)*5
+        0xe1a0c1a3, 0xe08cc20d, 0xe28cc03c,      # r12 = x/8 + row*80 + 60
+        0xe203d007, 0xe3a05001, 0xe1a0dd15,      # r13 = 1 << (x & 7)
+        0xe7d2500c, 0xe1c5500d, 0xe7c2500c,      # LDRB, BIC, STRB
+        0xe3a05000, 0xe186d827, 0xe1b0f00e]      # remember counters, return
+    struct.pack_into('<I', rom, 8, 0xea000000 | ((0x9000-16)//4))
+    struct.pack_into('<%dI' % len(handler), rom, 0x9000, *handler)
+    load(0, 0x22a)
+    load(1, 0x10010000)
+    load(2, 0x10010010)
+    loop = len(code)
+    load(12, 10000)
+    code.extend([0xe25cc001, 0x1afffffd])
+    load(3, 0x03200000)
+    code.extend([0xe59360a0, 0xe59370a4, 0xe1a06806, 0xe1a07807])
+    load(3, 0x03400000)
+    code.extend([0xe088c846, 0xe583c000, 0xe049c8c7, 0xe583c000, 0xe04bc8c7, 0xe583c000,
+                 0xe5dac000, 0xe35c0030, 0x13e0d000])  # Select held?
+    code.append(0x1a000000 | ((loop-len(code)-2) & 0xffffff))
+    code.extend([0xe186c827, 0xe15d000c])  # ignore stationary repeats
+    code.append(0x0a000000 | ((loop-len(code)-2) & 0xffffff))
+    # Paint one pixel per changed sample. Deliberately put the hot spot
+    # one pixel left of the visible tip and reject off-canvas presses.
+    code.extend([0xe3a030dc, 0xe0833846, 0xe3a040b7, 0xe08448c7,
+                 0xe353000c, 0x3afffffe, 0xe3530f4d, 0x2afffffe,
+                 0xe35400da, 0x3afffffe, 0xe35400fc, 0x8afffffe,
+                 0xef02002e])
+    if redraw:
+        # Redraw at (100+x,310-y) from the sprite's bottom-left coords.
+        # The video palette is inverted, so a black pixel sets a bit.
+        code.extend([0xe2833064, 0xe2644f4d, 0xe2844002, 0xe0844104,
+                     0xe1a0c1a3, 0xe08cc204, 0xe28cc402, 0xe2033007,
+                     0xe3a04001, 0xe5dc5000, 0xe1855314, 0xe5cc5000, 0xe3a05000])
+    code.append(0xea000000 | ((loop-len(code)-2) & 0xffffff))
+
+
+def fixture(star=True, apps=None, paint=None, draw=None):
     rom = bytearray(4 << 20)
     struct.pack_into('<I', rom, 0, 0xea00003e)   # branch to 0x100
     struct.pack_into('<I', rom, 8, 0xe1b0f00e)   # synthetic SWI return
@@ -252,17 +329,19 @@ def fixture(star=True, apps=None, paint=None):
     if apps is None:
         code.append(0xe59021c8)  # adjacent register unsupported on Risc PC
     else:
-        apps_guest(code, load, expect, apps, rom, paint)
+        apps_guest(code, load, expect, apps, rom, paint, draw)
+    assert 0x100 + 4*len(code) <= 0x8000
     struct.pack_into('<%dI' % len(code), rom, 0x100, *code)
     return rom
 
 
-def run(root, enabled, star, steps, apps=None, paint=None):
+def run(root, enabled, star, steps, apps=None, paint=None, draw=None):
     path = root / 'guest.img'
-    path.write_bytes(fixture(star, apps if paint is None else True, paint))
+    path.write_bytes(fixture(star, apps if paint is None else True, paint, draw))
     env = dict(os.environ, ICEBIRD_DESKTOP=str(enabled), ICEBIRD_SHOTS='1',
                ICEBIRD_APPS='1' if apps is not None else '0',
-               ICEBIRD_PAINT='1' if paint is not None else '0',
+               ICEBIRD_PAINT='1' if paint is not None and draw is None else '0',
+               ICEBIRD_DRAW='1' if draw is not None else '0',
                ICEBIRD_BMP=str(root / 'guest.bmp'), ICEBIRD_MONO='0')
     proc = subprocess.run(sys.argv[1:] + [str(path), str(steps)], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -276,6 +355,50 @@ def red_pixels(root, stage):
     b = (root / ('guest-' + stage + '.bmp')).read_bytes()
     return [(x,y) for y in range(256) for x in range(640)
             if b[54+3*((255-y)*640+x):57+3*((255-y)*640+x)] == b'\0\0\xff']
+
+
+def drawing(root, stage):
+    b = (root / ('guest-paint-' + stage + '.bmp')).read_bytes()
+    return {(x, y) for y in range(58, 93) for x in range(112, 408)
+            if b[54+3*((255-y)*640+x):57+3*((255-y)*640+x)] == bytes(3)}
+
+
+# Run these long synthetic guest cases on a native build. The separate
+# QEMU regression continues to exercise the ARMv7 binary through Paint OK.
+if sys.argv[1:2] == ['--draw']:
+    del sys.argv[1]
+    for redraw in (False, True):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            log = run(root, 0, True, 3400000000 if redraw else 1150000000,
+                      paint=True, draw=redraw)
+            assert 'STOP instruction limit' in log
+            assert not drawing(root, 'result')
+            assert log.count('Draw black Select down') == 1
+            if not redraw:
+                # A sprite write without a screen update must time out
+                # and release Select, even with working cursor feedback.
+                assert 'Draw phase=blocked' in log and 'Draw blocked pen feedback timeout' in log
+                assert 'sprite_calls=1 sprite_changes=1 final_match=0' in log
+                assert 'Draw pen guest read Select up' in log
+                assert 'Draw diagonal verified' not in log
+                assert not (root / 'guest-paint-diagonal.bmp').exists()
+                continue
+            assert 'Draw phase=done strokes=11 diagonal=25 pixels=390' in log
+            assert 'sprite_calls=390 sprite_changes=390 final_match=1' in log
+            assert 'Draw diagonal verified' in log and 'Draw ICEBIRD verified' in log
+            assert log.count('Draw pen Select down') == log.count('Draw pen Select up') == 11
+            line = {(141+i, 86-i) for i in range(25)}
+            assert drawing(root, 'diagonal') == line
+            result = drawing(root, 'icebird')
+            assert line <= result and len(result) == 390
+            # Independent per-letter pixel counts in the captured image.
+            for left, right, count in [(184, 184, 17), (196, 216, 49), (228, 248, 72),
+                                       (260, 280, 82), (292, 292, 17), (304, 324, 66),
+                                       (336, 356, 62)]:
+                assert sum(left <= x <= right and 66 <= y <= 82 for x, y in result) == count
+    print('PASS: missing redraw releases Select, 25-pixel diagonal and ICEBIRD match guest output')
+    sys.exit(0)
 
 
 with tempfile.TemporaryDirectory() as work:
