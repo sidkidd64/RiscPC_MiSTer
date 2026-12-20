@@ -11,7 +11,7 @@ cp -R "$template/rtl/pll" "$template/rtl/pll.v" "$template/rtl/pll.qip" "$dest/r
 cp "$template/Template.qsf" "$dest/Icebird.qsf"
 cp "$template/Template.sdc" "$dest/Icebird.sdc"
 cp "$src"/{Icebird.qpf,Icebird.sv,files.qip} "$dest/"
-cp "$src/rtl/icebird_video.sv" "$dest/rtl/"
+cp "$src"/rtl/{icebird_video,icebird_link}.sv "$dest/rtl/"
 cd "$dest"
 # sys/pll_q17.qip already includes rtl/pll.qip. Only change the core PLL.
 pll=rtl/pll/pll_0002.v

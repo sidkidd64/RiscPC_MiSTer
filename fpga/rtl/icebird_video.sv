@@ -4,6 +4,10 @@ module icebird_video (
     input  wire clk, reset,
     input  wire [1:0] pattern,
     input  wire freeze,
+    input  wire use_live,
+    input  wire [15:0] pixel,
+    output wire [16:0] pixel_addr,
+    output wire vblank,
     output reg [23:0] rgb,
     output reg hs, vs, de
 );
@@ -11,6 +15,7 @@ module icebird_video (
     reg [5:0] cell_x = 0, cell_y = 0;
     reg [3:0] band = 0;
     reg [1:0] mode = 0;
+    reg show_live = 0;
     reg [9:0] marker = 64;
     reg reverse_dir = 0, restart = 0;
 
@@ -25,6 +30,7 @@ module icebird_video (
                 y <= 0;
                 cell_y <= 0;
                 mode <= pattern;
+                show_live <= use_live;
                 restart <= 0;
                 if (restart || reset) begin
                     marker <= 64;
@@ -51,6 +57,8 @@ module icebird_video (
     // 320 = 256 + 64. Clamp addresses during blanking.
     wire active = x < 640 && y < 480;
     wire [16:0] addr = active ? {y[9:1],8'b0} + {y[9:1],6'b0} + x[9:1] : 17'd0;
+    assign pixel_addr = addr;
+    assign vblank = x == 0 && y == 480;
     (* ramstyle = "M10K" *) reg [3:0] card [0:76799];
     initial $readmemh("card.mem", card);
     reg [3:0] index;
@@ -77,13 +85,14 @@ module icebird_video (
     endfunction
 
     // Match the synchronous ROM latency for every pattern and sync signal.
-    reg active_q, hs_q, vs_q, card_q, marker_q;
+    reg active_q, hs_q, vs_q, card_q, marker_q, live_q;
     reg [23:0] test_q;
     always @(posedge clk) begin
         active_q <= active;
         hs_q <= x >= 656 && x < 752;
         vs_q <= y >= 490 && y < 492;
         card_q <= mode == 0;
+        live_q <= show_live;
         marker_q <= x >= marker && x < marker + 10'd8 && y >= 410 && y < 416;
         case (mode)
             1: test_q <= bars(band[3:1]);
@@ -101,6 +110,8 @@ module icebird_video (
         vs <= vs_q;
         de <= active_q;
         if (!active_q) rgb <= 24'h000000;
+        else if (live_q) rgb <= {pixel[15:11],pixel[15:13],
+                                 pixel[10:5],pixel[10:9],pixel[4:0],pixel[4:2]};
         else if (!card_q) rgb <= test_q;
         else rgb <= marker_q ? 24'hff9c46 : colour(index);
     end

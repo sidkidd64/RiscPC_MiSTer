@@ -30,7 +30,6 @@ assign USER_OUT = '1;
 assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
-assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 
 assign VGA_SL = 0;
 assign VGA_F1 = 0;
@@ -54,13 +53,14 @@ assign BUTTONS = 0;
 localparam CONF_STR = {
     "Icebird;;",
     "-,RiscPC / Icebird Edition;",
+    "O[5],Source,Auto,Test Only;",
     "O[2:1],Pattern,Icebird,Colour Bars,Grid,Greyscale;",
     "O[3],Sweep,Run,Pause;",
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "T[0],Restart Sweep;",
     "v,0;",
-    "V,v0.0.40"
+    "V,v0.0.41"
 };
 
 wire clk_sys;
@@ -92,8 +92,23 @@ assign LED_USER = 1'b0;
 reg [1:0] reset_pipe = 2'b11;
 always @(posedge clk_sys) reset_pipe <= {reset_pipe[0],RESET};
 
+wire [16:0] pixel_addr;
+wire [15:0] pixel;
+wire live, vblank;
+assign DDRAM_CLK = clk_sys;
+assign DDRAM_BE = 8'hff;
+icebird_link link (
+    .clk(clk_sys), .reset(reset_pipe[1]), .vblank(vblank),
+    .pixel_addr(pixel_addr), .pixel(pixel), .live(live),
+    .addr(DDRAM_ADDR), .burst(DDRAM_BURSTCNT), .busy(DDRAM_BUSY),
+    .rd(DDRAM_RD), .wr(DDRAM_WE), .wdata(DDRAM_DIN),
+    .rdata(DDRAM_DOUT), .ready(DDRAM_DOUT_READY)
+);
+
 icebird_video video (
     .clk(clk_sys), .reset(reset_pipe[1] | status[0] | buttons[1]),
+    .use_live(live && !status[5]), .pixel(pixel),
+    .pixel_addr(pixel_addr), .vblank(vblank),
     .pattern(status[2:1]), .freeze(status[3]),
     .rgb({VGA_R,VGA_G,VGA_B}), .hs(VGA_HS), .vs(VGA_VS), .de(VGA_DE)
 );

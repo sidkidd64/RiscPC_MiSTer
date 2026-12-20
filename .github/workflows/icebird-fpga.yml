@@ -1,4 +1,4 @@
-name: Icebird v0.0.40 FPGA
+name: Icebird v0.0.41 FPGA and HPS live video
 on:
   push:
     paths:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   fpga:
-    name: DE10-Nano test card and OSD
+    name: DE10-Nano HPS live video and OSD
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -28,17 +28,28 @@ jobs:
           persist-credentials: false
           path: framework
 
-      - name: Assemble the project and simulate four frames
+      - name: Assemble the project and build the Cortex-A9 sender
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends iverilog
+          sudo apt-get install -y --no-install-recommends iverilog gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
           bash fpga/prepare.sh framework build
           mkdir dist
           cp -R build dist/source
-          cp fpga/{card.py,test_video.sv,prepare.sh} dist/source/
+          sed -n '/^## v0.0.41 /,/^## v0.0.40 /{ /^## v0.0.40 /!p; }' README.md > dist/START.md
+          cp fpga/{card.py,test_video.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/icebird-fpga.yml dist/source/
           printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" > dist/source/REVISIONS
+          arm-linux-gnueabihf-gcc -std=c11 -O3 -Wall -Wextra -Werror -static -s \
+            -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard fpga/icebird-live.c -lm -o dist/icebird-live
+
+      - name: Run the ARM sender and simulate the DDR interface and video
+        run: |
+          qemu-arm -cpu cortex-a9 dist/icebird-live --selftest
+          qemu-arm -cpu cortex-a9 dist/icebird-live --preview > build/frame.rgb565
+          test "$(stat -c%s build/frame.rgb565)" = 153600
           cd build
+          iverilog -g2012 -Wall -s test_link -o ../link_sim rtl/icebird_link.sv ../fpga/test_link.sv
+          vvp ../link_sim
           iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
           vvp ../video_sim
 
@@ -80,22 +91,23 @@ jobs:
           test -s build/Icebird.rbf
           cp build/Icebird.rbf dist/
           cd dist
-          stat -c '%n %s bytes' Icebird.rbf
-          sha256sum Icebird.rbf | tee SHA256SUMS
+          stat -c '%n %s bytes' Icebird.rbf icebird-live
+          sha256sum Icebird.rbf icebird-live | tee SHA256SUMS
 
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: Icebird-v0.0.40-DE10-Nano
+          name: Icebird-v0.0.41-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Icebird-v0.0.40-reports
+          name: Icebird-v0.0.41-reports
           path: |
             compile.log
+            build/frame.rgb565
             build/output_files/*.summary
             build/output_files/*.rpt
           if-no-files-found: ignore

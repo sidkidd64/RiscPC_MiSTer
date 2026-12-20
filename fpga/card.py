@@ -128,7 +128,7 @@ for i in range(3):
     x = 16 + 5*i
     poly(5+i,(x,19),(x+3,12),(x+6,12),(x+3,19))
 text(37,12,'RISCPC / MISTER FPGA',9)
-text(263,12,'V0.0.40',13)
+text(263,12,'V0.0.41',13)
 landscape()
 bird()
 text(52,151,'ICEBIRD',4,5,3,6,True)

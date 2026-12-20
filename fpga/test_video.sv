@@ -5,12 +5,20 @@ module test_video;
     reg [1:0] pattern = 0;
     wire [23:0] rgb;
     wire hs, vs, de;
+    reg use_live = 0;
+    reg [15:0] pixel;
+    wire [16:0] pixel_addr;
+    wire vblank;
+    always @(posedge clk) pixel <= pixel_addr[15:0];
     icebird_video dut (.clk(clk), .reset(reset), .pattern(pattern), .freeze(freeze),
+                       .pixel_addr(pixel_addr), .vblank(vblank),
+                       .use_live(use_live), .pixel(pixel),
                        .rgb(rgb), .hs(hs), .vs(vs), .de(de));
     always #19.841 clk = ~clk; // 25.2 MHz
 
     integer frame, y, x;
     reg [3:0] level;
+    reg [15:0] expected_pixel;
 
     task automatic check_rgb(input [23:0] expected);
         if (rgb !== expected)
@@ -20,7 +28,7 @@ module test_video;
     initial begin
         // The ROM and the output register add two rising edges to (0,0).
         @(negedge clk);
-        for (frame = 0; frame < 4; frame = frame + 1)
+        for (frame = 0; frame < 6; frame = frame + 1)
             for (y = 0; y < 525; y = y + 1)
                 for (x = 0; x < 800; x = x + 1) begin
                     @(negedge clk);
@@ -36,6 +44,7 @@ module test_video;
                     if (y == 123 && x == 207) begin
                         pattern = pattern + 2'd1;
                         freeze = ~freeze;
+                        use_live = frame == 3;
                     end
                     if (frame == 1 && y == 200) begin
                         if (x == 644) reset = 1;
@@ -50,7 +59,7 @@ module test_video;
                             if (x >= 64 && x < 72 && y >= 410 && y < 416)
                                 check_rgb(24'hff9c46);
                         end
-                        1: case (x / 80)
+                        1,5: case (x / 80)
                             0: check_rgb(24'hffffff);
                             1: check_rgb(24'hffff00);
                             2: check_rgb(24'h00ffff);
@@ -72,9 +81,15 @@ module test_video;
                             level = x / 40;
                             check_rgb({6{level}});
                         end
+                        4: begin
+                            expected_pixel = (y/2)*320 + x/2;
+                            check_rgb({expected_pixel[15:11],expected_pixel[15:13],
+                                       expected_pixel[10:5],expected_pixel[10:9],
+                                       expected_pixel[4:0],expected_pixel[4:2]});
+                        end
                     endcase
                 end
-        $display("PASS: 4 frames, 640x480 active, 800x525 total, sync through reset, black blanking and frame-latched patterns");
+        $display("PASS: 6 frames, 640x480, sync through reset, patterns, RGB565 2x and fallback");
         $finish;
     end
 endmodule
