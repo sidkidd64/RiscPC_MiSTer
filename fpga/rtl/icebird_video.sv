@@ -4,7 +4,7 @@ module icebird_video (
     input  wire clk, reset,
     input  wire [1:0] pattern,
     input  wire freeze,
-    input  wire use_live, indexed,
+    input  wire use_live, indexed, osd_open,
     input  wire [23:0] pixel,
     output wire [17:0] pixel_addr,
     output wire vblank,
@@ -18,6 +18,8 @@ module icebird_video (
     reg [3:0] band = 0;
     reg [1:0] mode = 0;
     reg show_live = 0;
+    reg show_ribbon = 0;
+    reg [7:0] scroll = 0;
     reg [9:0] marker = 64;
     reg reverse_dir = 0, restart = 0;
 
@@ -35,6 +37,8 @@ module icebird_video (
                 cell_y <= 0;
                 mode <= pattern;
                 show_live <= use_live;
+                show_ribbon <= osd_open;
+                scroll <= (show_ribbon && osd_open) ? scroll + 8'd1 : 8'd0;
                 restart <= 0;
                 if (restart || reset) begin
                     marker <= 64;
@@ -96,15 +100,68 @@ module icebird_video (
         endcase
     endfunction
 
+    // ICEBIRD EDITION and a small diamond. Each slot contains eight rows
+    // from the top down, MSB first. Two copies fit in the 512-pixel strip.
+    function automatic [7:0] title_row(input [3:0] slot, input [2:0] row);
+        reg [63:0] glyph;
+        begin
+            case (slot)
+                0,4,10,12: glyph = 64'h7e18181818187e00; // I
+                        1: glyph = 64'h3c66606060663c00; // C
+                      2,8: glyph = 64'h7e60607c60607e00; // E
+                        3: glyph = 64'h7c66667c66667c00; // B
+                        5: glyph = 64'h7c66667c786c6600; // R
+                      6,9: glyph = 64'h786c6666666c7800; // D
+                       11: glyph = 64'h7e18181818181800; // T
+                       13: glyph = 64'h3c66666666663c00; // O
+                       14: glyph = 64'h66767e7e6e666600; // N
+                       15: glyph = 64'h0000183c18000000;
+                  default: glyph = 64'd0;
+            endcase
+            title_row = glyph[{~row,3'b000} +: 8];
+        end
+    endfunction
+
+    // A synchronized MiSTer OSD flag gates the whole ribbon at frame start.
+    // Only the outgoing RGB changes. Guest VRAM and video timing stay intact.
+    wire [7:0] column = x[7:0] + scroll - {6'd16,~y[3:2]};
+    wire [7:0] row_bits = title_row(column[7:4],y[3:1]);
+    wire ink = row_bits[7-column[3:1]];
+    wire [4:0] slash = x[4:0] + {2'b00,y[3:1]};
+    reg [23:0] ribbon_colour;
+    always @* begin
+        ribbon_colour = y[0] ? 24'h081226 : 24'h0e2040;
+        if (y == 440 || y == 471) ribbon_colour = 24'h2284c6;
+        else if (y[9:4] == 6'd28) begin // y = 448..463
+            if (x < 64 || x >= 576) begin
+                if (slash[2] && slash >= 8 && y[3:1] != 7)
+                    ribbon_colour = x < 64 ? 24'h43e8ff : 24'hff9c46;
+            end else if (ink) begin
+                case ({column[7],y[3:2]})
+                    0: ribbon_colour = 24'hffffff;
+                    1: ribbon_colour = 24'h96f3ff;
+                    2: ribbon_colour = 24'h43e8ff;
+                    3: ribbon_colour = 24'h2284c6;
+                    4: ribbon_colour = 24'hfff1c8;
+                    5: ribbon_colour = 24'hffda83;
+                    6: ribbon_colour = 24'hff9c46;
+                    7: ribbon_colour = 24'hff643a;
+                endcase
+            end
+        end
+    end
+
     // Match the synchronous ROM latency for every pattern and sync signal.
-    reg active_q, hs_q, vs_q, card_q, marker_q, live_q;
-    reg [23:0] test_q;
+    reg active_q, hs_q, vs_q, card_q, marker_q, live_q, ribbon_q;
+    reg [23:0] test_q, ribbon_rgb;
     always @(posedge clk) begin
         active_q <= active;
         hs_q <= x >= 656 && x < 752;
         vs_q <= y >= 490 && y < 492;
         card_q <= mode == 0;
         live_q <= show_live;
+        ribbon_q <= show_ribbon && x >= 32 && x < 608 && y >= 440 && y < 472;
+        ribbon_rgb <= ribbon_colour;
         marker_q <= x >= marker && x < marker + 10'd8 && y >= 410 && y < 416;
         case (mode)
             1: test_q <= bars(band[3:1]);
@@ -122,6 +179,7 @@ module icebird_video (
         vs <= vs_q;
         de <= active_q;
         if (!active_q) rgb <= 24'h000000;
+        else if (ribbon_q) rgb <= ribbon_rgb;
         else if (live_q) rgb <= pixel;
         else if (!card_q) rgb <= test_q;
         else rgb <= marker_q ? 24'hff9c46 : colour(index);

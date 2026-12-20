@@ -278,10 +278,47 @@ static void vram_summary(void)
     fprintf(stderr, "VRAM W32=%llu W8=%u zero_stores=%llu last_pc=%08x\n",
             vram_writes - byte_stores, byte_stores, zero_stores, last_store_pc);
 }
+static unsigned ram_words, ram_w8, ram_last, ram_pc;
+static unsigned long long ram_w32;
+#ifndef ICEBIRD_HDMI
+static unsigned long long ram_zero32;
+#endif
+#ifdef ICEBIRD_HDMI
+// ARM small pages can assign a different AP to every 1 KiB quarter.
+// Tag successful translations by access type and privilege. Cache a pointer
+// into the current backing store, never an opcode or a device register.
+struct mapping {
+    uint32_t tag, pa;
+    uint32_t *base;
+};
+static struct mapping mappings[3][64];
+static uint8_t table_used[130 * MIB / 1024];
+
+static void invalidate_mappings(void)
+{
+    memset(mappings, 0, sizeof mappings);
+}
+
+// Only writable, physically backed pages. All eight VRAM aliases share a tag.
+static unsigned backing_page(uint32_t pa)
+{
+    return (pa >= RAM ? pa - RAM : 128*MIB + (pa & (2*MIB-1))) >> 10;
+}
+
+static inline void track_store(uint32_t a, uint32_t value, unsigned width)
+{
+    // Both byte and word stores (including STM) reach this point. A stale
+    // marker costs one extra flush when the page is reused for other data.
+    unsigned page = backing_page(a);
+    if (table_used[page]) {
+        invalidate_mappings();
+        table_used[page] = 0;
+    }
+    if (a < RAM) track_vram(a, value, width);
+}
+#else
 // One bit per physical 32-bit RAM slot. Byte writes touch their containing slot.
 static uint8_t ram_seen[128 * MIB / 32];
-static unsigned ram_words, ram_w8, ram_last, ram_pc;
-static unsigned long long ram_w32, ram_zero32;
 static void track_store(uint32_t a, uint32_t value, unsigned width)
 {
     if (a - RAM >= 128 * MIB) {
@@ -301,6 +338,7 @@ static void track_store(uint32_t a, uint32_t value, unsigned width)
     ram_last = width == 4 ? a & ~3u : a;
     ram_pc = current;
 }
+#endif
 
 static void timer_summary(void);
 static void sound_summary(void);
@@ -312,8 +350,10 @@ static _Noreturn void stop(const char *why, uint32_t detail)
     if (empty_reads || empty_writes || vram_writes)
         fprintf(stderr, "Memory SIMM1 empty reads=%llu writes=%llu VRAM writes=%llu\n",
                 empty_reads, empty_writes, vram_writes);
+#ifndef ICEBIRD_HDMI
     fprintf(stderr, "RAM W32=%llu W8=%u zero32=%llu unique_words=%u last_pa=%08x last_pc=%08x\n",
             ram_w32, ram_w8, ram_zero32, ram_words, ram_last, ram_pc);
+#endif
     if (fpa_traps)
         fprintf(stderr, "FPA traps=%u first_resume_seen=%u\n", fpa_traps, !watch_fpa);
     if (swi_entries)
@@ -494,6 +534,12 @@ static struct {
     unsigned ready_ticks, reply_ticks, logs;
 } keyboard;
 
+static uint16_t position[2];
+#ifdef ICEBIRD_HDMI
+static int rpc_realtime;
+#include "rpc_input.h"
+#endif
+
 static void desktop_summary(void)
 {
     if (!desktop.enabled) return;
@@ -567,9 +613,16 @@ static void keyboard_tick(void)
     }
     if (keyboard.reply_ticks && !(keyboard.status & K_FULL) && !--keyboard.reply_ticks) {
         keyboard_receive(keyboard.reply);
-    } else if (desktop.started) {
+    } else if (desktop.started && desktop.consumed < DESKTOP_BYTES && !desktop.cancelled) {
         desktop_tick();
     }
+#ifdef ICEBIRD_HDMI
+    uint8_t byte;
+    if (rpc_realtime && !desktop.pending && !keyboard.reply_ticks &&
+        (keyboard.status & (K_ENABLE | K_EMPTY | K_FULL)) == (K_ENABLE | K_EMPTY) &&
+        (bank_b.mask & IOMD_IRQB_KEYBOARD_RX) && rpc_key_pop(&byte))
+        keyboard_receive(byte);
+#endif
 }
 
 static uint8_t keyboard_io(unsigned reg, int write, uint8_t value)
@@ -606,7 +659,13 @@ static uint8_t keyboard_io(unsigned reg, int write, uint8_t value)
         // Match RPCEmu's reset self-test reply and generic command ACK.
         keyboard.reply = value == 0xff ? 0xaa : 0xfa;
         keyboard.reply_ticks = value == 0xff ? 20 : 4;
+#ifdef ICEBIRD_HDMI
+        if (value == 0xff) rpc_input_reset();
+#endif
     }
+#ifdef ICEBIRD_HDMI
+    if (rpc_realtime) return value; // Never trace user keystrokes.
+#endif
     if (keyboard.logs++ < 24)
         printf("IOMD %c %s value=%02x pc=%08x IRQB=%02x lines=%u\n",
                write ? 'W' : 'R', reg == 8 ? "KBDCR" : "KBDDAT",
@@ -803,7 +862,6 @@ static const char *const targets[] = {
     "Apps", "Paint file", "Paint bar", "Paint OK", "Draw black", "Draw pen", "Draw park"
 };
 static const char *const shots[] = {"target", "paint-target", "paint-bar", "paint-ok"};
-static uint16_t position[2];
 static struct gesture {
     enum pointer_phase phase;
     unsigned match, started, moves, last_move, axes, settled;
@@ -1316,9 +1374,21 @@ static void apps_summary(void)
                 draw.finished && mono_desktop() && strip_matches());
 }
 
+#ifdef ICEBIRD_HDMI
+#include "rpc_clock.h"
+#endif
+
 static void tick_timers(void)
 {
     keyboard_tick();
+#ifdef ICEBIRD_HDMI
+    if (rpc_realtime) {
+        // The FDC handshake and silent sound sink remain CPU-paced.
+        fdc_tick();
+        sound_tick();
+        return;
+    }
+#endif
     // Once Return reaches the guest, supply a diagnostic 50 Hz display
     // clock, even on an unchanged screen. IOCR is high for 1 ms. The
     // interrupt remains latched until the guest acknowledges IRQRQA.
@@ -1368,6 +1438,15 @@ static uint32_t timer_io(uint32_t a, int write, uint8_t value)
     unsigned i = (a >> 4) & 1, part = (a >> 2) & 3;
     struct countdown *t = &clocks[i];
     if (write) {
+#ifdef ICEBIRD_HDMI
+        if (rpc_realtime) {
+            rpc_sync(rpc_now());
+            if (part == 2) {
+                t->count = t->reload;
+                return value;
+            }
+        }
+#endif
         switch (part) {
         case 0: t->reload = (t->reload & 0xff00u) | value; break;
         case 1: t->reload = (t->reload & 0xffu) | ((unsigned)value << 8); break;
@@ -1508,6 +1587,9 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
 #define BOARD_INPUT 0x03310000u
 static uint32_t board_input(void)
 {
+#ifdef ICEBIRD_HDMI
+    if (rpc_realtime) return rpc_buttons();
+#endif
     const uint32_t value = mouse.phase == DOWN ? 0x30 : 0x70;
     if (mouse.phase == DOWN && ++mouse.down_reads == 1)
         printf("%s guest read Select down value=30 pc=%08x steps=%llu\n", targets[paint.target], current, steps);
@@ -1549,6 +1631,10 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
     pa &= 0x1fffffffu;
     if (kind == PEEK && !plain_memory(pa)) return 0;
     if (pa >= 0x18000000u) return 0;
+#ifdef ICEBIRD_HDMI
+    if (kind != PEEK && (pa - RAM < 128*MIB || pa - VRAM < 16*MIB))
+        table_used[backing_page(pa)] = 1;
+#endif
     return *word(pa, 0);
 }
 
@@ -1599,6 +1685,28 @@ static uint32_t physical(uint32_t va, unsigned kind)
     }
     return pa;
 }
+
+#ifdef ICEBIRD_HDMI
+// A miss walks the same translation and permission checks as the tracer.
+// Uncached accesses return the physical address for the device decoder.
+static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
+{
+    struct mapping *m = &mappings[kind][(va >> 10) & 63];
+    uint32_t tag = (va & ~1023u) | 2u | !!memmode; // bit 1 = valid
+    if (m->tag != tag) {
+        uint32_t addr = physical(va, kind);
+        if (!plain_memory(addr) || (kind == 2 && addr < ROM_WINDOW)) {
+            *pa = addr;
+            return NULL;
+        }
+        m->pa = addr & ~1023u;
+        m->base = word(m->pa, kind == 2);
+        m->tag = tag;
+    }
+    *pa = m->pa | (va & 1023);
+    return m->base + ((va >> 2) & 255);
+}
+#endif
 
 // RPCEmu RPCSA: FDC37C665GT configuration, not active peripheral devices.
 #define SIO_BASE 0x03010000u
@@ -1840,7 +1948,12 @@ static int gap_read(uint32_t va, uint32_t pa, unsigned width, uint32_t *value)
 uint32_t readmemfl(uint32_t a)
 {
     uint32_t va = a, data;
+#ifdef ICEBIRD_HDMI
+    uint32_t *ptr = mapped_word(va, 1, &a);
+    if (ptr) return *ptr;
+#else
     a = physical(a, 1);
+#endif
     if (gap_read(va, a, 32, &data)) return data;
     if (empty_033a(a, 0, 32, &data)) return data;
     if (empty_podule(a, 0, 32, &data)) return data;
@@ -1898,7 +2011,16 @@ static void video_write(uint32_t a, uint32_t v)
 
 void writememfl(uint32_t a, uint32_t v)
 {
+#ifdef ICEBIRD_HDMI
+    uint32_t *ptr = mapped_word(a, 2, &a);
+    if (ptr) {
+        *ptr = v;
+        track_store(a, v, 4);
+        return;
+    }
+#else
     a = physical(a, 2);
+#endif
     if (empty_033a(a, 1, 32, &v)) return;
     if (empty_podule(a, 1, 32, &v)) return;
     if (empty_simm(a, 1, 32)) return;
@@ -1930,7 +2052,12 @@ static int empty_network(uint32_t a, int writing, unsigned value)
 uint32_t readmemfb(uint32_t a)
 {
     uint32_t va = a, data;
+#ifdef ICEBIRD_HDMI
+    uint32_t *ptr = mapped_word(va, 1, &a);
+    if (ptr) return ((uint8_t *)ptr)[a & 3];
+#else
     a = physical(a, 1);
+#endif
     if (gap_read(va, a, 8, &data)) return data;
     if (empty_033a(a, 0, 8, &data)) return data;
     if (empty_podule(a, 0, 8, &data)) return data;
@@ -1943,7 +2070,16 @@ uint32_t readmemfb(uint32_t a)
 }
 void writememfb(uint32_t a, uint8_t v)
 {
+#ifdef ICEBIRD_HDMI
+    uint32_t *ptr = mapped_word(a, 2, &a);
+    if (ptr) {
+        ((uint8_t *)ptr)[a & 3] = v;
+        track_store(a, v, 1);
+        return;
+    }
+#else
     a = physical(a, 2);
+#endif
     uint32_t data = v;
     if (empty_033a(a, 1, 8, &data)) return;
     if (empty_podule(a, 1, 8, &data)) return;
@@ -1971,10 +2107,17 @@ void writememfb(uint32_t a, uint8_t v)
 }
 const uint32_t *getpccache(uint32_t a)
 {
+#ifdef ICEBIRD_HDMI
+    uint32_t pa;
+    uint32_t *ptr = mapped_word(a, 0, &pa);
+    if (!ptr) stop("fetch outside memory", pa);
+    return ptr;
+#else
     uint32_t pa = physical(a, 0);
     if (pa >= ROM_WINDOW && !(pa - RAM < 128 * MIB) && !(pa - VRAM < 16 * MIB))
         stop("fetch outside memory", pa);
     return word(pa, 0);
+#endif
 }
 void mem_set_privilege(int priv) { memmode = priv; }
 static unsigned cp_count;
@@ -2001,8 +2144,12 @@ void cp15_write(uint32_t op, uint32_t value)
         printf("CP15 W c%u value=%08x pc=%08x crm=%u opc2=%u\n",
                reg, value, current, crm, opc2);
     if (op & 0x00e00000) stop("CP15 opcode", op);
+#ifdef ICEBIRD_HDMI
+    if (reg == 1 || reg == 2 || reg == 3 || reg == 7 || reg == 8)
+        invalidate_mappings();
+#endif
     if (reg == 7 || reg == 8) {
-        // No cached translations. Invalidate the interpreter's fetch pointer.
+        // Invalidate the interpreter's fetch pointer.
         pccache = 0xffffffffu;
         return;
     }
@@ -2218,7 +2365,7 @@ int opSWI(uint32_t op)
     // Count direct Wimp attempts (including X forms), never assume success.
     const char *name = NULL;
     unsigned number = (op & 0xffffffu) & ~0x20000u;
-    if (desktop.consumed > RETURN_MAKE) {
+    if (desktop.consumed > RETURN_MAKE || wimp_init) {
         const char *event = NULL;
         if (number == 0x05 && ++desktop.cli == 1) event = "OS_CLI";
         if (number == 0x06 && (arm.reg[0] & 255) == 19 && ++desktop.wait_sync == 1)
@@ -2347,6 +2494,7 @@ static void load_rom(const char *path)
 
 #ifdef ICEBIRD_HDMI
 #include "hdmi.h"
+#include "test_mmu.h"
 #endif
 
 int main(int argc, char **argv)
@@ -2400,8 +2548,13 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("Icebird v0.0.42 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.43 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     if (!self) {
+        if (!simulate) {
+            // Same volatile MouseStep as the successful pointer probe.
+            bus.ram[0x12] = 2;
+            bus.ram[0x3f] = 1 + bus.ram[0x12];
+        }
         desktop.enabled = 1;
         puts("Desktop waiting for 640x256 Supervisor prompt");
         return hdmi_run(simulate);
@@ -2458,6 +2611,9 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     if (vidc_frame_selftest()) fatal("VIDC20 self-test failed\n");
     puts("PASS: VIDC20 640x256, palette, 1/2/4 bpp and cursor clipping");
+    rpc_clock_selftest();
+    hdmi_selftest();
+    mmu_selftest();
 #endif
     free(image); free(main_ram); free(video);
     return 0;

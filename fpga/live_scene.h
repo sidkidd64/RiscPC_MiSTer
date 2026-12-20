@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Icebird HPS live test. One 320 x 240 RGB565 image per call, no FPGA overlays.
+// RiscPC HPS live test. One 320 x 240 RGB565 image per call, no FPGA overlays.
 #ifndef ICEBIRD_LIVE_SCENE_H
 #define ICEBIRD_LIVE_SCENE_H
 #include <stdint.h>
@@ -179,14 +179,18 @@ static void ib_gem(uint16_t *p, uint32_t f)
 
 static void ib_logo(uint16_t *p, uint32_t f)
 {
-    static const unsigned char glyph[7][7] = {
-        {127,127,28,28,28,127,127}, {63,127,96,96,96,127,63},
-        {127,127,96,126,96,127,127}, {126,99,99,126,99,99,126},
-        {127,127,28,28,28,127,127}, {126,99,99,126,120,110,103},
-        {124,126,103,99,103,126,124}
+    static const unsigned char glyph[][7] = {
+        {126,99,99,126,120,110,103}, // R
+        {127,127,28,28,28,127,127},  // I
+        {63,127,96,62,3,127,126},    // S
+        {63,127,96,96,96,127,63},    // C
+        {126,99,99,126,96,96,96},    // P
+        {63,127,96,96,96,127,63}     // C
     };
+    const int letters=sizeof glyph/sizeof glyph[0];
+    const int left=(320-(34*(letters-1)+28+9))/2;
     for (int pass=0; pass<3; ++pass)
-        for (int i=0; i<7; ++i) {
+        for (int i=0; i<letters; ++i) {
             int bob=(int)(3.5f*sinf((float)(f%180u)*0.034906585f+i*.65f));
             for (int row=0; row<28; row++) {
                 int y = 16+bob+row;
@@ -194,7 +198,7 @@ static void ib_logo(uint16_t *p, uint32_t f)
                                          : ib_shade(0x102eab,0x78feff,row-14,13);
                 for (int col=0;col<7;col++) {
                     if (!(glyph[i][row/4] & (64>>col))) continue;
-                    int x=39+34*i+4*col+(27-row)/3;
+                    int x=left+34*i+4*col+(27-row)/3;
                     if (!pass) {
                         for (int k=-1;k<=5;k++) ib_span(p,x-3,y+k,7,0x0866);
                     } else if (pass==1) {
@@ -235,7 +239,7 @@ static void render_frame(uint16_t *pixels, uint32_t frame)
     ib_span(pixels,0,218,320,0x4d39);
     for (int y=226;y<232;y++) ib_span(pixels,10,y,6,frame%60<35 ? 0x4ff8 : 0x1c12);
     ib_text(pixels,22,"HPS LIVE",0xafff);
-    ib_text(pixels,134,"V0.0.42",0x6dfe);
+    ib_text(pixels,134,"V0.0.43",0x6dfe);
     char count[10]="#00000000";
     for (int i=8;i>0;i--) {
         count[i]=(char)('0'+frame%10);

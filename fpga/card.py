@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build original Icebird pixel art as a 4-bit FPGA ROM and matching palette."""
+"""Build original RiscPC pixel art as a 4-bit FPGA ROM and matching palette."""
 from pathlib import Path
 from math import isqrt
 
@@ -38,7 +38,8 @@ font = {
     'R':'1e11111e141211', 'S':'0f10100e01011e', 'T':'1f040404040404',
     'V':'11111111110a04', 'X':'11110a040a1111', 'Z':'1f01020408101f',
     '0':'0e11131519110e', '1':'040c040404040e', '2':'1e01010e10101f',
-    '4':'02060a121f0202', '6':'0e10101e11110e', '8':'0e11110e11110e',
+    '3':'1e01010e01011e', '4':'02060a121f0202', '6':'0e10101e11110e',
+    '8':'0e11110e11110e',
     '/':'01010204081010', '.':'00000000000004', ' ':'00000000000000'
 }
 
@@ -128,11 +129,11 @@ for i in range(3):
     x = 16 + 5*i
     poly(5+i,(x,19),(x+3,12),(x+6,12),(x+3,19))
 text(37,12,'RISCPC / MISTER FPGA',9)
-text(263,12,'V0.0.42',13)
+text(263,12,'V0.0.43',13)
 landscape()
 bird()
-text(52,151,'ICEBIRD',4,5,3,6,True)
-text(52,148,'ICEBIRD',10,5,3,6,True)
+text(67,151,'RISCPC',4,5,3,6,True)
+text(67,148,'RISCPC',10,5,3,6,True)
 for i,c in enumerate((0,1,2,3,4,5,6,7,8,9,10,12,11,14,13,15)):
     box(32+i*16,184,16,12,c)
 box(32,206,256,1,3)

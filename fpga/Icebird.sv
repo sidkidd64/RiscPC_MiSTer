@@ -51,21 +51,27 @@ assign BUTTONS = 0;
 //////////////////////////////////////////////////////////////////
 
 localparam CONF_STR = {
-    "Icebird;;",
-    "-,RiscPC / Icebird Edition;",
+    "RiscPC;;",
+    "-,StrongARM SA-110;",
     "O[5],Source,Auto,Test Only;",
-    "O[2:1],Pattern,Icebird,Colour Bars,Grid,Greyscale;",
+    "O[6],USB input,On,Off;",
+    "O[2:1],Pattern,Test Card,Colour Bars,Grid,Greyscale;",
     "O[3],Sweep,Run,Pause;",
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "T[0],Restart Sweep;",
     "v,0;",
-    "V,v0.0.42"
+    "V,v0.0.43"
 };
 
 wire clk_sys;
 wire [127:0] status;
 wire [1:0] buttons;
+wire [10:0] ps2_key;
+wire [24:0] ps2_mouse;
+(* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED" *)
+reg [1:0] osd_pipe = 2'b11;
+always @(posedge clk_sys) osd_pipe <= {osd_pipe[0],OSD_STATUS};
 
 // This instance name matches the PLL clock group in sys/sys_top.sdc.
 pll pll (
@@ -74,6 +80,7 @@ pll pll (
 
 hps_io #(.CONF_STR(CONF_STR)) hps_io (
     .clk_sys(clk_sys), .HPS_BUS(HPS_BUS), .EXT_BUS(), .gamma_bus(),
+    .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
     .buttons(buttons), .status(status), .status_menumask(16'd0),
     .status_set(1'b0), .status_in(128'd0), .ioctl_wait(1'b0),
     .ioctl_upload_req(1'b0), .sd_rd(1'b0), .sd_wr(1'b0),
@@ -99,6 +106,8 @@ assign DDRAM_CLK = clk_sys;
 assign DDRAM_BE = 8'hff;
 icebird_link link (
     .clk(clk_sys), .reset(reset_pipe[1]), .vblank(vblank),
+    .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
+    .input_blocked(osd_pipe[1] | status[5] | status[6]),
     .pixel_addr(pixel_addr), .pixel(pixel), .live(live), .indexed(indexed),
     .addr(DDRAM_ADDR), .burst(DDRAM_BURSTCNT), .busy(DDRAM_BUSY),
     .rd(DDRAM_RD), .wr(DDRAM_WE), .wdata(DDRAM_DIN),
@@ -109,7 +118,7 @@ icebird_video video (
     .clk(clk_sys), .reset(reset_pipe[1] | status[0] | buttons[1]),
     .use_live(live && !status[5]), .indexed(indexed), .pixel(pixel),
     .pixel_addr(pixel_addr), .vblank(vblank),
-    .pattern(status[2:1]), .freeze(status[3]),
+    .osd_open(osd_pipe[1]), .pattern(status[2:1]), .freeze(status[3]),
     .rgb({VGA_R,VGA_G,VGA_B}), .hs(VGA_HS), .vs(VGA_VS), .de(VGA_DE)
 );
 

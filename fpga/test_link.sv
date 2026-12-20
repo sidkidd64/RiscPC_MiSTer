@@ -2,6 +2,9 @@
 `timescale 1ns/1ps
 module test_link;
     reg clk = 0, reset = 1, vblank = 0;
+    reg [10:0] ps2_key = 0;
+    reg [24:0] ps2_mouse = 0;
+    reg input_blocked = 0, force_stall = 0;
     reg [17:0] pixel_addr = 0;
     wire [23:0] pixel;
     wire live, rd, wr, indexed;
@@ -11,7 +14,7 @@ module test_link;
     reg [63:0] rdata = 0;
     reg ready = 0;
     integer cycles = 0;
-    wire busy = cycles[2:0] < 3;
+    wire busy = (force_stall && wr) || cycles[2:0] < 3;
     icebird_link dut (.*);
     always #19.841 clk = ~clk;
 
@@ -53,6 +56,8 @@ module test_link;
     wire [31:0] pa = {addr,3'b000};
     wire [31:0] base = header[0] ? 32'h34080000 : 32'h34040000;
     integer left = 0, offset = 0, words = 0, heartbeats = 0, word_no = 0;
+    reg [31:0] seen [0:255];
+    integer entries = 0, head = -1;
     reg fetching_header, slot, indexed_payload;
     reg [7:0] tick;
     reg [23:0] ack;
@@ -68,12 +73,25 @@ module test_link;
         if (!reset && (rd || wr) && !busy) begin
             if (left != 0 || (rd && wr)) $fatal(1,"overlapping requests");
             if (wr) begin
-                if (pa !== 32'h34000000 || burst !== 1 || wdata[63:32] !== 32'h49423432)
-                    $fatal(1,"unexpected DDR write %h %h",pa,wdata);
-                if (heartbeats && tick === wdata[31:24]) $fatal(1,"stale heartbeat");
-                tick <= wdata[31:24];
-                ack <= wdata[23:0];
-                heartbeats <= heartbeats + 1;
+                if (burst !== 1) $fatal(1,"unexpected write burst");
+                if (pa === 32'h34000000) begin
+                    if (wdata[63:32] !== 32'h52504343 || head < 0)
+                        $fatal(1,"unexpected heartbeat %h",wdata);
+                    if (heartbeats && tick === wdata[31:24]) $fatal(1,"stale heartbeat");
+                    tick <= wdata[31:24];
+                    ack <= wdata[23:0];
+                    heartbeats <= heartbeats + 1;
+                end else if (pa === 32'h34000080) begin
+                    if (wdata[63:32] !== 32'h52504349 || wdata[31:0] !== entries ||
+                        head+1 != entries) $fatal(1,"bad input publication %h",wdata);
+                    head <= entries;
+                end else begin
+                    if (pa !== 32'h34000400 + (((entries+1)&127)*8) ||
+                        head != entries || wdata[63:32] !== entries+1)
+                        $fatal(1,"bad input slot %h %h",pa,wdata);
+                    seen[entries+1] <= wdata[31:0];
+                    entries <= entries + 1;
+                end
             end else begin
                 fetching_header <= pa == 32'h34000040;
                 left <= burst;
@@ -152,6 +170,7 @@ module test_link;
     initial begin
         repeat (8) @(negedge clk);
         reset = 0;
+        ps2_key = {~ps2_key[10],10'h21c};
         repeat (60000) @(negedge clk);
         blank();
         if (live !== 0 || words != 0) $fatal(1,"replayed stale startup frame");
@@ -160,6 +179,7 @@ module test_link;
         if (live !== 0 || words != 19200) $fatal(1,"early or missing first frame");
         blank();
         if (ack !== 24'h1a) $fatal(1,"first ACK %h",ack);
+        ps2_mouse = {~ps2_mouse[24],24'h720201};
         header = 32'h4100001b;
         scan(0); // Check the whole front while the next frame is arriving.
         if (words != 38400) $fatal(1,"missing second frame");
@@ -179,19 +199,74 @@ module test_link;
         if (words != 57600 + LEN/8) $fatal(1,"indexed length");
         blank();
         if (ack !== 24'h20) $fatal(1,"missing indexed ACK");
+        if (head != 0) $fatal(1,"input while inactive or RGB565");
+        ps2_key = {~ps2_key[10],10'h21c};
+        ps2_mouse = {~ps2_mouse[24],24'hfe0319};
+        repeat (2) @(negedge clk);
+        ps2_key = {~ps2_key[10],10'h01c};
+        repeat (100) @(negedge clk);
+        if (head != 3 || seen[1] !== 32'h0100021c || seen[2] !== 32'h02fe0319 ||
+            seen[3] !== 32'h0100001c) $fatal(1,"input ordering / payload");
+        input_blocked = 1;
+        ps2_key = {~ps2_key[10],10'h227};
+        repeat (50) @(negedge clk);
+        input_blocked = 0;
+        repeat (50) @(negedge clk);
+        if (head != 4 || seen[4] !== 32'h03000000) $fatal(1,"OSD gating");
+
+        // A stalled write is immutable. Queued packets are discarded on
+        // overflow and replaced by one release-all after the held write.
+        force_stall = 1;
+        ps2_key = {~ps2_key[10],10'h212};
+        while (!wr) @(negedge clk);
+        repeat (33) begin
+            ps2_mouse = {~ps2_mouse[24],24'h000108};
+            @(negedge clk);
+        end
+        force_stall = 0;
+        repeat (100) @(negedge clk);
+        if (head != 6 || seen[5] !== 32'h01000212 || seen[6] !== 32'h03000000)
+            $fatal(1,"input FIFO overflow");
+        repeat (128) begin
+            ps2_mouse = {~ps2_mouse[24],24'h000108};
+            repeat (32) @(negedge clk);
+        end
+        if (head != 134 || seen[134] !== 32'h02000108) $fatal(1,"ring wrap");
         header = 32'h42000021;
         scan_indexed(0); // Keep the front palette intact as well as pixels.
         if (words != 57600 + 2*(LEN/8)) $fatal(1,"second indexed length");
-        blank();
+        // A pending frame must swap even when an input write stalls at blank.
+        force_stall = 1;
+        ps2_key = {~ps2_key[10],10'h229};
+        while (!wr) @(negedge clk);
+        vblank = 1;
+        @(negedge clk);
+        vblank = 0;
+        force_stall = 0;
+        repeat (80) @(negedge clk);
+        if (head != 135 || seen[135] !== 32'h01000229) $fatal(1,"pending input");
         if (ack !== 24'h21) $fatal(1,"missing second indexed ACK");
         header = 32'h41000022;
         scan_indexed(1);
         blank();
         if (ack !== 24'h22) $fatal(1,"missing RGB565 return ACK");
         scan(0);
+        if (head != 136 || seen[136] !== 32'h03000000) $fatal(1,"stream release");
+        header = 32'h42000024;
+        scan(0);
+        blank();
+        if (ack !== 24'h24) $fatal(1,"missing indexed restart");
+        header = 32'h42000025;
+        while (!(left > 4 && !fetching_header)) @(negedge clk);
+        ps2_key = {~ps2_key[10],10'h233};
+        repeat (40000) @(negedge clk);
+        if (head != 137 || seen[137] !== 32'h01000233) $fatal(1,"input during DMA");
+        blank();
+        if (ack !== 24'h25) $fatal(1,"copy interrupted by input");
         repeat (40) blank();
         if (live !== 0) $fatal(1,"no fallback on sender timeout");
-        $display("PASS: DDR stalls, stale startup, RGB565, indexed pixels and palette, vblank flips, ACK, race and timeout");
+        if (head != 138 || seen[138] !== 32'h03000000) $fatal(1,"timeout release");
+        $display("PASS: DDR stalls, stale startup, RGB565, indexed pixels and palette, vblank flips, ACK, race and timeout, input ring, OSD and overflow");
         $finish;
     end
 endmodule

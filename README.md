@@ -1,8 +1,42 @@
-# RiscPC MiSTer — Icebird Edition
+# RiscPC
 
 Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
+
+## v0.0.43 — RiscPC with USB keyboard and mouse
+
+[Build the matching DE10-Nano package on GitHub Actions](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml)
+
+This version targets an original DE10-Nano running stock MiSTer Linux and the English RISC OS 3.70 desktop. The SA-110 interpreter, 128 MiB of RAM and 2 MiB of VRAM run on the HPS. Supply your own trusted, raw little-endian ROM locally. No OS image is distributed or uploaded.
+
+1. Stop the previous sender with **Ctrl+C** in its SSH session. Keep any old `Icebird.rbf` backup outside the MiSTer core folders. The new core name and menu entry are both **RiscPC**.
+2. Extract **RiscPC-v0.0.43-DE10-Nano**. Copy `RiscPC.rbf` to `/media/fat/_Computer/` and `riscpc-desktop` to `/media/fat/`. Use the two files from the same package. The optional `riscpc-live` animation runs separately.
+3. Connect the keyboard and mouse to MiSTer, select **Computer → RiscPC** and check **V0.0.43**. Open F12, select **Source → Auto** and **USB input → On**, then close the menu. The “Icebird Edition” scroll appears at the bottom of the video only while the menu is open.
+4. Start the desktop over SSH as root. Adjust the ROM path if necessary.
+
+```sh
+cp /media/fat/riscpc-desktop /tmp/riscpc-desktop &&
+chmod +x /tmp/riscpc-desktop &&
+/tmp/riscpc-desktop --selftest &&
+/tmp/riscpc-desktop /media/fat/games/RiscPC/RISCOS.ROM
+```
+
+Look for `RPC43 heartbeat OK`, `FPGA ACK`, the automatic Desktop command at the recognised Supervisor prompt, then `Wimp ready`. Input starts at the first Wimp poll after boot. Events queued during startup are discarded. Try a left click on Apps, a middle click for a menu, then open !Edit and type. Right click is Adjust. F12 belongs to MiSTer. Opening the menu, disabling input or losing the video stream instructs the guest side to release held keys and buttons. Only the three main mouse buttons are supported. Key mapping follows the guest keyboard layout.
+
+**Stop the program with Ctrl+C before changing cores.** The local test pattern returns after a short timeout. These programs require the standard MiSTer DDR layout. They check the core name, memory map and advancing RPC43 signature before writing.
+
+### What to measure
+
+After the first full `clock=live` interval, look for `T0_Hz` near 100, `flyback_Hz` near 50 in Mode 0 and `ACK_fps` near 60. The first two count generated timer and display events. Pending interrupts can coalesce. The last counts FPGA frame acknowledgements, including repeated frames. Compare `MIPS` with v0.0.42 at the same idle desktop. `DDR_KiB_s` counts host pixel and palette writes. `keys` and `mouse` count received packets, `releases` counts release-all messages and `lost` counts ring resynchronisations. If input seems stuck, check the OSD options and send the last few Live lines.
+
+The ROM boot keeps its deterministic instruction clock. The desktop uses the host monotonic clock for IOMD T0/T1 and the 50 Hz display IRQ, independent of HDMI refresh. The silent sound DMA and floppy handshake remain instruction-paced. There is no audio output or mass storage. The video link supports linear 640 × 256 indexed modes at 1, 2 and 4 bpp.
+
+### Implementation and tests
+
+MiSTer handles USB devices. Its keyboard and mouse packets go through a 32-event FIFO and a 128-entry DDR ring to the emulated IOMD. The status page at 0x34000000 holds the RPC43 heartbeat, the input sequence at +0x80 and tagged entries at +0x400. No Linux input device grabs are needed. The live interpreter caches 1 KiB translations by privilege and operation, invalidates them on descriptor changes and skips RAM coverage logging. Separate shadows of the two video buffers allow unchanged 256-byte blocks to stay in DDR.
+
+The workflow builds the packaged firmware with `CPUFLAGS="-mcpu=cortex-a9 -O3 -flto -DICEBIRD_HDMI" sh build.sh`. QEMU runs the self-tests and a synthetic guest. RTL simulation checks video timing, the scroll, DDR and input. The internal Quartus project still uses the original source filenames. Real USB behaviour, ROM compatibility and performance need a DE10-Nano test.
 
 ## v0.0.42 — RISC OS desktop over HDMI
 

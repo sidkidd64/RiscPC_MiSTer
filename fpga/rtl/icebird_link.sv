@@ -3,6 +3,9 @@
 // completing a frame. Acknowledge only after the video bank has switched.
 module icebird_link (
     input  wire clk, reset, vblank,
+    input  wire [10:0] ps2_key,
+    input  wire [24:0] ps2_mouse,
+    input  wire input_blocked,
     input  wire [17:0] pixel_addr,
     output wire [23:0] pixel,
     output wire live, indexed,
@@ -15,9 +18,11 @@ module icebird_link (
 );
     // Byte addresses. The 64-bit DDR port takes bits 31..3.
     localparam [31:0] STATUS = 32'h34000000, HEADER = 32'h34000040,
+                     INPUT_HEAD = 32'h34000080, INPUT_RING = 32'h34000400,
                      EVEN_BUF = 32'h34040000, ODD_BUF = 32'h34080000;
     localparam [3:0] IDLE=0, BEACON=1, REQUEST=2, HEADER_DATA=3,
-                     READ_BLOCK=4, COPY=5, CHECK=6, CHECK_DATA=7, PENDING=8;
+                     READ_BLOCK=4, COPY=5, CHECK=6, CHECK_DATA=7,
+                     WRITE_EVENT=8, WRITE_HEAD=9;
     reg [3:0] state = IDLE;
     reg [23:0] ack;
     reg [31:0] last_header;
@@ -25,6 +30,8 @@ module icebird_link (
     wire [31:0] base = ticket[0] ? ODD_BUF : EVEN_BUF;
     wire loading_indexed = last_header[31:24] == 8'h42;
     reg primed, front, front_indexed, notify_hps;
+    reg frame_pending, init_head;
+    reg [31:0] event_seq;
     reg [7:0] tick;
     reg [4:0] age;
     reg [13:0] delay_count;
@@ -33,11 +40,52 @@ module icebird_link (
     assign live = age < 30;
     assign indexed = front_indexed;
     assign rd = state == REQUEST || state == READ_BLOCK || state == CHECK;
-    assign wr = state == BEACON;
+    assign wr = state == BEACON || state == WRITE_EVENT || state == WRITE_HEAD;
     assign burst = (state == READ_BLOCK || state == COPY) ? 8'd32 : 8'd1;
-    assign addr = wr ? STATUS[31:3] :
+    assign addr = state == WRITE_EVENT ? {INPUT_RING[31:10],event_seq[6:0]} :
+                  state == WRITE_HEAD ? INPUT_HEAD[31:3] :
+                  state == BEACON ? STATUS[31:3] :
                   (state == READ_BLOCK || state == COPY) ?
                   (base[31:3] + {14'b0,word_no[14:5],5'b0}) : HEADER[31:3];
+
+    // hps_io serializes keyboard and mouse packets on this clock. Track both
+    // toggles while masked so menu input cannot be replayed on return.
+    reg key_toggle, mouse_toggle, was_enabled;
+    wire enabled = live && indexed && !input_blocked;
+    wire key_edge = key_toggle != ps2_key[10];
+    wire mouse_edge = mouse_toggle != ps2_mouse[24];
+    wire incoming = enabled && (key_edge || mouse_edge);
+    reg [31:0] fifo [0:31];
+    reg [5:0] put, take;
+    wire full = put == {~take[5],take[4:0]};
+    wire flush = (was_enabled && !enabled) || (full && incoming);
+    wire dequeue = state == IDLE && !init_head && !notify_hps &&
+                   put != take && !flush;
+
+    always @(posedge clk) begin
+        key_toggle <= ps2_key[10];
+        mouse_toggle <= ps2_mouse[24];
+        was_enabled <= enabled;
+        if (reset) begin
+            put <= 0;
+            take <= 0;
+            was_enabled <= 0;
+        end else if (flush) begin
+            // Discard all unissued input. An in-flight transfer is already
+            // latched in wdata. Follow it with one release-all notification.
+            put <= 1;
+            take <= 0;
+            fifo[0] <= 32'h03000000;
+        end else begin
+            if (incoming) begin
+                fifo[put[4:0]] <= key_edge ? {8'h01,14'd0,ps2_key[9:0]} :
+                                               {8'h02,ps2_mouse[23:0]};
+                put <= put + 1'd1;
+                if (key_edge && mouse_edge) mouse_toggle <= mouse_toggle;
+            end
+            if (dequeue) take <= take + 1'd1;
+        end
+    end
 
     // Two full banks. The scanout port is never held up by DDR latency.
     (* ramstyle = "M10K" *) reg [63:0] frames [0:38399];
@@ -75,6 +123,9 @@ module icebird_link (
             front <= 0;
             front_indexed <= 0;
             primed <= 0;
+            frame_pending <= 0;
+            init_head <= 1;
+            event_seq <= 0;
             last_header <= 0;
             age <= 30;
             notify_hps <= 0;
@@ -85,18 +136,40 @@ module icebird_link (
             if (vblank) begin
                 tick <= tick + 1'd1;
                 notify_hps <= 1;
-                if (age < 30) age <= age + 1'd1;
+                // Commit even if a single-word input write is stalled. No new
+                // header is requested while this bank is waiting to flip.
+                if (frame_pending) begin
+                    front <= ~front;
+                    front_indexed <= loading_indexed;
+                    age <= 0;
+                    ack <= ticket;
+                    frame_pending <= 0;
+                end else if (age < 30) age <= age + 1'd1;
             end
             if (delay_count != 0) delay_count <= delay_count - 1'd1;
 
             case (state)
                 IDLE: begin
-                    if (notify_hps) begin
+                    if (init_head) begin
+                        wdata <= {32'h52504349,32'd0};
+                        init_head <= 0;
+                        state <= WRITE_HEAD;
+                    end else if (notify_hps) begin
                         notify_hps <= vblank;
-                        wdata <= {32'h49423432,tick,ack};
+                        wdata <= {32'h52504343,tick,ack};
                         state <= BEACON;
-                    end else if (!delay_count) state <= REQUEST;
+                    end else if (dequeue) begin
+                        event_seq <= event_seq + 32'd1;
+                        wdata <= {event_seq + 32'd1,fifo[take[4:0]]};
+                        state <= WRITE_EVENT;
+                    end else if (!frame_pending && !delay_count) state <= REQUEST;
                 end
+                // Commit the slot before the producer index, one write each.
+                WRITE_EVENT: if (!busy) begin
+                    wdata <= {32'h52504349,event_seq};
+                    state <= WRITE_HEAD;
+                end
+                WRITE_HEAD: if (!busy) state <= IDLE;
                 BEACON: if (!busy) state <= IDLE;
                 REQUEST: if (!busy) state <= HEADER_DATA;
                 HEADER_DATA: if (ready) begin
@@ -123,13 +196,8 @@ module icebird_link (
                     end
                 end
                 CHECK: if (!busy) state <= CHECK_DATA;
-                CHECK_DATA: if (ready)
-                    state <= (rdata[31:0] == last_header) ? PENDING : IDLE;
-                PENDING: if (vblank) begin
-                    front <= ~front;
-                    front_indexed <= loading_indexed;
-                    age <= 0;
-                    ack <= ticket;
+                CHECK_DATA: if (ready) begin
+                    frame_pending <= rdata[31:0] == last_header;
                     state <= IDLE;
                 end
                 default: state <= IDLE;

@@ -6,6 +6,7 @@ module test_video;
     wire [23:0] rgb;
     wire hs, vs, de;
     reg use_live = 0;
+    reg osd_open = 0;
     reg indexed = 0;
     reg [23:0] pixel;
     wire [17:0] pixel_addr;
@@ -14,6 +15,7 @@ module test_video;
     // or lines, including addresses past the legacy 17-bit range.
     always @(posedge clk) pixel <= {6'h29,pixel_addr};
     icebird_video dut (.clk(clk), .reset(reset), .pattern(pattern), .freeze(freeze),
+                       .osd_open(osd_open),
                        .pixel_addr(pixel_addr), .vblank(vblank),
                        .use_live(use_live), .indexed(indexed), .pixel(pixel),
                        .rgb(rgb), .hs(hs), .vs(vs), .de(de));
@@ -32,7 +34,7 @@ module test_video;
     initial begin
         // The ROM and the output register add two rising edges to (0,0).
         @(negedge clk);
-        for (frame = 0; frame < 8; frame = frame + 1)
+        for (frame = 0; frame < 11; frame = frame + 1)
             for (y = 0; y < 525; y = y + 1)
                 for (x = 0; x < 800; x = x + 1) begin
                     @(negedge clk);
@@ -48,12 +50,13 @@ module test_video;
                     if (y == 123 && x == 207) begin
                         pattern = pattern + 2'd1;
                         freeze = ~freeze;
-                        use_live = frame == 3 || frame == 5;
+                        use_live = frame == 3 || frame == 5 || frame >= 7;
+                        osd_open = frame == 7 || frame == 8;
                     end
                     if (vblank) begin
                         if (de || blanks != frame) $fatal(1,"bad blank pulse");
                         blanks = blanks + 1;
-                        indexed = frame == 5;
+                        indexed = frame == 5 || frame >= 7;
                     end
                     if (frame == 1 && y == 200) begin
                         if (x == 644) reset = 1;
@@ -94,14 +97,26 @@ module test_video;
                             expected_pixel = (y/2)*320 + x/2;
                             check_rgb({6'h29,expected_pixel});
                         end
-                        6: begin
+                        6,8,9,10: begin
                             expected_pixel = (y*8/15)*640 + x;
-                            check_rgb({6'h29,expected_pixel});
+                            // The ribbon opens and closes mid-frame but only
+                            // takes effect at vertical blank. Check its first
+                            // glyph moving left and every pixel after closing.
+                            if ((frame == 8 || frame == 9) && x >= 32 && x < 608 &&
+                                y >= 440 && y < 472) begin
+                                if (y == 440 || y == 471) check_rgb(24'h2284c6);
+                                if (y == 448 && x == 68)
+                                    check_rgb(frame == 8 ? 24'h0e2040 : 24'hffffff);
+                                if (y == 448 && x == 69) check_rgb(24'hffffff);
+                                if (y == 448 && x == 197) check_rgb(24'hfff1c8);
+                                if (y == 456 && x == 73) check_rgb(24'h43e8ff);
+                                if (y == 456 && x == 196) check_rgb(24'hff9c46);
+                            end else check_rgb({6'h29,expected_pixel});
                         end
                     endcase
                 end
-        if (blanks != 8) $fatal(1,"missing blank pulse");
-        $display("PASS: 8 frames, sync through reset, patterns, 320x240 2x, 640x256 all columns and fallback");
+        if (blanks != 11) $fatal(1,"missing blank pulse");
+        $display("PASS: 11 frames, sync, patterns, 320x240 2x, 640x256, fallback, OSD scroll and clean close");
         $finish;
     end
 endmodule

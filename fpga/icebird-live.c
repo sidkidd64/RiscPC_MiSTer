@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Icebird v0.0.42. For the standard MiSTer DE10-Nano memory layout only.
+// RiscPC v0.0.43. For the standard MiSTer DE10-Nano memory layout only.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -17,11 +17,11 @@
 #include "live_scene.h"
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error Icebird requires little-endian RGB565
+#error RiscPC requires little-endian RGB565
 #endif
 enum {
     BASE = 0x34000000, SLOT0 = 0x34040000, SLOT1 = 0x34080000,
-    MAGIC = 0x49423432, PUBLISH = 0x41000000, MASK = 0xffffff,
+    MAGIC = 0x52504343, PUBLISH = 0x41000000, MASK = 0xffffff,
     HEADER = 0x40 / 4, PIXELS = 320*240
 };
 static uint16_t image[PIXELS];
@@ -44,7 +44,7 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec*1000 + ts.tv_nsec/1000000;
 }
 
-static bool icebird_loaded(void)
+static bool riscpc_loaded(void)
 {
     char name[64] = {0};
     FILE *f = fopen("/tmp/CORENAME","r");
@@ -52,7 +52,7 @@ static bool icebird_loaded(void)
     bool ok = fgets(name,sizeof name,f) != NULL;
     fclose(f);
     name[strcspn(name,"\r\n")] = 0;
-    return ok && !strcasecmp(name,"Icebird");
+    return ok && !strcasecmp(name,"RiscPC");
 }
 
 static bool reserved_window(FILE *map)
@@ -125,20 +125,20 @@ static int stream(volatile uint32_t *ctrl, volatile uint32_t *slots[2])
         if (ctrl[1] == MAGIC && current != tick) ++changes;
         tick = current;
         if (now_ms() >= deadline) {
-            fprintf(stderr,"No IB42 heartbeat. Load Icebird.rbf v0.0.42 first.\n");
+            fprintf(stderr,"No RPC43 heartbeat. Load RiscPC.rbf v0.0.43 first.\n");
             return 1;
         }
     }
     if (stopping) return 0;
     uint32_t seq = next_seq(ctrl[HEADER] & MASK);
     if (seq == (ctrl[0]&MASK)) seq = next_seq(seq);
-    printf("IB42 heartbeat OK. Select Source -> Auto in the OSD. Ctrl+C stops.\n");
+    printf("RPC43 heartbeat OK. Select Source -> Auto in the OSD. Ctrl+C stops.\n");
     uint64_t start = now_ms();
     for (uint32_t frame=1; !stopping; ++frame) {
         render_frame(image,frame);
         if (stopping) break;
-        if (!icebird_loaded() || ctrl[1] != MAGIC) {
-            fprintf(stderr,"Icebird core changed. Stopping.\n");
+        if (!riscpc_loaded() || ctrl[1] != MAGIC) {
+            fprintf(stderr,"RiscPC core changed. Stopping.\n");
             return 1;
         }
         publish(ctrl,slots[seq&1],seq);
@@ -171,13 +171,13 @@ int main(int argc, char **argv)
         return fwrite(image,sizeof image,1,stdout) != 1;
     }
     if (argc != 1) {
-        fprintf(stderr,"Usage: icebird-live [--selftest | --preview > frame.rgb565]\n");
+        fprintf(stderr,"Usage: riscpc-live [--selftest | --preview > frame.rgb565]\n");
         return 2;
     }
     setvbuf(stdout,NULL,_IOLBF,0);
-    puts("Icebird HPS live v0.0.42 / 320x240 RGB565 / DE10-Nano");
-    if (!icebird_loaded()) {
-        fprintf(stderr,"Load Icebird first. Expected Icebird in /tmp/CORENAME.\n");
+    puts("RiscPC HPS live v0.0.43 / 320x240 RGB565 / DE10-Nano");
+    if (!riscpc_loaded()) {
+        fprintf(stderr,"Load RiscPC first. Expected RiscPC in /tmp/CORENAME.\n");
         return 1;
     }
     FILE *map = fopen("/proc/iomem","r");
@@ -187,7 +187,7 @@ int main(int argc, char **argv)
     }
     fclose(map);
     int lock = open("/tmp/icebird-live.lock",O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
-    if (lock < 0 || flock(lock,LOCK_EX|LOCK_NB)) { perror("icebird-live lock"); return 1; }
+    if (lock < 0 || flock(lock,LOCK_EX|LOCK_NB)) { perror("riscpc-live lock"); return 1; }
     int fd = open("/dev/mem",O_RDWR|O_SYNC|O_CLOEXEC);
     if (fd < 0) { perror("/dev/mem"); return 1; }
     volatile uint32_t *ctrl = map_region(fd,BASE,4096);
