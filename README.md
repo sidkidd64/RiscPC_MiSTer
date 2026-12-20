@@ -4,6 +4,35 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.42 — RISC OS desktop over HDMI
+
+[Build the matching core and HPS software](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml)
+
+This test targets the previously traced English RISC OS 3.70 ROM on an original DE10-Nano running stock MiSTer Linux. It keeps the SA-110 interpreter, 128 MiB RAM and 2 MiB VRAM on the HPS. Supply your own trusted, raw little-endian ROM locally. No OS image is distributed or uploaded.
+
+1. Stop the old intro with Ctrl+C. Extract **Icebird-v0.0.42-DE10-Nano** and copy `Icebird.rbf` into `/media/fat/_Computer/` and `icebird-desktop` into `/media/fat/`. The separate `icebird-live` program is the optional crystal animation. Only one sender can run at a time.
+2. Select **Computer → Icebird**. The bird should show **V0.0.42**. Choose **Source → Auto** with F12 and close the menu.
+3. Run the following in a root SSH session. Adjust the ROM path if necessary.
+
+```sh
+cp /media/fat/icebird-desktop /tmp/icebird-desktop &&
+chmod +x /tmp/icebird-desktop &&
+/tmp/icebird-desktop --selftest &&
+/tmp/icebird-desktop /media/fat/games/RiscPC/RISCOS.ROM
+```
+
+The test card stays up until the first valid 640 × 256 indexed screen. A black screen during early ROM initialisation is possible. Look for `IB42 heartbeat OK`, `HDMI VIDC20`, `FPGA ACK`, then `Desktop prompt matched` and the first Wimp calls. The emulator types **Desktop** and Return once via keyboard IRQs after two matching prompt samples. A ROM that boots straight into the desktop needs no keystrokes. There is no instruction limit in live mode.
+
+The **Live** line reports guest instruction throughput in MIPS, frame swaps acknowledged per second and Wimp counters. Repeated frames also count. Guest time still uses the diagnostic instruction clock. Real keyboard, mouse, audio output, mass storage and the scripted Paint sequence are outside this first desktop test. The on-screen pointer comes from the guest cursor DMA data.
+
+4. **Press Ctrl+C before changing cores.** The selected local pattern returns after about half a second. If boot stalls, keep the last Live or STOP lines. Check the version and `Source` first. The new sender checks the core name, the memory map and an advancing IB42 signature before writing to the fixed DDR window. The previous IB41 core and programs must be replaced as a set.
+
+### What changes in the video link
+
+The v0.0.41 slot addresses and ACK scheme below are unchanged. The FPGA now advertises IB42. Header byte 0x41 selects RGB565 for the optional intro and 0x42 selects the desktop. Each desktop slot contains 81,920 bytes of packed low-nibble-first indices, then 16 little-endian 0x00RRGGBB entries and zero padding to 82,176 bytes total. The FPGA switches picture and palette together in vertical blank and preserves all 640 columns. Each of the 480 output lines samples source row `floor(y × 8 / 15)`.
+
+Linear VIDC20 modes of 640 × 256 at 1, 2 and 4 bpp are supported. At 4 bpp the pointer uses the nearest available colour. Other modes fall back to the local pattern. The HDMI workflow builds the firmware with `CPUFLAGS="-mcpu=cortex-a9 -DICEBIRD_HDMI" sh build.sh` in the packaged firmware source directory. QEMU tests the ARM binary with a synthetic guest. The RTL tests check both payloads, the palette swap and scaling. Only a hardware run with your ROM can confirm the desktop.
+
 ## v0.0.41 — HPS live video
 
 [Build the matching core and sender on GitHub Actions](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml)

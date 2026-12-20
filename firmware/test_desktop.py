@@ -224,7 +224,7 @@ def draw_guest(code, load, click, rom, redraw):
     code.append(0xea000000 | ((loop-len(code)-2) & 0xffffff))
 
 
-def fixture(star=True, apps=None, paint=None, draw=None):
+def fixture(star=True, apps=None, paint=None, draw=None, *, hdmi=False):
     rom = bytearray(4 << 20)
     struct.pack_into('<I', rom, 0, 0xea00003e)   # branch to 0x100
     struct.pack_into('<I', rom, 8, 0xe1b0f00e)   # synthetic SWI return
@@ -258,6 +258,8 @@ def fixture(star=True, apps=None, paint=None, draw=None):
     code.append(0xe58021dc)  # VIDINIT
     load(1, 0x02027800)
     code.append(0xe58011d4)  # VIDEND
+    if hdmi:
+        write(0x1e0, 0x78)  # Show the prompt before the first cursor reload.
     # Ten dummy character cells and a prompt, no OS font or screenshot.
     for x in range(10):
         code.extend([0xe3a01001, 0xe5c21000 | (40*80+x)])
@@ -325,8 +327,12 @@ def fixture(star=True, apps=None, paint=None, draw=None):
     expect(1, 8)
     code.extend([0xe59011c0, 0xe1510004, 0x1afffffe])  # CURSCUR == r4
     code.extend([0xe59011c4, 0xe1510004, 0x1afffffe])  # CURSINIT unchanged
+    if hdmi:
+        code.append(0xef0600c0)  # XWimp_Initialise
     code.extend([0xef0600c7, 0xef0400e1])  # XWimp_Poll and Wimp_PollIdle
-    if apps is None:
+    if hdmi:
+        code.append(0xeafffffe)  # Keep the final scanout stable.
+    elif apps is None:
         code.append(0xe59021c8)  # adjacent register unsupported on Risc PC
     else:
         apps_guest(code, load, expect, apps, rom, paint, draw)
@@ -365,7 +371,7 @@ def drawing(root, stage):
 
 # Run these long synthetic guest cases on a native build. The separate
 # QEMU regression continues to exercise the ARMv7 binary through Paint OK.
-if sys.argv[1:2] == ['--draw']:
+if __name__ == '__main__' and sys.argv[1:2] == ['--draw']:
     del sys.argv[1]
     for redraw in (False, True):
         with tempfile.TemporaryDirectory() as work:
@@ -401,7 +407,7 @@ if sys.argv[1:2] == ['--draw']:
     sys.exit(0)
 
 
-with tempfile.TemporaryDirectory() as work:
+def check_desktop(work):
     for enabled, star in [(0, True), (1, False), (1, True)]:
         root = Path(work) / ('run-%d-%d' % (enabled, star))
         root.mkdir()
@@ -489,3 +495,8 @@ with tempfile.TemporaryDirectory() as work:
         result = (root / 'guest-paint-result.bmp').read_bytes()
         assert result[-1920+384:-1920+408] == bytes(24)
     print('PASS: Paint label guard, double-click, bar, dialog OK and indirect sprite creation')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as work:
+        check_desktop(work)

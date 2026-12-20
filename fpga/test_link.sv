@@ -2,9 +2,9 @@
 `timescale 1ns/1ps
 module test_link;
     reg clk = 0, reset = 1, vblank = 0;
-    reg [16:0] pixel_addr = 0;
-    wire [15:0] pixel;
-    wire live, rd, wr;
+    reg [17:0] pixel_addr = 0;
+    wire [23:0] pixel;
+    wire live, rd, wr, indexed;
     wire [28:0] addr;
     wire [7:0] burst;
     wire [63:0] wdata;
@@ -17,23 +17,43 @@ module test_link;
 
     // Model retained DDR contents at startup and two distinct RGB565 buffers.
     reg [31:0] header = 32'h41000019;
-    // Load the real QEMU sender frame as bytes, least significant byte first.
+    // Both even slots come from QEMU. Fill the second indexed slot with a
+    // pattern exercising every palette entry, byte lane and pixel nibble.
+    localparam NPIX = 640*256, PAL = NPIX/2, LEN = PAL + 256;
     reg [7:0] picture [0:153599];
-    integer fd;
+    reg [7:0] screen [0:LEN-1], ramp [0:LEN-1];
+    integer fd, j;
     initial begin
         fd = $fopen("frame.rgb565","rb");
         if (!fd || $fread(picture,fd) != 153600) $fatal(1,"bad sender frame");
         $fclose(fd);
+        fd = $fopen("frame.idx","rb");
+        if (!fd || $fread(screen,fd) != LEN) $fatal(1,"bad indexed frame");
+        $fclose(fd);
+        for (j = 0; j < PAL; j = j+1)
+            ramp[j] = {j[2:0],1'b1,j[2:0],1'b0} ^ {2{j[16:13]}};
+        for (j = PAL; j < LEN; j = j+1) ramp[j] = 0;
+        for (j = 0; j < 16; j = j+1) begin
+            ramp[PAL+j*4]   = 8'h50+j;
+            ramp[PAL+j*4+1] = 8'ha0+j;
+            ramp[PAL+j*4+2] = 8'hf0+j;
+        end
     end
     function automatic [15:0] sample(input odd, input integer n);
         sample = odd ? (n[15:0] ^ {16{n[16]}} ^ 16'hc1fb) :
                        {picture[2*n+1],picture[2*n]};
     endfunction
 
+    function automatic [63:0] indexed_word(input odd, input integer n);
+        integer k;
+        for (k=0; k<8; k=k+1)
+            indexed_word[8*k +: 8] = odd ? ramp[n*8+k] : screen[n*8+k];
+    endfunction
+
     wire [31:0] pa = {addr,3'b000};
     wire [31:0] base = header[0] ? 32'h34080000 : 32'h34040000;
-    integer left = 0, offset = 0, words = 0, heartbeats = 0;
-    reg fetching_header, slot;
+    integer left = 0, offset = 0, words = 0, heartbeats = 0, word_no = 0;
+    reg fetching_header, slot, indexed_payload;
     reg [7:0] tick;
     reg [23:0] ack;
     reg stalled = 0;
@@ -48,7 +68,7 @@ module test_link;
         if (!reset && (rd || wr) && !busy) begin
             if (left != 0 || (rd && wr)) $fatal(1,"overlapping requests");
             if (wr) begin
-                if (pa !== 32'h34000000 || burst !== 1 || wdata[63:32] !== 32'h49423431)
+                if (pa !== 32'h34000000 || burst !== 1 || wdata[63:32] !== 32'h49423432)
                     $fatal(1,"unexpected DDR write %h %h",pa,wdata);
                 if (heartbeats && tick === wdata[31:24]) $fatal(1,"stale heartbeat");
                 tick <= wdata[31:24];
@@ -59,11 +79,14 @@ module test_link;
                 left <= burst;
                 if (pa == 32'h34000040) begin
                     if (burst !== 1) $fatal(1,"header burst");
+                    word_no <= 0;
                 end else begin
-                    if (burst !== 32 || pa !== base + (words % 19200)*8)
+                    if (burst !== 32 || pa !== base + word_no*8)
                         $fatal(1,"payload address %h burst %d word %d",pa,burst,words);
                     words <= words + burst;
-                    offset <= (words % 19200)*4;
+                    offset <= word_no;
+                    word_no <= word_no + burst;
+                    indexed_payload <= header[31:24] == 8'h42;
                     slot <= pa[19];
                 end
             end
@@ -74,9 +97,10 @@ module test_link;
             ready <= 1;
             left <= left - 1;
             rdata <= fetching_header ? {32'hdeadbeef,header} :
-                {sample(slot,offset+3),sample(slot,offset+2),
-                 sample(slot,offset+1),sample(slot,offset)};
-            offset <= offset + 4;
+                indexed_payload ? indexed_word(slot,offset) :
+                {sample(slot,offset*4+3),sample(slot,offset*4+2),
+                 sample(slot,offset*4+1),sample(slot,offset*4)};
+            offset <= offset + 1;
         end
     end
 
@@ -94,11 +118,34 @@ module test_link;
 
     task automatic scan(input odd);
         integer i;
+        reg [15:0] s;
         for (i = 0; i < 76800; i = i+1) begin
             pixel_addr = i;
             @(negedge clk);
-            if (live !== 1 || pixel !== sample(odd,i))
+            s = sample(odd,i);
+            if (live !== 1 || indexed !== 0 ||
+                pixel !== {s[15:11],s[15:13],s[10:5],s[10:9],s[4:0],s[4:2]})
                 $fatal(1,"front changed or bad RGB565 at %d got %h",i,pixel);
+        end
+    endtask
+
+    task automatic scan_indexed(input odd);
+        integer i, p;
+        reg [3:0] idx;
+        reg [23:0] expected;
+        for (i = 0; i < NPIX; i = i+1) begin
+            pixel_addr = i;
+            @(negedge clk);
+            if (odd) begin
+                idx = i[3:0] ^ i[17:14];
+                expected = {4'hf,idx,4'ha,idx,4'h5,idx};
+            end else begin
+                idx = screen[i/2] >> (4*(i%2));
+                p = PAL + 4*idx;
+                expected = {screen[p+2],screen[p+1],screen[p]};
+            end
+            if (live !== 1 || indexed !== 1 || pixel !== expected)
+                $fatal(1,"indexed pixel %d got %h expected %h",i,pixel,expected);
         end
     endtask
 
@@ -127,10 +174,24 @@ module test_link;
         repeat (30000) @(negedge clk);
         blank();
         if (ack !== 24'h1b) $fatal(1,"ACKed inconsistent frame %h",ack);
+        header = 32'h42000020;
         scan(1);
+        if (words != 57600 + LEN/8) $fatal(1,"indexed length");
+        blank();
+        if (ack !== 24'h20) $fatal(1,"missing indexed ACK");
+        header = 32'h42000021;
+        scan_indexed(0); // Keep the front palette intact as well as pixels.
+        if (words != 57600 + 2*(LEN/8)) $fatal(1,"second indexed length");
+        blank();
+        if (ack !== 24'h21) $fatal(1,"missing second indexed ACK");
+        header = 32'h41000022;
+        scan_indexed(1);
+        blank();
+        if (ack !== 24'h22) $fatal(1,"missing RGB565 return ACK");
+        scan(0);
         repeat (40) blank();
         if (live !== 0) $fatal(1,"no fallback on sender timeout");
-        $display("PASS: DDR stalls, stale startup, HPS frame, RGB565, vblank flips, ACK, header race and timeout");
+        $display("PASS: DDR stalls, stale startup, RGB565, indexed pixels and palette, vblank flips, ACK, race and timeout");
         $finish;
     end
 endmodule

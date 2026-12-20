@@ -4,14 +4,16 @@ module icebird_video (
     input  wire clk, reset,
     input  wire [1:0] pattern,
     input  wire freeze,
-    input  wire use_live,
-    input  wire [15:0] pixel,
-    output wire [16:0] pixel_addr,
+    input  wire use_live, indexed,
+    input  wire [23:0] pixel,
+    output wire [17:0] pixel_addr,
     output wire vblank,
     output reg [23:0] rgb,
     output reg hs, vs, de
 );
     reg [9:0] x = 0, y = 0;
+    reg [17:0] desktop_row = 0;
+    reg [3:0] row_phase = 0;
     reg [5:0] cell_x = 0, cell_y = 0;
     reg [3:0] band = 0;
     reg [1:0] mode = 0;
@@ -28,6 +30,8 @@ module icebird_video (
             band <= 0;
             if (y == 524) begin
                 y <= 0;
+                desktop_row <= 0;
+                row_phase <= 0;
                 cell_y <= 0;
                 mode <= pattern;
                 show_live <= use_live;
@@ -42,6 +46,14 @@ module icebird_video (
                 end
             end else begin
                 y <= y + 1'd1;
+                // 256/480 = 8/15. Advance the source row whenever adding
+                // eight to the phase reaches fifteen. Keep all 640 columns.
+                if (y < 479) begin
+                    if (row_phase >= 7) begin
+                        row_phase <= row_phase - 4'd7;
+                        desktop_row <= desktop_row + 18'd640;
+                    end else row_phase <= row_phase + 4'd8;
+                end
                 cell_y <= (cell_y == 39) ? 6'd0 : cell_y + 1'd1;
             end
         end else begin
@@ -57,7 +69,7 @@ module icebird_video (
     // 320 = 256 + 64. Clamp addresses during blanking.
     wire active = x < 640 && y < 480;
     wire [16:0] addr = active ? {y[9:1],8'b0} + {y[9:1],6'b0} + x[9:1] : 17'd0;
-    assign pixel_addr = addr;
+    assign pixel_addr = indexed && active ? desktop_row + {8'd0,x} : {1'b0,addr};
     assign vblank = x == 0 && y == 480;
     (* ramstyle = "M10K" *) reg [3:0] card [0:76799];
     initial $readmemh("card.mem", card);
@@ -110,8 +122,7 @@ module icebird_video (
         vs <= vs_q;
         de <= active_q;
         if (!active_q) rgb <= 24'h000000;
-        else if (live_q) rgb <= {pixel[15:11],pixel[15:13],
-                                 pixel[10:5],pixel[10:9],pixel[4:0],pixel[4:2]};
+        else if (live_q) rgb <= pixel;
         else if (!card_q) rgb <= test_q;
         else rgb <= marker_q ? 24'hff9c46 : colour(index);
     end

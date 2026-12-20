@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Icebird v0.0.41. For the standard MiSTer DE10-Nano memory layout only.
+// Icebird v0.0.42. For the standard MiSTer DE10-Nano memory layout only.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +21,7 @@
 #endif
 enum {
     BASE = 0x34000000, SLOT0 = 0x34040000, SLOT1 = 0x34080000,
-    MAGIC = 0x49423431, PUBLISH = 0x41000000, MASK = 0xffffff,
+    MAGIC = 0x49423432, PUBLISH = 0x41000000, MASK = 0xffffff,
     HEADER = 0x40 / 4, PIXELS = 320*240
 };
 static uint16_t image[PIXELS];
@@ -125,14 +125,14 @@ static int stream(volatile uint32_t *ctrl, volatile uint32_t *slots[2])
         if (ctrl[1] == MAGIC && current != tick) ++changes;
         tick = current;
         if (now_ms() >= deadline) {
-            fprintf(stderr,"No IB41 heartbeat. Load Icebird.rbf v0.0.41 first.\n");
+            fprintf(stderr,"No IB42 heartbeat. Load Icebird.rbf v0.0.42 first.\n");
             return 1;
         }
     }
     if (stopping) return 0;
     uint32_t seq = next_seq(ctrl[HEADER] & MASK);
     if (seq == (ctrl[0]&MASK)) seq = next_seq(seq);
-    printf("IB41 heartbeat OK. Select Source -> Auto in the OSD. Ctrl+C stops.\n");
+    printf("IB42 heartbeat OK. Select Source -> Auto in the OSD. Ctrl+C stops.\n");
     uint64_t start = now_ms();
     for (uint32_t frame=1; !stopping; ++frame) {
         render_frame(image,frame);
@@ -175,7 +175,7 @@ int main(int argc, char **argv)
         return 2;
     }
     setvbuf(stdout,NULL,_IOLBF,0);
-    puts("Icebird HPS live v0.0.41 / 320x240 RGB565 / DE10-Nano");
+    puts("Icebird HPS live v0.0.42 / 320x240 RGB565 / DE10-Nano");
     if (!icebird_loaded()) {
         fprintf(stderr,"Load Icebird first. Expected Icebird in /tmp/CORENAME.\n");
         return 1;

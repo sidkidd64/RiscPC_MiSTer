@@ -1,8 +1,14 @@
-name: Icebird v0.0.41 FPGA and HPS live video
+name: Icebird v0.0.42 FPGA and live RISC OS desktop
 on:
   push:
     paths:
       - 'fpga/**'
+      - 'firmware/icebird.c'
+      - 'firmware/hdmi.h'
+      - 'firmware/vidc_frame.h'
+      - 'firmware/build.sh'
+      - 'firmware/test_hdmi.py'
+      - 'firmware/test_desktop.py'
       - '.github/workflows/icebird-fpga.yml'
   workflow_dispatch:
 
@@ -11,11 +17,12 @@ permissions:
 
 jobs:
   fpga:
-    name: DE10-Nano HPS live video and OSD
+    name: DE10-Nano SA-110 desktop, HDMI and OSD
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
       TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
+      RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
       QUARTUS: raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
     steps:
       - uses: actions/checkout@v4
@@ -27,22 +34,42 @@ jobs:
           ref: ${{ env.TEMPLATE }}
           persist-credentials: false
           path: framework
+      - uses: actions/checkout@v4
+        with:
+          repository: andrewtimmins/rpcemu-extended
+          ref: ${{ env.RPCEMU }}
+          persist-credentials: false
+          path: upstream
 
-      - name: Assemble the project and build the Cortex-A9 sender
+      - name: Build the Cortex-A9 desktop and diagnostic sender
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iverilog gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
           bash fpga/prepare.sh framework build
           mkdir dist
           cp -R build dist/source
-          sed -n '/^## v0.0.41 /,/^## v0.0.40 /{ /^## v0.0.40 /!p; }' README.md > dist/START.md
+          sed -n '/^## v0.0.42 /,/^## v0.0.41 /{ /^## v0.0.41 /!p; }' README.md > dist/START.md
+          test -s dist/START.md
           cp fpga/{card.py,test_video.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/icebird-fpga.yml dist/source/
-          printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" > dist/source/REVISIONS
+          printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" "$RPCEMU" > dist/source/REVISIONS
+          mkdir -p dist/source/firmware/src
+          (cd upstream && cp --parents src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} COPYING ../dist/source/firmware/)
+          cp firmware/{icebird.c,build.sh,hdmi.h,vidc_frame.h,test_desktop.py,test_hdmi.py} dist/source/firmware/
+          cp -R dist/source/firmware desktop
+          (cd desktop && CPUFLAGS="-mcpu=cortex-a9 -DICEBIRD_HDMI" sh build.sh)
+          mv desktop/icebird dist/icebird-desktop
           arm-linux-gnueabihf-gcc -std=c11 -O3 -Wall -Wextra -Werror -static -s \
             -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard fpga/icebird-live.c -lm -o dist/icebird-live
 
-      - name: Run the ARM sender and simulate the DDR interface and video
+      - name: Test SA-110, VIDC20, keyboard and Wimp under QEMU without an OS ROM
+        run: |
+          qemu-arm -cpu cortex-a9 dist/icebird-desktop --selftest
+          python3 firmware/test_hdmi.py qemu-arm -cpu cortex-a9 dist/icebird-desktop
+          qemu-arm -cpu cortex-a9 dist/icebird-desktop --frame-test > build/frame.idx
+          test "$(stat -c%s build/frame.idx)" = 82176
+
+      - name: Simulate both DDR formats and HDMI scanout
         run: |
           qemu-arm -cpu cortex-a9 dist/icebird-live --selftest
           qemu-arm -cpu cortex-a9 dist/icebird-live --preview > build/frame.rgb565
@@ -91,23 +118,24 @@ jobs:
           test -s build/Icebird.rbf
           cp build/Icebird.rbf dist/
           cd dist
-          stat -c '%n %s bytes' Icebird.rbf icebird-live
-          sha256sum Icebird.rbf icebird-live | tee SHA256SUMS
+          stat -c '%n %s bytes' Icebird.rbf icebird-live icebird-desktop
+          sha256sum Icebird.rbf icebird-live icebird-desktop | tee SHA256SUMS
 
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: Icebird-v0.0.41-DE10-Nano
+          name: Icebird-v0.0.42-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Icebird-v0.0.41-reports
+          name: Icebird-v0.0.42-reports
           path: |
             compile.log
             build/frame.rgb565
+            build/frame.idx
             build/output_files/*.summary
             build/output_files/*.rpt
           if-no-files-found: ignore

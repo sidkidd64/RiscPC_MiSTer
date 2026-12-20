@@ -6,19 +6,23 @@ module test_video;
     wire [23:0] rgb;
     wire hs, vs, de;
     reg use_live = 0;
-    reg [15:0] pixel;
-    wire [16:0] pixel_addr;
+    reg indexed = 0;
+    reg [23:0] pixel;
+    wire [17:0] pixel_addr;
     wire vblank;
-    always @(posedge clk) pixel <= pixel_addr[15:0];
+    // Use all address bits in the mock RGB value to expose lost columns
+    // or lines, including addresses past the legacy 17-bit range.
+    always @(posedge clk) pixel <= {6'h29,pixel_addr};
     icebird_video dut (.clk(clk), .reset(reset), .pattern(pattern), .freeze(freeze),
                        .pixel_addr(pixel_addr), .vblank(vblank),
-                       .use_live(use_live), .pixel(pixel),
+                       .use_live(use_live), .indexed(indexed), .pixel(pixel),
                        .rgb(rgb), .hs(hs), .vs(vs), .de(de));
     always #19.841 clk = ~clk; // 25.2 MHz
 
     integer frame, y, x;
     reg [3:0] level;
-    reg [15:0] expected_pixel;
+    reg [17:0] expected_pixel;
+    integer blanks = 0;
 
     task automatic check_rgb(input [23:0] expected);
         if (rgb !== expected)
@@ -28,7 +32,7 @@ module test_video;
     initial begin
         // The ROM and the output register add two rising edges to (0,0).
         @(negedge clk);
-        for (frame = 0; frame < 6; frame = frame + 1)
+        for (frame = 0; frame < 8; frame = frame + 1)
             for (y = 0; y < 525; y = y + 1)
                 for (x = 0; x < 800; x = x + 1) begin
                     @(negedge clk);
@@ -44,7 +48,12 @@ module test_video;
                     if (y == 123 && x == 207) begin
                         pattern = pattern + 2'd1;
                         freeze = ~freeze;
-                        use_live = frame == 3;
+                        use_live = frame == 3 || frame == 5;
+                    end
+                    if (vblank) begin
+                        if (de || blanks != frame) $fatal(1,"bad blank pulse");
+                        blanks = blanks + 1;
+                        indexed = frame == 5;
                     end
                     if (frame == 1 && y == 200) begin
                         if (x == 644) reset = 1;
@@ -77,19 +86,22 @@ module test_video;
                             if ((x == 320 && y == 361) || (x == 101 && y == 240))
                                 check_rgb(24'h43e8ff);
                         end
-                        3: begin
+                        3,7: begin
                             level = x / 40;
                             check_rgb({6{level}});
                         end
                         4: begin
                             expected_pixel = (y/2)*320 + x/2;
-                            check_rgb({expected_pixel[15:11],expected_pixel[15:13],
-                                       expected_pixel[10:5],expected_pixel[10:9],
-                                       expected_pixel[4:0],expected_pixel[4:2]});
+                            check_rgb({6'h29,expected_pixel});
+                        end
+                        6: begin
+                            expected_pixel = (y*8/15)*640 + x;
+                            check_rgb({6'h29,expected_pixel});
                         end
                     endcase
                 end
-        $display("PASS: 6 frames, 640x480, sync through reset, patterns, RGB565 2x and fallback");
+        if (blanks != 8) $fatal(1,"missing blank pulse");
+        $display("PASS: 8 frames, sync through reset, patterns, 320x240 2x, 640x256 all columns and fallback");
         $finish;
     end
 endmodule

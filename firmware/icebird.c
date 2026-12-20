@@ -17,7 +17,8 @@
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
 static unsigned long long gap_reads;
-static unsigned steps, current, last_op, irq_entries, irq_fetch_logged;
+static unsigned long long steps;
+static unsigned current, last_op, irq_entries, irq_fetch_logged;
 static unsigned wimp_init, wimp_poll, wimp_idle;
 static unsigned fpa_traps, fpa_pending, fpa_resume, fpa_mode;
 static int watch_fpa;
@@ -46,7 +47,8 @@ static struct {
 static const uint8_t desktop_keys[] = {0x23,0x24,0x1b,0x42,0x2c,0x44,0x4d,0x5a};
 enum { DESKTOP_BYTES = 3 * sizeof desktop_keys, RETURN_MAKE = DESKTOP_BYTES - 3 };
 static struct {
-    unsigned enabled, matches, started, cancelled, pending, consumed, next;
+    unsigned enabled, matches, cancelled, pending, consumed;
+    unsigned long long started, next;
     unsigned cli, wait_sync, errors;
 } desktop;
 
@@ -172,7 +174,7 @@ static void checkpoint(const char *label)
     }
     char mark[16];
     if (!label) {
-        snprintf(mark, sizeof mark, "%uM", steps/1000000);
+        snprintf(mark, sizeof mark, "%uM", (unsigned)(steps/1000000));
         label = mark;
     }
     int len = snprintf(path, sizeof path, "%.*s-%s.bmp", (int)(n-4), base, label);
@@ -180,7 +182,7 @@ static void checkpoint(const char *label)
         fprintf(stderr, "BMP checkpoint skipped (path too long)\n");
         return;
     }
-    fprintf(stderr, "BMP checkpoint steps=%u\n", steps);
+    fprintf(stderr, "BMP checkpoint steps=%llu\n", steps);
     preview(path);
 }
 
@@ -331,7 +333,7 @@ static _Noreturn void stop(const char *why, uint32_t detail)
                 cursor.init, cursor.addr, cursor.reloads);
     if (display.writes) preview(getenv("ICEBIRD_BMP"));
     fprintf(stderr, "Last fetch PC=%08x OP=%08x\n", current, last_op);
-    fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%u\n",
+    fprintf(stderr, "STOP %s detail=%08x pc=%08x steps=%llu\n",
             why, detail, current, steps);
     exit(3);
 }
@@ -495,7 +497,7 @@ static struct {
 static void desktop_summary(void)
 {
     if (!desktop.enabled) return;
-    fprintf(stderr, "Desktop prompt_step=%u read=%u/%u pending=%u cancelled=%u KBDCR=%02x IRQMSKB=%02x\n",
+    fprintf(stderr, "Desktop prompt_step=%llu read=%u/%u pending=%u cancelled=%u KBDCR=%02x IRQMSKB=%02x\n",
             desktop.started, desktop.consumed, (unsigned)DESKTOP_BYTES,
             desktop.pending, desktop.cancelled, keyboard.status, bank_b.mask);
     fprintf(stderr, "Desktop OS_CLI=%u OS_Byte19=%u Wimp_ReportError=%u flybacks=%u IRQMSKA=%02x\n",
@@ -514,7 +516,7 @@ static void desktop_probe(void)
     }
     if (++desktop.matches == 2) {
         desktop.started = steps;
-        printf("Desktop prompt matched steps=%u typing desktop + Return\n", steps);
+        printf("Desktop prompt matched steps=%llu typing desktop + Return\n", steps);
     }
 }
 
@@ -540,7 +542,7 @@ static void desktop_tick(void)
     desktop.pending = 1;
     keyboard_receive(data);
     if (i % 3 == 0)
-        printf("Desktop make=%02x key=%u steps=%u\n", data, i/3+1, steps);
+        printf("Desktop make=%02x key=%u steps=%llu\n", data, i/3+1, steps);
 }
 
 static void desktop_read(void)
@@ -551,9 +553,9 @@ static void desktop_read(void)
     // 1 ms and wait 15 ms before pressing the next key.
     desktop.next = steps + (i % 3 == 1 ? 4000000 : i % 3 == 2 ? 200000 : 3000000);
     if (i == RETURN_MAKE + 1)
-        printf("Desktop Return read pc=%08x steps=%u\n", current, steps);
+        printf("Desktop Return read pc=%08x steps=%llu\n", current, steps);
     if (i == DESKTOP_BYTES)
-        printf("Desktop sequence read steps=%u\n", steps);
+        printf("Desktop sequence read steps=%llu\n", steps);
 }
 
 static void keyboard_tick(void)
@@ -965,7 +967,7 @@ static void press_select(void)
     mouse.phase = DOWN;
     mouse.down_reads = mouse.up_reads = 0;
     ++mouse.clicks;
-    printf("%s Select down steps=%u tip=%d,%d click=%u\n",
+    printf("%s Select down steps=%llu tip=%d,%d click=%u\n",
            targets[paint.target], steps, mouse.x, mouse.y, mouse.clicks);
 }
 
@@ -973,7 +975,7 @@ static void release_select(void)
 {
     mouse.phase = UP;
     mouse.released = frame_edges;
-    printf("%s Select up steps=%u down_reads=%u\n",
+    printf("%s Select up steps=%llu down_reads=%u\n",
            targets[paint.target], steps, mouse.down_reads);
 }
 
@@ -1067,7 +1069,7 @@ static void draw_block(const char *reason)
 {
     if (mouse.phase == DOWN) release_select();
     mouse.phase = BLOCKED; // board_input immediately reports all buttons up
-    printf("Draw blocked %s steps=%u target=%s tip=%d,%d want=%d,%d axes=%u pixels=%u\n",
+    printf("Draw blocked %s steps=%llu target=%s tip=%d,%d want=%d,%d axes=%u pixels=%u\n",
            reason,steps,targets[paint.target],mouse.x,mouse.y,mouse.tx,mouse.ty,
            mouse.axes,draw.pixels);
     printf("Draw editor top=%d tools=%d label=%d black=%d white=%d strip_match=%d\n",
@@ -1104,7 +1106,7 @@ static void drag_point(void)
                     ++found;
                 }
         if (found != 1) return;
-        printf("Draw first black pixel=%d,%d offset=%d,%d steps=%u\n",
+        printf("Draw first black pixel=%d,%d offset=%d,%d steps=%llu\n",
                mouse.tx+draw.dx,mouse.ty+draw.dy,draw.dx,draw.dy,steps);
     }
     int x = mouse.tx + draw.dx, y = mouse.ty + draw.dy;
@@ -1162,12 +1164,12 @@ static void draw_frame(void)
             // Paint prints the selected colour number over the solid cell.
             int n = ink_rect(432,56,16,13);
             if (n < 120 || n == 208) return;
-            printf("Draw black selected steps=%u\n", steps);
+            printf("Draw black selected steps=%llu\n", steps);
             checkpoint("paint-black");
             begin_stroke();
         } else {
             ++draw.stroke;
-            printf("Draw stroke=%u pixels=%u sprite_changes=%u steps=%u\n",
+            printf("Draw stroke=%u pixels=%u sprite_changes=%u steps=%llu\n",
                    draw.stroke,draw.pixels,draw.sprite_changes,steps);
             if (draw.stroke == 1 || draw.stroke == STROKES)
                 draw_move(PARK,draw.stroke == 1 ? 176 : 410,106);
@@ -1196,11 +1198,11 @@ static void draw_frame(void)
     if (paint.target == PARK) {
         if (!draw.diagonal) {
             draw.diagonal = draw.pixels;
-            printf("Draw diagonal verified pixels=%u steps=%u\n", draw.pixels,steps);
+            printf("Draw diagonal verified pixels=%u steps=%llu\n", draw.pixels,steps);
             checkpoint("paint-diagonal");
             if (!draw.line_only) { begin_stroke(); return; }
         } else {
-            printf("Draw ICEBIRD verified pixels=%u steps=%u\n", draw.pixels,steps);
+            printf("Draw ICEBIRD verified pixels=%u steps=%llu\n", draw.pixels,steps);
             checkpoint("paint-icebird");
         }
         draw.finished = 1;
@@ -1250,7 +1252,7 @@ static void pointer_frame(void)
     if (mouse.phase == WAITING) {
         mouse.phase = MOVING;
         mouse.started = frame_edges;
-        printf("%s icon matched steps=%u tip=%d,%d target=%d,%d\n",
+        printf("%s icon matched steps=%llu tip=%d,%d target=%d,%d\n",
                targets[paint.target], steps, x, y, tx, ty);
         if (paint.target == APPS_ICON) checkpoint("before");
         if (paint.target == PAINT_OK) checkpoint("paint-dialog");
@@ -1508,10 +1510,10 @@ static uint32_t board_input(void)
 {
     const uint32_t value = mouse.phase == DOWN ? 0x30 : 0x70;
     if (mouse.phase == DOWN && ++mouse.down_reads == 1)
-        printf("%s guest read Select down value=30 pc=%08x steps=%u\n", targets[paint.target], current, steps);
+        printf("%s guest read Select down value=30 pc=%08x steps=%llu\n", targets[paint.target], current, steps);
     if ((mouse.phase == UP || mouse.phase == DONE ||
          (mouse.phase == BLOCKED && mouse.released)) && ++mouse.up_reads == 1)
-        printf("%s guest read Select up value=70 pc=%08x steps=%u\n", targets[paint.target], current, steps);
+        printf("%s guest read Select up value=70 pc=%08x steps=%llu\n", targets[paint.target], current, steps);
     if (io_count++ < 32)
         printf("BOARD R BUTTONS addr=%08x value=%08x pc=%08x\n",
                BOARD_INPUT, value, current);
@@ -2076,7 +2078,7 @@ static void dialog_position(void)
     paint.x = x/2;
     paint.y = 255 - y/4;
     paint.visible = 1;
-    printf("Paint dialog visible OK=%d,%d steps=%u\n", paint.x, paint.y, steps);
+    printf("Paint dialog visible OK=%d,%d steps=%llu\n", paint.x, paint.y, steps);
 }
 
 // Observe OS_SpriteOp 42 in the calling task's mapping. Paint can move
@@ -2090,7 +2092,7 @@ static int watch_pixel(void)
         h[6] || h[7] != 31 || h[10] || h[8] != 60 || h[0] < 60+20480 ||
         addr > UINT32_MAX-h[0]) return 0;
     if (!draw.sprite_calls++)
-        printf("Draw SpriteOp 42 xy=%u,%u colour=%u palette=%06x,%06x steps=%u\n",
+        printf("Draw SpriteOp 42 xy=%u,%u colour=%u palette=%06x,%06x steps=%llu\n",
                x,y,arm.reg[5],h[11]>>8,h[13]>>8,steps);
     // The mono sprite's own palette is reversed relative to the VIDC.
     if ((h[11] >> 8) || (h[13] >> 8) != 0xffffff || arm.reg[5]) return 0;
@@ -2110,7 +2112,7 @@ static void paint_swi(unsigned number)
     if (number == 0x6f || number == 0x71)
         number = arm.reg[number == 0x6f ? 10 : 12] & ~0x20000u;
     if (number == 0x400df) {
-        if (!paint.errors++) printf("Paint Wimp_ReportError steps=%u\n", steps);
+        if (!paint.errors++) printf("Paint Wimp_ReportError steps=%llu\n", steps);
         return;
     }
     if (paint.resume || paint.errors) return;
@@ -2143,7 +2145,7 @@ static void paint_swi(unsigned number)
             arm.reg[0] == 0x22a && watch_pixel()) break;
         if (paint.target != PAINT_OK || !mouse.pressed || paint.selected) return;
         if (arm.reg[0] == 0x10f && !paint.created) {
-            printf("Paint sprite request %ux%u mode=%08x steps=%u\n",
+            printf("Paint sprite request %ux%u mode=%08x steps=%llu\n",
                    arm.reg[4], arm.reg[5], arm.reg[6], steps);
             if (!guest_label(arm.reg[2],"newsprite")) return;
             paint.width = arm.reg[4];
@@ -2168,28 +2170,28 @@ static void paint_return(void)
     paint.resume = 0;
     if (arm.reg[cpsr] & VFLAG) {
         ++paint.errors;
-        printf("Paint SWI error number=%05x steps=%u\n", paint.call, steps);
+        printf("Paint SWI error number=%05x steps=%llu\n", paint.call, steps);
         return;
     }
     switch (paint.call) {
     case 0x400c0:
         paint.init = 1;
-        printf("Paint task initialised steps=%u\n", steps);
+        printf("Paint task initialised steps=%llu\n", steps);
         break;
     case 0x400c2:
         paint.icon = 1;
-        printf("Paint icon created steps=%u\n", steps);
+        printf("Paint icon created steps=%llu\n", steps);
         break;
     case 0x400c1:
         paint.dialog = arm.reg[0];
-        printf("Paint Create new sprite handle=%08x steps=%u\n", paint.dialog, steps);
+        printf("Paint Create new sprite handle=%08x steps=%llu\n", paint.dialog, steps);
         break;
     case 0x400c5: {
         uint32_t h;
         if (!inspect(paint.block,&h,sizeof h)) return;
         if (h == paint.dialog) dialog_position();
         else if (paint.selected && ++paint.opens == 1)
-            printf("Paint window opened after sprite steps=%u\n", steps);
+            printf("Paint window opened after sprite steps=%llu\n", steps);
         break;
     }
     case 0x2e:
@@ -2200,11 +2202,11 @@ static void paint_return(void)
         } else if (!paint.created) {
             paint.created = 1;
             paint.created_frame = frame_edges;
-            printf("Paint sprite created %ux%u name=newsprite steps=%u\n",
+            printf("Paint sprite created %ux%u name=newsprite steps=%llu\n",
                    paint.width, paint.height, steps);
         } else {
             paint.selected = 1;
-            printf("Paint sprite selected steps=%u\n", steps);
+            printf("Paint sprite selected steps=%llu\n", steps);
         }
         break;
     }
@@ -2222,15 +2224,15 @@ int opSWI(uint32_t op)
         if (number == 0x06 && (arm.reg[0] & 255) == 19 && ++desktop.wait_sync == 1)
             event = "OS_Byte19";
         if (number == 0x400df && ++desktop.errors == 1) event = "Wimp_ReportError";
-        if (event) printf("Desktop %s pc=%08x steps=%u\n", event, current, steps);
+        if (event) printf("Desktop %s pc=%08x steps=%llu\n", event, current, steps);
     }
     if (paint.target != APPS_ICON && mouse.phase != DONE && mouse.phase != BLOCKED)
         paint_swi(number);
     if (paint.target == APPS_ICON && mouse.pressed) {
         if (number == 0x400c1 && ++mouse.creates == 1)
-            printf("Apps Wimp_CreateWindow pc=%08x steps=%u\n", current, steps);
+            printf("Apps Wimp_CreateWindow pc=%08x steps=%llu\n", current, steps);
         if (number == 0x400c5 && ++mouse.opens == 1)
-            printf("Apps Wimp_OpenWindow pc=%08x steps=%u\n", current, steps);
+            printf("Apps Wimp_OpenWindow pc=%08x steps=%llu\n", current, steps);
     }
     switch (number) {
     case 0x400c0: if (++wimp_init == 1) name = "Initialise"; break;
@@ -2238,7 +2240,7 @@ int opSWI(uint32_t op)
     case 0x400e1: if (++wimp_idle == 1) name = "PollIdle"; break;
     }
     if (name)
-        printf("Wimp_%s first call pc=%08x steps=%u\n", name, current, steps);
+        printf("Wimp_%s first call pc=%08x steps=%llu\n", name, current, steps);
     if (desktop.consumed > RETURN_MAKE && (number == 0x400c7 || number == 0x400e1) &&
         wimp_poll + wimp_idle == 1)
         checkpoint("poll");
@@ -2290,7 +2292,12 @@ void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) 
 int debugger_instruction_hook(uint32_t pc, uint32_t op)
 {
     if (paint.resume && pc == paint.resume && arm.mode == paint.mode) paint_return();
-    if (steps && steps % 100 == 0) tick_timers();
+    static unsigned tick_phase;
+    if (tick_phase == 100) {
+        tick_timers();
+        tick_phase = 0;
+    }
+    ++tick_phase;
     if (fpa_pending) {
         fpa_pending = 0;
         if (fpa_traps <= 12)
@@ -2319,7 +2326,7 @@ int debugger_instruction_hook(uint32_t pc, uint32_t op)
     }
     current = pc;
     last_op = op;
-    if (steps < 16) printf("%06u PC=%08x OP=%08x\n", steps, pc, op);
+    if (steps < 16) printf("%06llu PC=%08x OP=%08x\n", steps, pc, op);
     steps++;
     return 0;
 }
@@ -2338,6 +2345,10 @@ static void load_rom(const char *path)
     printf("ROM: %zu MiB\n", n / MIB);
 }
 
+#ifdef ICEBIRD_HDMI
+#include "hdmi.h"
+#endif
+
 int main(int argc, char **argv)
 {
     static const uint32_t test[] = {
@@ -2349,6 +2360,15 @@ int main(int argc, char **argv)
         0xeafffffe              // spin
     };
     int self = argc == 2 && !strcmp(argv[1], "--selftest");
+#ifdef ICEBIRD_HDMI
+    int simulate = argc == 3 && !strcmp(argv[1], "--simulate");
+    int frame_test = argc == 2 && !strcmp(argv[1], "--frame-test");
+    if (argc != 2 && !simulate) {
+        fprintf(stderr, "Usage: %s ROM | --selftest\n",argv[0]);
+        return 1;
+    }
+    if (simulate) { ++argv; --argc; }
+#endif
     unsigned long limit = 10000000;
     if (argc == 3 && strcmp(argv[1], "--selftest") && argv[2][0] &&
         strspn(argv[2], "0123456789") == strlen(argv[2]))
@@ -2363,6 +2383,14 @@ int main(int argc, char **argv)
     main_ram = calloc(1, 128*MIB);
     video = calloc(1, 2*MIB);
     if (!image || !main_ram || !video) fatal("Allocation failed\n");
+#ifdef ICEBIRD_HDMI
+    if (frame_test) {
+        static uint32_t frame[IB_WORDS];
+        if (isatty(STDOUT_FILENO) || vidc_frame_selftest() || vidc_frame(frame) != 1)
+            fatal("Frame test needs redirected output and valid VIDC data\n");
+        return fwrite(frame,sizeof frame,1,stdout) != 1;
+    }
+#endif
     memset(slow, 0xff, sizeof slow);
     if (self) memcpy(image, test, sizeof test);
     else load_rom(argv[1]);
@@ -2371,7 +2399,16 @@ int main(int argc, char **argv)
     prog32 = 1;
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
+#ifdef ICEBIRD_HDMI
+    puts("Icebird v0.0.42 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    if (!self) {
+        desktop.enabled = 1;
+        puts("Desktop waiting for 640x256 Supervisor prompt");
+        return hdmi_run(simulate);
+    }
+#else
     puts("Icebird v0.0.39 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM");
+#endif
     const char *autostart = getenv("ICEBIRD_DESKTOP");
     const char *apps = getenv("ICEBIRD_APPS");
     const char *launch = getenv("ICEBIRD_PAINT");
@@ -2405,7 +2442,7 @@ int main(int argc, char **argv)
         unsigned interval = steps <= 100000000 ? 5000000 : 25000000;
         if (steps == 1000000 || steps == 2000000 || steps % interval == 0) {
             unsigned long long writes = ram_w32 + ram_w8;
-            printf("Progress steps=%u pc=%08x VRAM writes=%llu IRQs=%u RAM stores=+%llu new_words=+%u last_pa=%08x last_pc=%08x SWIs=%u swaps=%u\n",
+            printf("Progress steps=%llu pc=%08x VRAM writes=%llu IRQs=%u RAM stores=+%llu new_words=+%u last_pa=%08x last_pc=%08x SWIs=%u swaps=%u\n",
                    steps, current, vram_writes, irq_entries, writes - prev_writes,
                    ram_words - prev_words, ram_last, ram_pc, swi_entries, sd0.swaps);
             prev_writes = writes;
@@ -2415,9 +2452,13 @@ int main(int argc, char **argv)
     if (!self) stop("instruction limit", PC);
     if (steps != 200 || PC != 36 || !arm.arch_v4 || main_ram[0] != 42 ||
         video[0] != 42 || arm.reg[4] != 42 || arm.reg[5] != 0x4401a102)
-        fatal("Self-test failed: steps=%u pc=%08x r4=%08x r5=%08x\n",
+        fatal("Self-test failed: steps=%llu pc=%08x r4=%08x r5=%08x\n",
               steps, PC, arm.reg[4], arm.reg[5]);
     puts("PASS: 200 instructions, RAM -> VRAM = 42, CP15 ID = 4401a102");
+#ifdef ICEBIRD_HDMI
+    if (vidc_frame_selftest()) fatal("VIDC20 self-test failed\n");
+    puts("PASS: VIDC20 640x256, palette, 1/2/4 bpp and cursor clipping");
+#endif
     free(image); free(main_ram); free(video);
     return 0;
 }
