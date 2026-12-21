@@ -453,6 +453,36 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     p->published_ms = now;
 }
 
+// One complete 30 s window in live 640x480x8, independent of the test
+// program, boot phase, reporting interval and any brief mode transitions.
+// A matching video mode alone cannot identify the foreground application.
+struct rpc_window {
+    unsigned long long ms, total, ack;
+    unsigned native, polls, events;
+};
+static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
+                        unsigned long long now)
+{
+    if (!rpc_realtime || !wimp_init || !(wimp_poll || wimp_idle) ||
+        p->width!=640 || p->height!=480 || p->bpp!=8 || !p->acknowledgements) {
+        w->ms=0;
+        return;
+    }
+    unsigned long long elapsed=now-w->ms;
+    if (w->ms && elapsed<30000) return;
+    unsigned long long delta=steps-w->total;
+    unsigned polls=wimp_poll+wimp_idle, events=p->keys+p->mouse;
+    if (w->ms && delta && p->acknowledgements!=w->ack)
+        printf("Desktop window ms=%llu steps=%llu MIPS=%.3f native=%.1f%% "
+               "ACK_fps=%.2f polls=%u input=%u screen=640x480/8\n",
+               elapsed,delta,delta/(1000.0*elapsed),
+               100.0*(rpc_batch.translated-w->native)/delta,
+               1000.0*(p->acknowledgements-w->ack)/elapsed,
+               polls-w->polls,events-w->events);
+    *w=(struct rpc_window){now,steps,p->acknowledgements,
+                           rpc_batch.translated,polls,events};
+}
+
 static int hdmi_run(int simulate, int chart)
 {
     struct hdmi_port port = {0};
@@ -488,6 +518,8 @@ static int hdmi_run(int simulate, int chart)
         }
     }
     if (!simulate) port.seq = port.status[RPC_HEAD];
+    struct rpc_window window = {0};
+    unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
     while (!hdmi_stop) {
@@ -545,6 +577,7 @@ static int hdmi_run(int simulate, int chart)
             if (hdmi_stop) break;
         }
         hdmi_update(&port,now);
+        if (!simulate) rpc_measure(&window,&port,now);
         if (simulate == 2 && steps == 5000000) {
             uint32_t *last = buffers[port.accepted&1];
             unsigned sum = 1;
@@ -577,6 +610,16 @@ static int hdmi_run(int simulate, int chart)
         if (!simulate && now-then >= 2000) {
             double ms = (double)(now-then);
             rpc_audio_stats(&pcm);
+            if (rpc_batch.blocks)
+                printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u\n",
+                       rpc_batch.blocks-prior_blocks,rpc_batch.evictions-prior_evictions,
+                       rpc_batch.modified-prior_modified,rpc_batch.guards-prior_guards,
+                       rpc_batch.links-prior_links);
+            prior_blocks=rpc_batch.blocks;
+            prior_evictions=rpc_batch.evictions;
+            prior_modified=rpc_batch.modified;
+            prior_guards=rpc_batch.guards;
+            prior_links=rpc_batch.links;
             printf("Live steps=%llu pc=%08x MIPS=%.2f ACK_fps=%.2f frames=%llu "
                    "Wimp Initialise=%u Poll=%u PollIdle=%u errors=%u "
                    "clock=%s T0_Hz=%.1f flyback_Hz=%.1f DDR_KiB_s=%.1f "

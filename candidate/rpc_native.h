@@ -3,9 +3,10 @@
 // straight-line ARMv4 sequences. The interpreter retains interrupts, timing,
 // exceptions, CP15, peripherals and the complete SA-110 instruction set.
 //
-// Entry uses four AAPCS arguments: r0 = guest reg[], r1 = current executable
+// Entry uses five AAPCS arguments: r0 = guest reg[], r1 = current executable
 // 1 KiB backing page, r2 = read/write grant tables, r3 = current permission
-// tag suffix. r4 = guest R15 (includes PSR in 26-bit mode), r5 = guest CPSR.
+// tag suffix, [sp] = remaining instruction budget. r4 = guest R15 (includes
+// PSR in 26-bit mode), r5 = guest CPSR. Only loop blocks use lr as fuel.
 // All guest register numbers select bounded offsets, never host registers.
 // No guest addresses or words are ever used as host branch targets.
 #if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
@@ -16,26 +17,36 @@
 // Hot tags are separate from the opcode snapshots. A whole four-way
 // set fits in 64 bytes on ARM. Successors are replaceable hints only.
 enum { J_SETS=4096, J_WAYS=4, J_SLOTS=J_SETS*J_WAYS,
-       J_WORDS=256, J_MAX=24, J_HEAT=8 };
+       J_WORDS=256, J_MAX=24, J_HEAT=8,
+       J_UNIT=128, J_PER_PAGE=4096/J_UNIT, J_PAGES=2048 };
 struct j_block {
     uint32_t key;
-    struct mapping *fetch;
     const uint32_t *immutable;
-    uint16_t link;
-    uint8_t heat, count;
+    uint16_t link, cell;
+    uint8_t heat, count, fetch;
 };
 static struct j_block j_cache[J_SLOTS] __attribute__((aligned(64)));
 static uint32_t j_snapshot[J_SLOTS][J_MAX];
 static uint8_t j_hand[J_SETS];
+// Pack neighbouring publications together instead of hashing every small
+// block onto a separate 1 KiB stride. A recycled page revokes all *current*
+// owners before reuse. An old ownership record cannot evict a newer copy
+// on a different page. No page is writable during guest execution.
 static uint32_t *j_pool;
+static unsigned j_head;
+static struct j_page {
+    uint16_t slot[J_PER_PAGE];
+    unsigned used;
+} j_pages[J_PAGES];
 _Static_assert(sizeof(struct j_block)==16 && J_SLOTS<=65536, "A32 index layout");
 _Static_assert(sizeof(struct mapping)==8 && offsetof(struct mapping,base)==4, "A32 mapping layout");
 _Static_assert(sizeof(mappings[0])==2048, "A32 grant table layout");
-_Static_assert(4096 % (J_WORDS*sizeof(uint32_t))==0, "A32 page layout");
+_Static_assert(J_UNIT % 4==0 && 4096%J_UNIT==0 && J_WORDS*4<=4096 &&
+               J_PER_PAGE*J_PAGES<=65536 && RPC_GRANTS<=256, "A32 page layout");
 
 struct j_emit {
     uint32_t code[J_WORDS];
-    unsigned at, psr, exits[3*J_MAX], nexit;
+    unsigned at, psr, exits[3*J_MAX], nexit, first, loop;
 };
 static inline void je(struct j_emit *e, uint32_t op)
 {
@@ -253,7 +264,17 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n)
             je(e,0xe1a08128); // LSR r8,r8,#2
             je(e,0xe7d94118); // BFI r4,r8,#2,#24
         }
-        if (cond!=14 && n<3) {
+        // Repeat only an exact B/Bcc to instruction zero. No CP15 or
+        // device accesses can retire here, and j_address checks every
+        // store against this physical code page on each iteration.
+        if (!pre && n && delta==-(int32_t)(4*n+4)) {
+            e->loop=1;
+            je(e,0xe35e0000 | (2*(n+1))); // CMP lr,#two complete iterations
+            je(e,0x224ee000 | (n+1));     // SUBHS lr,lr,#block length
+            je(e,0x22844004);             // ADDHS r4,r4,#4 (retire branch)
+            je(e,0x2a000000 | ((e->first-e->at-2)&0xffffff)); // BHS body
+            end=1; // not taken or budget exhausted: retire once below
+        } else if (cond!=14 && n<3) {
             // A short conditional prefix can continue on the fall-through
             // path. A taken branch leaves with the exact retired count.
             je(e,0xe2844004);
@@ -273,6 +294,7 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
     je(&e,0xe92d47f0); // PUSH {r4-r10,lr}
     je(&e,0xe590403c); // R15
     je(&e,0xe5905040); // CPSR
+    e.first=e.at;
     unsigned n=0;
     // At most 64 words per operation (including a 16-register transfer).
     // Stay entirely within the current subpage or return to the decoder.
@@ -290,18 +312,41 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
     for (unsigned i=0;i<e.nexit;i++) j_patch(&e,e.exits[i]);
     j_store(&e,15,4);
     j_store(&e,16,5);
-    je(&e,0xe1a0000c);
+    if (e.loop) {
+        // Insert one load just after PUSH. All branch sources and targets
+        // shift together, including guard exits. Nonloops pay no prologue.
+        memmove(e.code+2,e.code+1,(e.at-1)*sizeof(*e.code));
+        e.code[1]=0xe59de020; // LDR lr,[sp,#32]
+        ++e.at;
+        je(&e,0xe59d8020); // LDR r8,[sp,#32]
+        je(&e,0xe048800e); // SUB r8,r8,lr (retired before last iteration)
+        je(&e,0xe18c0408); // ORR r0,r12,r8,LSL #8 (keep prefix and guard)
+    } else je(&e,0xe1a0000c);
     je(&e,0xe8bd87f0); // POP {r4-r10,pc}
-    const unsigned size=sizeof(e.code);
+    const unsigned units=(e.at*4+J_UNIT-1)/J_UNIT;
     if (!j_pool) {
         if (sysconf(_SC_PAGESIZE)!=4096) goto unavailable;
-        j_pool=mmap(NULL,J_SLOTS*size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        j_pool=mmap(NULL,J_PAGES*4096u,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
         if (j_pool==MAP_FAILED) { j_pool=NULL; goto unavailable; }
     }
-    // One CPU thread, no code running during publication. The store is
-    // never writable and executable at once. Sibling slots keep their bytes.
-    uint32_t *dst=j_pool + slot*J_WORDS;
-    void *page=(void *)((uintptr_t)dst & ~(uintptr_t)4095);
+    if ((j_head%J_PER_PAGE)+units>J_PER_PAGE)
+        j_head+=J_PER_PAGE-(j_head%J_PER_PAGE);
+    j_head%=J_PER_PAGE*J_PAGES;
+    unsigned index=j_head/J_PER_PAGE;
+    struct j_page *owners=&j_pages[index];
+    if (!(j_head%J_PER_PAGE)) {
+        for (unsigned i=0;i<owners->used;i++) {
+            struct j_block *old=j_cache+owners->slot[i];
+            if (old->count && old->cell/J_PER_PAGE==index) {
+                old->count=0;
+                old->heat=J_HEAT;
+                ++rpc_batch.evictions;
+            }
+        }
+        owners->used=0;
+    }
+    uint32_t *dst=j_pool + j_head*(J_UNIT/4);
+    void *page=j_pool + index*(4096/4);
     if (mprotect(page,4096,PROT_READ|PROT_WRITE)) goto unavailable;
     memcpy(dst,e.code,e.at*4);
     if (mprotect(page,4096,PROT_READ|PROT_EXEC)) goto unavailable;
@@ -311,6 +356,9 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
     block->immutable = rpc_rom_base && (uintptr_t)src - (uintptr_t)rpc_rom_base < rpc_rom_bytes
                        ? src : NULL;
     if (!block->immutable) memcpy(j_snapshot[slot],src,n*4);
+    owners->slot[owners->used++]=(uint16_t)slot;
+    block->cell=(uint16_t)j_head;
+    j_head+=units;
     block->count=n;
     ++rpc_batch.blocks;
     return;
@@ -319,7 +367,7 @@ unavailable:
     fputs("Native code storage unavailable, continuing with decoded instructions.\n",stderr);
 }
 
-typedef unsigned (*j_fn)(uint32_t *,const uint32_t *,struct mapping *,unsigned);
+typedef unsigned (*j_fn)(uint32_t *,const uint32_t *,struct mapping *,unsigned,unsigned);
 static inline struct j_block *j_lookup(uint32_t key,uint32_t pc)
 {
     unsigned h=((pc>>2) ^ (pc>>13) ^ (pc>>21)) & (J_SETS-1);
@@ -336,7 +384,7 @@ static inline struct j_block *j_lookup(uint32_t key,uint32_t pc)
     j_hand[h]=(victim+1)&(J_WAYS-1);
     struct j_block *b=set+victim;
     if (b->count) ++rpc_batch.evictions;
-    *b=(struct j_block){.key=key,.fetch=rpc_entry(pc,0),.heat=J_HEAT};
+    *b=(struct j_block){.key=key,.fetch=rpc_entry(pc,0)-mappings[0],.heat=J_HEAT};
     return b;
 }
 
@@ -350,7 +398,7 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
     for (;;) {
         unsigned n=b->count;
         if (!n && --b->heat) break;
-        struct mapping *m=b->fetch;
+        struct mapping *m=mappings[0]+b->fetch;
         if (m->tag!=((pc&~1023u)|suffix)) {
             if (!n) b->heat=1;
             break;
@@ -370,12 +418,14 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
             ++rpc_batch.modified;
             break;
         }
-        j_fn run=(j_fn)(j_pool+slot*J_WORDS);
-        unsigned ret=run(arm.reg,m->base,mappings[1],suffix);
-        unsigned done=ret&127;
+        j_fn run=(j_fn)(j_pool + b->cell*(J_UNIT/4));
+        unsigned ret=run(arm.reg,m->base,mappings[1],suffix,rpc_batch.boundary-cycle);
+        unsigned prefix=ret&127, done=prefix+(ret>>8);
         if (done) {
-            lastpc=pc+(done-1)*4;
-            last=src[done-1];
+            // A guard at prefix zero leaves the prior branch as last op.
+            unsigned index=(prefix ? prefix : n)-1;
+            lastpc=pc+index*4;
+            last=src[index];
             cycle+=done;
         }
         if (ret&128) { ++rpc_batch.guards; break; }
