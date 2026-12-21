@@ -29,7 +29,7 @@ jobs:
           for engine in "" --decoded --burst --reference; do
             qemu-arm -cpu cortex-a9 ./icebird $engine --benchmark
           done
-          for test in test_blocks test_cache test_loop test_diff test_irq test_sd0 test_scan; do
+          for test in test_blocks test_cache test_loop test_chain test_diff test_irq test_sd0 test_scan; do
             arm-linux-gnueabihf-gcc -std=gnu11 $CPUFLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             qemu-arm -cpu cortex-a9 "./$test" > "$test.log" || { tail -20 "$test.log"; exit 1; }
             tail -3 "$test.log"
@@ -37,6 +37,15 @@ jobs:
           python3 test_hdmi.py qemu-arm -cpu cortex-a9 ./icebird > guest.log; tail -4 guest.log
           qemu-arm -cpu cortex-a9 ./icebird --selftest > self.log; tail -10 self.log
           python3 test_vga.py qemu-arm -cpu cortex-a9 ./icebird > vga.log; tail -4 vga.log
+          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 test_vga.py qemu-arm -cpu cortex-a9 ./icebird > wide.log || { tail -30 wide.log; exit 1; }
+          tail -4 wide.log
+      - name: Simulate the Icebird ROM and the video output
+        run: |
+          sudo apt-get install -y --no-install-recommends iverilog >/dev/null
+          cd fpga
+          python3 card.py
+          iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv test_video.sv
+          vvp ../video_sim
 
       - name: Stress the executable page recycler
         run: |
@@ -44,7 +53,7 @@ jobs:
           export CPUFLAGS="-mcpu=cortex-a9 -marm -O3 -flto -DICEBIRD_HDMI"
           sed -i 's/J_PAGES=2048/J_PAGES=2/' rpc_native.h
           sh build.sh
-          for test in test_cache test_blocks; do
+          for test in test_cache test_blocks test_chain; do
             arm-linux-gnueabihf-gcc -std=gnu11 $CPUFLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             qemu-arm -cpu cortex-a9 "./$test" > "$test.log" || { tail -20 "$test.log"; exit 1; }
             tail -3 "$test.log"

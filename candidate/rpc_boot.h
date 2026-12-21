@@ -16,7 +16,9 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     int direct = !mono && module_title(0x0faf2c,"WindowManager") &&
                           module_title(0x10e63c,"Desktop");
     bus.ram[0x12] = 2;                     // 194 MouseStep
-    bus.ram[0xc5] = mono ? 0 : (3 << 2);  // 133 VGA, separate sync
+    // Allow Mode 36 (768x288) and Mode 28 (640x480) on the same
+    // guest monitor. The HDMI link always keeps the original timings.
+    bus.ram[0xc5] = mono ? 0 : ((rpc_multisync ? 1 : 3) << 2);
     bus.ram[0xf9] = direct ? 10 : 0;      // 185 Language
     bus.ram[0x13] &= ~0x10;                // 195 use numbered mode
     bus.ram[0x14] = mono ? 0 : 28;        // 196 Mode and WimpMode
@@ -94,6 +96,12 @@ static void boot_selftest(void)
         fatal("Expected 16-bit DAC and bell voice 1 at volume 4\n");
     if (bus.ram[0x3f] != 187 || bus.ram[0xc7] != 128 || bus.ram[0x4b] != 0x14 ||
         bus.ram[0x45] != 8 || bus.ram[0x50] != 18) fatal("Dual IDE CMOS failed\n");
+    rpc_multisync = 1;
+    configure_machine(0,1,0);
+    if (bus.ram[0xc5] != 6 || bus.ram[0x14] != 28 || bus.ram[0x4b] != 0x14 ||
+        bus.ram[0x3f] != 115 || bus.ram[0x50] != 18)
+        fatal("Multisync !Boot and NoCaps failed\n");
+    rpc_multisync = 0;
     configure_machine(0,1,1);
     if (bus.ram[0x3f] != 107 || bus.ram[0x4b] != 0x14 || bus.ram[0xc7] != 64 || bus.ram[0x50] != 2)
         fatal("ADFS without !Boot failed\n");

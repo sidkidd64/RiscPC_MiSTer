@@ -79,6 +79,14 @@ module test_video;
                         0: begin
                             if (x == 0 && y == 0) check_rgb(24'hffffff);
                             if (x == 10 && y == 10) check_rgb(24'h081226);
+                            // Lower-case i and original Icebird ROM pixels,
+                            // including an index beyond the 6-bit boundary.
+                            if (x == 88 && y == 24) check_rgb(24'h081226);
+                            if (x == 90 && y == 24) check_rgb(24'hd4faff);
+                            if ((x == 290 || x == 291) && (y == 132 || y == 133))
+                                check_rgb(24'h9e8dba);
+                            if (x == 328 && y == 144) check_rgb(24'h7f63a6);
+                            if (x == 314 && y == 160) check_rgb(24'hffffff);
                             // RiscPC badge. Check the doubled pixel rows at
                             // the acorn's cup and both weights of lettering.
                             if (x == 186 || x == 187) begin
