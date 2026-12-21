@@ -4,6 +4,8 @@ on:
     paths:
       - '.github/workflows/icebird-media.yml'
       - 'firmware/archives.py'
+      - 'firmware/RiscPC-Update.cmd'
+      - 'firmware/test_editor.py'
       - 'firmware/bootdisc.py'
       - 'firmware/adfs.py'
       - 'firmware/test_upgrade.py'
@@ -34,7 +36,10 @@ jobs:
           Move-Item runtime Setup/runtime
           Copy-Item firmware/adfs.py,firmware/archives.py,firmware/bootdisc.py Setup/
           Add-Content -Encoding ascii Setup/runtime/python314._pth "`n.."
-          .\Setup\runtime\python.exe Setup/bootdisc.py --test
+          .\Setup\runtime\python.exe Setup/bootdisc.py --test-editor
+      - name: Check fresh installation with original UniBoot and SparkFS
+        shell: pwsh
+        run: .\Setup\runtime\python.exe Setup/bootdisc.py --test
   migrate:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -53,4 +58,6 @@ jobs:
         run: |
           cp -R ../upstream/src .
           CC=gcc CPUFLAGS="-DICEBIRD_HDMI" sh build.sh
+          python3 -B -m unittest -v test_editor adfs_test
+          python3 -B test_upgrade.py ./icebird
           python3 -B test_upgrade.py --upstream ./icebird

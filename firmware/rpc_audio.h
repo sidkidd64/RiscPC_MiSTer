@@ -14,6 +14,12 @@ struct rpc_audio {
     unsigned long long tick, audible, stalled;
     uint32_t epoch, previous, written, published;
     unsigned carry, phase, delay, source, remaining, serial, hz, late;
+    // SD0 offsets cannot cross a 4 KiB page. No guest pointers survive
+    // the snapshot, even if a large bank takes many ticks to play.
+    uint32_t bank[1024];
+    unsigned generation, hold, credit, changed, captured, irq_late;
+    unsigned sfr, scr, reported;
+    unsigned long long armed;
     uint32_t fifo[PCM_FIFO];
     unsigned take, queued, debt, playing, gaps, nonzero;
     unsigned long long last_input;
@@ -51,35 +57,83 @@ static uint32_t rpc_blend(uint32_t x, uint32_t y, unsigned phase)
     return ((uint32_t)(l >> 15) << 16) | (uint16_t)(r >> 15);
 }
 
+// RISC OS SoundDMA programs the descriptor before filling the RAM. For
+// legacy voices it also expands mu-law bytes to linear stereo in place.
+// Never play the transient buffer from the middle of that conversion.
+// Let the source clock advance until the transfer deadline (up to 10 ms
+// for longer banks), then consume one coherent copy. Credit represents
+// elapsed output frames, so this wait does not slow down the DMA clock.
+static void rpc_audio_arm(struct rpc_audio *a)
+{
+    unsigned slot = (sd0.status & IOMD_DMA_STATUS_BUFFER) * 2;
+    uint32_t page = sd0.addr[slot] & 0xfffff000u;
+    unsigned start = sd0.addr[slot] & 0xff0;
+    unsigned end = (sd0.addr[slot+1] & 0xff0) + 16;
+    unsigned n = end > start ? (end - start)/4 : 0;
+    a->hz = sd0.hz;
+    a->serial = (display.raw[0xb1] & 2) != 0;
+    a->source = ((page - RAM) + start) / 4;
+    a->remaining = n;
+    if (n && page - RAM < 128*MIB) {
+        sd0.frames += n;
+    } else {
+        ++sd0.skipped;
+        a->serial = 0;
+        a->remaining = 64;
+    }
+    if (!a->serial) {
+        a->previous = 0;
+        return;
+    }
+    a->armed = a->tick;
+    a->sfr = display.raw[0xb0] & 255;
+    a->scr = display.raw[0xb1] & 255;
+    unsigned period = (n*PCM_RATE - a->phase + a->hz-1)/a->hz;
+    a->hold = period < PCM_RATE/100 ? period : PCM_RATE/100;
+    // Compare with the final bank before allowing any samples through.
+    memcpy(a->bank,main_ram+a->source,n*sizeof(uint32_t));
+}
+
+static int rpc_audio_ready(struct rpc_audio *a, unsigned *due)
+{
+    if (!a->remaining) {
+        unsigned b = sd0.status & IOMD_DMA_STATUS_BUFFER;
+        if ((sd0.status & IOMD_DMA_STATUS_INTERRUPT) || (sd0.programming & (1u<<b)))
+            return 0;
+        rpc_audio_arm(a);
+    }
+    if (!a->hold) return 1;
+    unsigned add = a->hold - a->credit;
+    if (add > *due) add = *due;
+    a->credit += add;
+    *due -= add;
+    if (a->credit < a->hold) return 0;
+    // Even a full bank of catch-up time can coincide with a guest IRQ.
+    // Allow the handler to return, but never block it indefinitely.
+    if ((arm.mode & 15) == IRQ) {
+        if (a->tick - a->armed < 40000) return 0;
+        ++a->irq_late;
+    }
+    size_t bytes = a->remaining*sizeof(uint32_t);
+    const uint32_t *p = main_ram+a->source;
+    ++a->captured;
+    if (memcmp(a->bank,p,bytes)) {
+        ++a->changed;
+        memcpy(a->bank,p,bytes);
+    }
+    a->source = 0;
+    a->hold = 0;
+    return 1;
+}
+
 static uint32_t rpc_audio_sample(struct rpc_audio *a)
 {
-    if (a->delay) { --a->delay; return 0; }
-    if (!a->remaining) {
-        unsigned slot = (sd0.status & IOMD_DMA_STATUS_BUFFER) * 2;
-        uint32_t page = sd0.addr[slot] & 0xfffff000u;
-        unsigned start = sd0.addr[slot] & 0xff0;
-        unsigned end = (sd0.addr[slot+1] & 0xff0) + 16;
-        unsigned n = end > start ? (end - start)/4 : 0;
-        // A 4 KiB aligned RAM page always contains the entire transfer.
-        a->hz = sd0.hz;
-        a->serial = (display.raw[0xb1] & 2) != 0;
-        a->source = ((page - RAM) + start) / 4;
-        a->remaining = n;
-        if (n && page - RAM < 128*MIB) {
-            sd0.frames += n;
-        } else {
-            ++sd0.skipped;
-            a->serial = 0;
-            a->remaining = 64;
-        }
-        if (!a->serial) a->previous = 0;
-    }
-    uint32_t in = a->serial ? main_ram[a->source] : 0;
+    uint32_t in = a->serial ? a->bank[a->source] : 0;
     uint32_t out = a->previous || in ? rpc_blend(a->previous, in, a->phase) : 0;
     a->phase += a->hz;
     while (a->phase >= PCM_RATE) {
         a->phase -= PCM_RATE;
-        a->previous = a->serial ? main_ram[a->source] : 0;
+        a->previous = a->serial ? a->bank[a->source] : 0;
         ++a->source;
         if (!--a->remaining) {
             // Complete the same A/B handoff as the diagnostic model.
@@ -109,8 +163,10 @@ static void rpc_audio_meter(struct rpc_audio *a, uint32_t v)
         if (n) a->last[i] = n;
     }
     if (++a->metered == PCM_RATE/10 && rpc_pcm_live)
-        printf("SD0 first 100ms L/R peak=%u/%u crossings=%u/%u gaps=%u\n",
-               a->peak[0],a->peak[1],a->crossings[0],a->crossings[1],a->gaps);
+        printf("SD0 first 100ms L/R peak=%u/%u crossings=%u/%u gaps=%u "
+               "changed=%u/%u irq_late=%u\n",
+               a->peak[0],a->peak[1],a->crossings[0],a->crossings[1],a->gaps,
+               a->changed,a->captured,a->irq_late);
 }
 
 static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
@@ -131,16 +187,26 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
     // gradually (at most twice real time) so the driver can keep up.
     // Missing source time must not inject zeroes *between* DMA banks.
     int active = sd0.initialized && (sd0.control & 0x20);
-    if (!active) {
-        a->debt = a->remaining = a->previous = a->phase = 0;
-    } else {
+    if (!active || a->generation != sd0.generation) {
+        a->generation = sd0.generation;
+        a->hold = a->credit = a->debt = 0;
+        a->remaining = a->previous = a->phase = 0;
+    }
+    if (active) {
         unsigned due = frames + a->debt;
         unsigned n = rpc_realtime && due > 2*frames ? 2*frames : due;
         unsigned deferred = due - n;
-        while (n && a->queued < PCM_FIFO) {
-            if (!a->delay && (sd0.status & IOMD_DMA_STATUS_INTERRUPT)) break;
+        while ((n || a->credit) && a->queued < PCM_FIFO) {
+            if (a->delay) { --a->delay; --n; continue; }
+            if (!rpc_audio_ready(a,&n)) break;
+            if (a->credit) --a->credit;
+            else --n;
             uint32_t v = rpc_audio_sample(a);
-            --n;
+            if (v && !a->reported && rpc_pcm_live) {
+                a->reported = 1;
+                printf("SD0 first signal SCR=%02x SFR=%02x serial16=%u source_Hz=%u output_Hz=%u\n",
+                       a->scr,a->sfr,a->serial,a->hz,PCM_RATE);
+            }
             // Do not fill the prebuffer with idle silence before a note.
             if (!v && !a->queued && !a->playing) continue;
             a->fifo[(a->take+a->queued++) & (PCM_FIFO-1)] = v;
@@ -216,9 +282,11 @@ static void rpc_audio_demo(unsigned ms)
 // 28 banks with the 3.70 boot DMA settings. Leave IRQs unserviced for 25 ms
 // at boot or 4 ms on the desktop. The left channel checks frequency and
 // the non-zero right channel detects even a single inserted silent frame.
+// As on the ROM path, program END before the in-place conversion finishes.
 static void rpc_audio_burst_test(struct rpc_audio *a, uint32_t *ring, uint32_t *status)
 {
     unsigned wait = 0, pos = 0, first = 0, last = 0;
+    unsigned finish = 0, base = 0;
     rpc_audio_start(a,ring,status,0);
     sd0.hz = 20833;
     sd0.logs = 36;
@@ -227,13 +295,20 @@ static void rpc_audio_burst_test(struct rpc_audio *a, uint32_t *ring, uint32_t *
         if ((sd0.status & IOMD_DMA_STATUS_INTERRUPT) &&
             ++wait == (rpc_realtime ? 4 : 25)) {
             unsigned b = sd0.status & IOMD_DMA_STATUS_BUFFER;
-            unsigned base = 0x6000 + b*4096;
-            for (unsigned i = 0; i < 208; ++i, ++pos)
-                main_ram[base/4+i] = pos >= 208*28 ? 0 :
-                    (pos%50 < 25 ? 0x20001000u : 0xe0001000u);
+            if (finish) fatal("SD0 switched during refill\n");
+            base = 0x6000 + b*4096;
+            if (pos < 208*28) memset(main_ram+base/4,0x71,208);
             sound_io(0x180+8*b,1,RAM+base);
             sound_io(0x184+8*b,1,0x330);
+            finish = ms+3;
             wait = 0;
+        }
+        if (ms == finish) {
+            for (unsigned i = 208; i-- > 0;)
+                main_ram[base/4+i] = pos >= 208*28 ? 0 :
+                    ((pos+i)%50 < 25 ? 0x20001000u : 0xe0001000u);
+            pos += 208;
+            finish = 0;
         }
         unsigned read = a->written;
         rpc_audio_tick(a,2000*ms);
@@ -245,11 +320,47 @@ static void rpc_audio_burst_test(struct rpc_audio *a, uint32_t *ring, uint32_t *
             last = read;
         }
     }
-    if (a->gaps || a->queued || a->audible < 13418 || a->audible > 13424 ||
+    if (!a->changed || a->irq_late || a->gaps || a->queued ||
+        a->audible < 13418 || a->audible > 13424 ||
         a->peak[0] != 8192 || a->peak[1] != 4096 ||
         a->crossings[0] != 83 || a->crossings[1] ||
         (rpc_realtime ? first > 4800 : a->stalled < 25000))
         fatal("PCM burst length, playback rate or prebuffer failed\n");
+}
+
+static void rpc_audio_latch_test(struct rpc_audio *a, uint32_t *ring, uint32_t *status)
+{
+    unsigned saved_mode = arm.mode;
+    rpc_audio_start(a,ring,status,0);
+    a->delay = 0;
+    sd0.hz = 20833;
+    unsigned before = sd0.swaps;
+    sound_io(0x190,1,0xb0);
+    sound_io(0x180,1,RAM+0x6000);
+    rpc_audio_tick(a,2000);
+    if (a->remaining || a->captured || sd0.swaps != before)
+        fatal("SD0 used a stale END after CUR\n");
+    sound_io(0x184,1,0x330);
+    memset(main_ram+0x6000/4,0x7f,832);
+    arm.mode = IRQ;
+    for (unsigned ms = 2; ms <= 12; ++ms) rpc_audio_tick(a,ms*2000);
+    if (a->queued || !a->hold || a->captured || sd0.swaps != before)
+        fatal("SD0 reused an unfinished IRQ buffer\n");
+    memset(main_ram+0x6000/4,0,832);
+    arm.mode = SUPERVISOR;
+    rpc_audio_tick(a,26000);
+    if (a->queued || a->changed != 1 || a->captured != 1 || sd0.swaps != before+1)
+        fatal("SD0 included temporary sample data\n");
+    sound_io(0x188,1,RAM+0x7000);
+    sound_io(0x18c,1,0x330);
+    rpc_audio_tick(a,28000);
+    if (!a->hold || !a->credit) fatal("Missing SD0 transfer\n");
+    sound_io(0x190,1,0xb0);
+    rpc_audio_tick(a,30000);
+    if (a->hold || a->credit || a->remaining || a->captured != 1)
+        fatal("SD0 retained a pending transfer across reset\n");
+    arm.mode = saved_mode;
+    puts("PASS: SD0 split CUR/END, delayed IRQ conversion and partial-bank reset");
 }
 
 static void rpc_audio_selftest(void)
@@ -281,7 +392,7 @@ static void rpc_audio_selftest(void)
         fatal("PCM stereo, resampling, IRQ or starvation failed\n");
     rpc_audio_tick(&a,7500);
     if (ring[80] || a.stalled != 4 || a.queued != 7) fatal("PCM missed deadline handling failed\n");
-    sound_io(0x180,1,RAM);
+    sound_io(0x18c,1,0);
     rpc_audio_tick(&a,13500);
     if (a.audible || sd0.skipped != saved.skipped+1 ||
         (sd0.status & IOMD_DMA_STATUS_BUFFER) || sd0.swaps != saved.swaps+2)
@@ -293,10 +404,11 @@ static void rpc_audio_selftest(void)
         ring[PCM_FRAMES-64] != 0xc0003fff || ring[PCM_FRAMES-1] || ring[73])
         fatal("PCM wrap or host delay failed\n");
     int live = rpc_realtime;
+    rpc_audio_latch_test(&a,ring,status);
     for (rpc_realtime = 0; rpc_realtime <= 1; ++rpc_realtime)
         rpc_audio_burst_test(&a,ring,status);
     rpc_realtime = live;
-    puts("PASS: contiguous 20833 Hz stereo from 28 DMA banks, 25 ms boot and 4 ms desktop IRQ delays");
+    puts("PASS: 28 SD0 banks at 20833 Hz, 25/4 ms IRQ delays, 3 ms in-place refill");
     sd0 = saved;
     bank_dma = dma;
     display.raw[0xb1] = scr;

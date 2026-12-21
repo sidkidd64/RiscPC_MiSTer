@@ -3,14 +3,16 @@
 // unmodified RPCEmu instruction hook.
 #ifndef RPC_CPU_H
 #define RPC_CPU_H
+#include "cp15.h"
 
 struct rpc_batch {
     unsigned long long completed;
-    unsigned done;
     unsigned trace, boundary;
+    unsigned reference, accelerated; // rolling count for the 2 s live interval
+    // Contiguous stores share one base register on the HPS.
+    unsigned done, fetch_pc, fetch_op;
 };
 extern struct rpc_batch rpc_batch;
-extern unsigned current, last_op;
 extern void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle);
 
 static inline void rpc_instruction(uint32_t pc, uint32_t op, unsigned cycle)
@@ -19,9 +21,9 @@ static inline void rpc_instruction(uint32_t pc, uint32_t op, unsigned cycle)
     // instructions 101, 201, 301 ... and retain exact stop/exception PCs.
     if (__builtin_expect(cycle >= rpc_batch.boundary, 0))
         rpc_boundary(pc, op, cycle);
-    current = pc;
-    last_op = op;
     rpc_batch.done = cycle + 1;
+    rpc_batch.fetch_pc = pc;
+    rpc_batch.fetch_op = op;
 }
 
 static inline void rpc_batch_end(void)
@@ -31,22 +33,33 @@ static inline void rpc_batch_end(void)
 }
 
 struct mapping {
-    uint32_t tag, pa;
+    uint32_t tag;
     uint32_t *base;
 };
 extern struct mapping mappings[3][64];
-extern uint8_t table_used[];
+enum { RPC_TRACKED = 4 }; // writes to VRAM or active page tables
 
 static inline struct mapping *rpc_entry(uint32_t va, unsigned kind)
 {
     // Equal offsets in different 64 KiB regions (e.g. code, stack and
     // workspace) need not evict each other. Tags still check the full VA.
-    return &mappings[kind][((va >> 10) ^ (va >> 16)) & 63];
+    unsigned folded = (va >> 10) ^ (va >> 16);
+    if (!kind) folded ^= va >> 22; // disambiguate distant ROM and RAM code
+    return &mappings[kind][folded & 63];
 }
 
 static inline uint32_t rpc_tag(uint32_t va)
 {
-    return (va & ~1023u) | 2u | !!memmode; // bit 1 = valid
+    return (va & ~1023u) | 2u | (uint32_t)memmode; // bit 1 = valid
+}
+
+// A branch to a cached code page needs only the fetch grant, not
+// another call through the memory decoder. Keep the faulting VA exact.
+static inline const uint32_t *rpc_fetch_page(uint32_t va)
+{
+    struct mapping *m = rpc_entry(va, 0);
+    if (m->tag == rpc_tag(va)) return m->base;
+    return getpccache(va) - ((va >> 2) & 255u);
 }
 
 // In the hottest LDR/STR paths avoid a call for scalar RAM transfers.
@@ -56,8 +69,6 @@ static inline uint32_t *rpc_scalar(uint32_t va, unsigned kind)
 {
     struct mapping *m = rpc_entry(va, kind);
     if (m->tag != rpc_tag(va)) return NULL;
-    if (kind == 2 && (m->pa < 0x10000000u || table_used[(m->pa - 0x10000000u) >> 10]))
-        return NULL;
     return m->base + ((va >> 2) & 255);
 }
 

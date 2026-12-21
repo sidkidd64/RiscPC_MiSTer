@@ -27,7 +27,9 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     bus.ram[0xc7] = (bus.ram[0xc7] & 63) | (drives << 6);
     bus.ram[0x50] = 2 | ((drives && !noboot) ? 16 : 0); // Loud, Boot
     bus.ram[0xc4] = 0x20;                 // 132 serial 16-bit DAC
-    bus.ram[0xd4] = 0xc1;                 // 148 speaker on, volume 4, voice 1
+    // SoundChannels adds 1 to the low nibble of CMOS byte 148.
+    // Voice 1 is normally WaveSynth-Beep on the system bell channel.
+    bus.ram[0xd4] = 0xc0;                 // speaker on, volume 4, voice 1
     if (drives) bus.ram[0xc5] |= 2;        // retain numbered mode during !Boot
     unsigned sum = 1;
     for (unsigned i = 16; i < 256; ++i)
@@ -36,8 +38,9 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     printf("CMOS mode=%u monitor=%u language=%u checksum=%02x startup=%s\n",
            bus.ram[0x14],bus.ram[0xc5] >> 2,bus.ram[0xf9],bus.ram[0x3f],
            direct ? "Desktop" : "prompt");
-    printf("CMOS IDEDiscs=%u ADFS=%s Boot=%s Sound=16bit Loud\n",
-           drives, drives ? ":4" : "off", (bus.ram[0x50]&16) ? "on" : "off");
+    printf("CMOS IDEDiscs=%u ADFS=%s Boot=%s Sound=16bit Loud BellVoice=%u Volume=%u\n",
+           drives, drives ? ":4" : "off", (bus.ram[0x50]&16) ? "on" : "off",
+           1u+(bus.ram[0xd4]&15), (bus.ram[0xd4]>>4)&7u);
 }
 
 // Fallback for ROMs which return to Supervisor. Require an isolated '*'
@@ -84,14 +87,16 @@ static void boot_selftest(void)
     base[3*640 + 16] = 0;
     if (vga_prompt()) fatal("Unexpected VGA prompt match\n");
     configure_machine(0,2,0);
-    if (bus.ram[0x3f] != 172 || bus.ram[0xc7] != 128 || bus.ram[0x4b] != 4 ||
+    if (bus.ram[0xc4] != 0x20 || bus.ram[0xd4] != 0xc0)
+        fatal("Expected 16-bit DAC and bell voice 1 at volume 4\n");
+    if (bus.ram[0x3f] != 171 || bus.ram[0xc7] != 128 || bus.ram[0x4b] != 4 ||
         bus.ram[0x45] != 8 || bus.ram[0x50] != 18) fatal("Dual IDE CMOS failed\n");
     configure_machine(0,1,1);
-    if (bus.ram[0x3f] != 92 || bus.ram[0xc7] != 64 || bus.ram[0x50] != 2)
+    if (bus.ram[0x3f] != 91 || bus.ram[0xc7] != 64 || bus.ram[0x50] != 2)
         fatal("ADFS without !Boot failed\n");
     configure_machine(0,0,0);
-    if (bus.ram[0x3f] != 14 || bus.ram[0xf9]) fatal("CMOS fallback failed\n");
+    if (bus.ram[0x3f] != 13 || bus.ram[0xf9]) fatal("CMOS fallback failed\n");
     configure_machine(1,0,0);
-    if (bus.ram[0x3f] != 230 || bus.ram[0x14]) fatal("Mono fallback failed\n");
-    puts("PASS: CMOS, dual IDE, !Boot, 16-bit sound, Mode 28 and VGA Supervisor detection");
+    if (bus.ram[0x3f] != 229 || bus.ram[0x14]) fatal("Mono fallback failed\n");
+    puts("PASS: CMOS, dual IDE, !Boot, 16-bit sound, bell voice 1, Mode 28 and VGA Supervisor detection");
 }
