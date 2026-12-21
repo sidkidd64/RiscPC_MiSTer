@@ -42,5 +42,6 @@ jobs:
           cd fpga
           arm-linux-gnueabihf-gcc -std=c11 -O3 -static -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard icebird-live.c -lm -o live
           qemu-arm -cpu cortex-a9 ./live --preview > frame.rgb565
+          qemu-arm -cpu cortex-a9 ../firmware/icebird --frame-test > frame.idx
           iverilog -g2012 -Wall -s test_link -o ../link_sim rtl/icebird_link.sv test_link.sv
           vvp ../link_sim
