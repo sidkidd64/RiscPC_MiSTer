@@ -17,6 +17,7 @@ module test_link;
     reg ready = 0;
     integer cycles = 0;
     wire busy = (force_stall && wr) || cycles[2:0] < 3;
+    reg stop_desktop = 0;
     icebird_link dut (.*);
     always #19.841 clk = ~clk;
 
@@ -265,10 +266,24 @@ module test_link;
         if (head != 137 || seen[137] !== 32'h01000233) $fatal(1,"input during DMA");
         blank();
         if (ack !== 24'h25) $fatal(1,"copy interrupted by input");
+        // The Stop action works inside the OSD, after release-all. Hold
+        // the action high and stall DDR to verify one immutable event.
+        input_blocked = 1;
+        repeat (60) @(negedge clk);
+        force_stall = 1;
+        stop_desktop = 1;
+        repeat (90) @(negedge clk);
+        force_stall = 0;
+        repeat (150) @(negedge clk);
+        stop_desktop = 0;
+        if (head != 139 || seen[138] !== 32'h03000000 || seen[139] !== 32'h04000000)
+            $fatal(1,"OSD stop lost or repeated");
+        input_blocked = 0;
+        repeat (50) @(negedge clk);
         repeat (40) blank();
         if (live !== 0) $fatal(1,"no fallback on sender timeout");
-        if (head != 138 || seen[138] !== 32'h03000000) $fatal(1,"timeout release");
-        $display("PASS: DDR stalls, stale startup, RGB565, indexed pixels and palette, vblank flips, ACK, race and timeout, input ring, OSD and overflow");
+        if (head != 140 || seen[140] !== 32'h03000000) $fatal(1,"timeout release");
+        $display("PASS: DDR stalls, stale startup, RGB565, indexed pixels and palette, vblank flips, ACK, race and timeout, input ring, OSD stop and overflow");
         $finish;
     end
 endmodule

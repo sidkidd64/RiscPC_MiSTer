@@ -5,7 +5,7 @@ module icebird_link (
     input  wire clk, reset, vblank,
     input  wire [10:0] ps2_key,
     input  wire [24:0] ps2_mouse,
-    input  wire input_blocked,
+    input  wire input_blocked, stop_desktop,
     output wire [2:0] kbd_leds, kbd_led_use,
     output wire [15:0] pcm_left, pcm_right,
     input  wire [18:0] pixel_addr,
@@ -152,7 +152,10 @@ module icebird_link (
     reg [5:0] put, take;
     wire full = put == {~take[5],take[4:0]};
     wire flush = (was_enabled && !enabled) || (full && incoming);
-    wire dequeue = state == IDLE && !init_head && !notify_hps &&
+    // Stop is a host command. Keep it outside the keyboard FIFO so
+    // opening the OSD or disabling input cannot discard it.
+    reg stop_held, stop_pending;
+    wire dequeue = !stop_pending && state == IDLE && !init_head && !notify_hps &&
                    put != take && !flush;
 
     always @(posedge clk) begin
@@ -244,6 +247,8 @@ module icebird_link (
             primed <= 0;
             frame_pending <= 0;
             init_head <= 1;
+            stop_held <= 0;
+            stop_pending <= 0;
             event_seq <= 0;
             last_header <= 0;
             age <= 30;
@@ -252,6 +257,8 @@ module icebird_link (
             word_no <= 0;
             wdata <= 0;
         end else begin
+            stop_held <= stop_desktop;
+            if (stop_desktop && !stop_held) stop_pending <= 1;
             if (front_vga && &pixel_addr[2:0]) consumed <= pixel_addr[18:3] + 1'd1;
             if (vblank) begin
                 // An outstanding burst owns its address until it finishes.
@@ -283,6 +290,11 @@ module icebird_link (
                         notify_hps <= vblank;
                         wdata <= {32'h52504346,tick,ack};
                         state <= BEACON;
+                    end else if (stop_pending) begin
+                        stop_pending <= 0;
+                        event_seq <= event_seq + 32'd1;
+                        wdata <= {event_seq + 32'd1,32'h04000000};
+                        state <= WRITE_EVENT;
                     end else if (dequeue) begin
                         event_seq <= event_seq + 32'd1;
                         wdata <= {event_seq + 32'd1,fifo[take[4:0]]};

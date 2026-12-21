@@ -176,7 +176,7 @@ for i in range(3):
     x = 16 + 5*i
     poly(5+i,(x,19),(x+3,12),(x+6,12),(x+3,19))
 text(37,12,'RISCPC / MISTER FPGA',9)
-text(263,12,'V0.0.47',13)
+text(263,12,'V0.0.48',13)
 landscape()
 bird()
 badge(79,142)
@@ -186,7 +186,7 @@ box(32,206,256,1,3)
 for i in range(17):
     box(32+i*16,204,1,5 if i%4 == 0 else 2,7 if i%4 == 0 else 5)
 text(16,220,'640X480',9)
-text(142,220,'60 HZ',7)
+text(94,220,'SCRIPTS / RISCPC START',7)
 text(263,220,'F12 OSD',9)
 
 assert len(palette) == 16 and all(max(row) < 16 for row in pixels)

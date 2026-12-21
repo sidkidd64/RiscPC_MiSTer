@@ -54,13 +54,16 @@ localparam CONF_STR = {
     "O[5],Source,Auto,Test Only;",
     "O[6],USB input,On,Off;",
     "O[7],Sound,On,Muted;",
+    "-,After RISC OS shutdown;",
+    "T[8],Stop desktop;",
+    "-;",
     "O[2:1],Pattern,Test Card,Colour Bars,Grid,Greyscale;",
     "O[3],Sweep,Run,Pause;",
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "T[0],Restart Sweep;",
     "v,0;",
-    "V,v0.0.47"
+    "V,v0.0.48"
 };
 
 wire clk_sys;
@@ -95,7 +98,7 @@ assign CLK_VIDEO = clk_sys;
 assign CE_PIXEL = 1'b1;
 assign VIDEO_ARX = status[4] ? 13'd0 : 13'd4;
 assign VIDEO_ARY = status[4] ? 13'd0 : 13'd3;
-assign LED_USER = 1'b0;
+
 
 // Synchronize the framework reset. The video raster never stops.
 (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED" *)
@@ -105,11 +108,13 @@ always @(posedge clk_sys) reset_pipe <= {reset_pipe[0],RESET};
 wire [18:0] pixel_addr;
 wire [23:0] pixel;
 wire live, indexed, vga, vblank;
+assign LED_USER = live && indexed;
 assign DDRAM_CLK = clk_sys;
 assign DDRAM_BE = 8'hff;
 icebird_link link (
     .clk(clk_sys), .reset(reset_pipe[1]), .vblank(vblank),
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
+    .stop_desktop(status[8]),
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
     .kbd_leds(kbd_leds), .kbd_led_use(kbd_led_use),
     .pcm_left(pcm_left), .pcm_right(pcm_right),
