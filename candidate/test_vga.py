@@ -10,10 +10,9 @@ import tempfile
 
 
 multisync = os.environ.get("RISCPC_MONITOR") == "1"
-width, height = (768, 288) if multisync else (800, 600)
 
 
-def fixture():
+def fixture(width, height, depth):
     rom = bytearray(4 << 20)
     struct.pack_into('<I', rom, 0, 0xea00003e)   # branch to 0x100
     struct.pack_into('<I', rom, 8, 0xe1b0f00e)   # synthetic SWI return
@@ -57,14 +56,21 @@ def fixture():
         code.extend([0xe2544001, 0x1afffffd])
 
     pause()
-    # Overscan or UniBoot, then a blank field, then numbered Mode 28.
-    load(1, 0x02000000 + width*height - 2048)
+    # Match the measured low-resolution VIDC20 registers, including the
+    # original 300 KiB ring. Also test a larger or wider desktop mode.
+    if width == 320:
+        vidc({2: 0xe000143c, 4: 0xe000145c, 8: 0xe000147c}[depth])
+        vidc(0xf0031000 + 5*depth)
+    limit = 640*480 if width == 320 else width*height
+    load(1, 0x02000000 + limit - 2048)
     code.append(0xe58011d4)
     vidc(0x84000080 + width)
     vidc(0x94000021 + height)
     pause()
     code.extend([0xe3a01008, 0xe5c011e0])
     pause()
+    vidc(0xe000146c)
+    vidc(0xf0031050)
     vidc(0x84000300)
     vidc(0x94000201)
     load(1, 0x02000000 + 640*480 - 2048)
@@ -76,12 +82,12 @@ def fixture():
     return rom
 
 
-def main(command):
+def check(command, width, height, depth):
     if not command:
         raise SystemExit('Usage: test_vga.py [qemu-arm -cpu cortex-a9] riscpc-desktop')
     with tempfile.TemporaryDirectory() as work:
         rom = Path(work) / 'guest.img'
-        rom.write_bytes(fixture())
+        rom.write_bytes(fixture(width, height, depth))
         proc = subprocess.run(command + ['--simulate-vga', str(rom)], timeout=90,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print(proc.stdout, end='')
@@ -92,13 +98,15 @@ def main(command):
             or 'startup=Desktop NoCaps=1' not in proc.stdout):
         raise SystemExit('Expected selected monitor and NoCaps')
     pos = 0
-    for message in ('HDMI VIDC20 640x480 8bpp', f'HDMI VIDC20 {width}x{height} 8bpp',
-                    'output=scaled-640x480', 'HDMI blank', 'HDMI VIDC20 640x480 8bpp'):
+    route = 'packed-640x256' if depth < 8 else 'scaled-640x480'
+    for message in ('HDMI VIDC20 640x480 8bpp', f'HDMI VIDC20 {width}x{height} {depth}bpp',
+                    'output=' + route, f'HDMI DMA VRAM stride={width*depth//8} ',
+                    'HDMI blank', 'HDMI VIDC20 640x480 8bpp'):
         offset = proc.stdout.find(message, pos)
         if offset < 0:
             raise SystemExit('Missing mode transition: ' + message)
         pos = offset + len(message)
-    print(f'PASS: native VGA -> scaled {width}x{height} -> blank -> native VGA')
+    print(f'PASS: native VGA -> {width}x{height}/{depth} {route} -> blank -> native VGA')
     pos = 0
     for call in ('Wimp_Initialise', 'Wimp_Poll', 'Wimp_PollIdle'):
         start = proc.stdout.find(call + ' first call', pos)
@@ -109,4 +117,9 @@ def main(command):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1:])
+    if multisync:
+        check(sys.argv[1:], 768, 288, 8)
+    else:
+        check(sys.argv[1:], 800, 600, 8)
+        for depth in (4, 2, 8):
+            check(sys.argv[1:], 320, 256, depth)

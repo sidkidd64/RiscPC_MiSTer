@@ -30,3 +30,11 @@ jobs:
             arm-linux-gnueabihf-gcc -std=gnu11 $CPUFLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             qemu-arm -cpu cortex-a9 "./$test"
           done
+          set -o pipefail
+          python3 test_vga.py qemu-arm -cpu cortex-a9 ./icebird | grep '^PASS: native VGA'
+          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 test_vga.py qemu-arm -cpu cortex-a9 ./icebird | grep '^PASS: native VGA'
+      - name: Simulate both video directions while comparing every signed audio sample
+        run: |
+          sudo apt-get install -y --no-install-recommends iverilog >/dev/null
+          iverilog -g2012 -Wall -s test_demo -o demo_sim fpga/rtl/icebird_link.sv fpga/test_audio.sv candidate/test_demo.sv
+          vvp demo_sim
