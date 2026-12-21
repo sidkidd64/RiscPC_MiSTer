@@ -208,12 +208,16 @@ jobs:
                   0x03200000, 0x03400000, 0x2000, 0x1553c])
           words = [0x82000080,0x83000080,0x84000300,0x85000300,
                    0x92000021,0x93000021,0x94000020,0x95000201,0x40707070]
-          put(0x2000, words + [0xe200012f])
+          # IOMD Functional Specification issue 4, section 4.9 p. 14.
+          # The 2 MiB VRAM board preserves bit 3 of VIDInit. A DRAM
+          # display must still align to a four-word address.
+          put(0x2000, words + [0xe200012f,0x1000012f])
           code = [0xe5ccc1f4]  # STRB r12,[r12,#0x1f4]
           code += [0xe4920004,0xe5810000] * len(words)
           code += [0xe3a030ff,0xe5cc31f8,0xe5cc31f0,0xe5cc31f4,
                    0xe5dc41f0,0xe5dc41f4,0xe5dc41f8,
-                   0xe5920000,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe4920004,0xe58c01d8,0xe59c41d8,0xe58c01dc,0xe59c41dc,
+                   0xe5920000,0xe58c01dc,0xe59c41dc,
                    0xe3a03020,0xe5cc31e0,0xe5dc41e0,0xe59c41fc]
           put(0x1553c, code)
           with open('dma.img','wb') as f:
@@ -228,7 +232,8 @@ jobs:
           grep -q 'IOMD R DMARQ .*value=00' dma.log
           grep -q 'IOMD R DMAMSK .*value=ff' dma.log
           grep -q 'IOMD R VIDSTART .*latched=02000120' dma.log
-          grep -q 'IOMD R VIDINIT .*latched=e2000120' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=e2000128 pc=000155b4' dma.log
+          grep -q 'IOMD R VIDINIT .*latched=10000120 pc=000155c0' dma.log
           grep -q 'IOMD R VIDCR .*value=70' dma.log
           grep -q 'VIDC20 border window=640x480 colour=707070' dma.log
           grep -q 'VIDC20 no active window H=128..768 V=33..32' dma.log
