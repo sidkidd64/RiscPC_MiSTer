@@ -20,35 +20,11 @@ jobs:
           from pathlib import Path
           import hashlib, zipfile, re, struct
           from urllib.request import build_opener, Request
-          def inspect(p):
-              print('archive',p,hashlib.sha256(p.read_bytes()).hexdigest())
-              with zipfile.ZipFile(p) as z:
-                  for e in z.infolist():
-                      n=e.filename.lower().replace(chr(92),'/')
-                      leaf=n.split('/')[-1].split(',')[0]
-                      if e.file_size > 2500000 or e.is_dir(): continue
-                      if '!stronged/' in n and ('/tools/' in n or n.split('!stronged/')[1].count('/')==0):
-                          b=z.read(e)
-                          if b'callaswi' in b.lower(): print('callaswi',ascii(n),len(b))
-                          if leaf in ('!run','!boot') and 'tools' not in n:
-                              for l in b.decode('latin1').splitlines():
-                                  if any(m in l.lower() for m in ['rmensure','rmload','system:','rmos','if ','runimage','stronged$dir ']): print('editor',ascii(l[:150]))
-                      if 'system/' in n and leaf in ('clib','picker','callaswi','sharedclib','systempatch','utility','fpemulator'):
-                          b=z.read(e)
-                          if len(b)>24:
-                              off=struct.unpack_from('<I',b,20)[0]
-                              print('module',ascii(e.filename),len(b),ascii(b[off:off+90].split(bytes(1))[0]),hashlib.sha256(b).hexdigest())
-          for n in ('StrongED.zip','UniBoot.zip'):
-              try: inspect(acquire(n,Path.cwd())[0])
-              except Exception as e: print('archive error',repr(e))
-          for name,url in [('PlingSystem','https://www.riscosopen.org/zipfiles/platform/common/PlingSystem.zip'),('Editor469','https://stronged.iconbar.com/archives/releases/se469f14.zip'),('Uni1','https://www.riscos.com/ftp_space/generic/uniboot/uniboot.zip'),('Uni2','https://riscos.com/ftp_space/generic/uniboot/uniboot.zip')]:
-              try:
-                  with build_opener(SecureRedirect).open(Request(url,headers={'User-Agent':'RiscPC-MiSTer/0.0.47 (ADFS image builder)'}),timeout=30) as f:
-                      b=f.read(16777216)
-                      print('download',name,len(b),f.status,ascii(f.headers.get_content_type()))
-                  p=Path(name+'.zip')
-                  p.write_bytes(b)
-                  if b.startswith(b'PK'): inspect(p)
-                  else: print('type',ascii(b[:48]))
-              except Exception as e: print(name,repr(e))
+          with zipfile.ZipFile(acquire('StrongED.zip',Path.cwd())[0]) as z:
+              for e in z.infolist():
+                  n=e.filename.lower().replace(chr(92),'/')
+                  if n in ('stronged/!stronged/!run','stronged/!stronged/tools/!readme','stronged/!stronged/tools/heapsort32'):
+                      b=z.read(e)
+                      for l in re.split(b'[\r\n\0]',b):
+                          if b'callaswi' in l.lower() or b'heapsort' in l.lower(): print('dependency',ascii(l[:160]))
           PY
