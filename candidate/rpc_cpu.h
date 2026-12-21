@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Used by the live SA-110 interpreter and its host. The tracer uses the
+// unmodified RPCEmu instruction hook.
+#ifndef RPC_CPU_H
+#define RPC_CPU_H
+#include "cp15.h"
+
+struct rpc_batch {
+    unsigned long long completed;
+    unsigned trace, boundary;
+    unsigned reference, accelerated; // rolling count for the 2 s live interval
+    unsigned old_burst, no_native, translated, blocks;
+    unsigned evictions, modified, guards, links;
+    // Contiguous stores share one base register on the HPS.
+    unsigned done, fetch_pc, fetch_op;
+};
+extern struct rpc_batch rpc_batch;
+extern const uint32_t *rpc_rom_base;
+extern uint32_t rpc_rom_bytes;
+extern void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle);
+
+static inline void rpc_instruction(uint32_t pc, uint32_t op, unsigned cycle)
+{
+    // arm_exec is exactly 200 steps. Tick the 2 MHz boot clock before
+    // instructions 101, 201, 301 ... and retain exact stop/exception PCs.
+    if (__builtin_expect(cycle >= rpc_batch.boundary, 0))
+        rpc_boundary(pc, op, cycle);
+    rpc_batch.done = cycle + 1;
+    rpc_batch.fetch_pc = pc;
+    rpc_batch.fetch_op = op;
+}
+
+static inline void rpc_batch_end(void)
+{
+    rpc_batch.completed += 200;
+    rpc_batch.done = rpc_batch.boundary = 0;
+}
+
+struct mapping {
+    uint32_t tag;
+    uint32_t *base;
+};
+// One table each for fetch, read and write. The folded index only
+// selects a candidate. The tag always checks the full VA and privilege.
+// The A32 emitter uses the same data hash, mask and row pitch.
+enum { RPC_GRANTS = 256 };
+extern struct mapping mappings[3][RPC_GRANTS];
+enum { RPC_TRACKED = 4 }; // writes to VRAM or active page tables
+
+static inline struct mapping *rpc_entry(uint32_t va, unsigned kind)
+{
+    // Equal offsets in different 64 KiB regions (e.g. code, stack and
+    // workspace) need not evict each other. Tags still check the full VA.
+    unsigned folded = (va >> 10) ^ (va >> 16);
+    if (!kind) folded ^= va >> 22; // disambiguate distant ROM and RAM code
+    return &mappings[kind][folded & (RPC_GRANTS-1)];
+}
+
+static inline uint32_t rpc_tag(uint32_t va)
+{
+    return (va & ~1023u) | 2u | (uint32_t)memmode; // bit 1 = valid
+}
+
+// A branch to a cached code page needs only the fetch grant, not
+// another call through the memory decoder. Keep the faulting VA exact.
+static inline const uint32_t *rpc_fetch_page(uint32_t va)
+{
+    struct mapping *m = rpc_entry(va, 0);
+    if (m->tag == rpc_tag(va)) return m->base;
+    return getpccache(va) - ((va >> 2) & 255u);
+}
+
+// In the hottest LDR/STR paths avoid a call for scalar RAM transfers.
+// Device registers never populate a cache entry. Keep VRAM and translation
+// table stores on the original path so writes remain observable.
+static inline uint32_t *rpc_scalar(uint32_t va, unsigned kind)
+{
+    struct mapping *m = rpc_entry(va, kind);
+    if (m->tag != rpc_tag(va)) return NULL;
+    return m->base + ((va >> 2) & 255);
+}
+
+static inline uint32_t rpc_read32(uint32_t va)
+{
+    uint32_t *p = rpc_scalar(va, 1);
+    return p ? *p : readmemfl(va);
+}
+
+static inline uint32_t rpc_read8(uint32_t va)
+{
+    uint32_t *p = rpc_scalar(va, 1);
+    return p ? ((uint8_t *)p)[va & 3] : readmemfb(va);
+}
+
+static inline void rpc_write32(uint32_t va, uint32_t v)
+{
+    uint32_t *p = rpc_scalar(va, 2);
+    if (p) *p = v;
+    else writememfl(va, v);
+}
+
+static inline void rpc_write8(uint32_t va, uint8_t v)
+{
+    uint32_t *p = rpc_scalar(va, 2);
+    if (p) ((uint8_t *)p)[va & 3] = v;
+    else writememfb(va, v);
+}
+
+// One grant covers a whole LDM/STM within a 1 KiB AP quarter. Keep the
+// upstream path for device registers, descriptor writes, stores into VRAM,
+// cross-quarter accesses and aborts. The register order and writeback order
+// below match RPCEmu's arm_common.c for the SA-110.
+static inline int rpc_multiple(uint32_t opcode, uint32_t address, uint32_t writeback)
+{
+    uint32_t addr = address & ~3u, mask = opcode & 0x7fff;
+    int load = !!(opcode & (1u << 20));
+    int psr = !!(opcode & (1u << 22));
+    int pc = !!(opcode & (1u << 15));
+    int wb = (opcode & (1u << 21)) && RN != 15;
+    if (!mask || (arm.event & 0x40) ||
+        (addr & 1023) + arm_ldm_stm_offset(opcode) > 1024) return 0;
+    uint32_t *p = rpc_scalar(addr, load ? 1 : 2);
+    if (!p) return 0;
+    if (load) {
+        if (wb) arm.reg[RN] = writeback;
+        while (mask) {
+            unsigned reg = __builtin_ctz(mask);
+            if (psr && !pc) *usrregs[reg] = *p++;
+            else arm.reg[reg] = *p++;
+            mask &= mask - 1;
+        }
+        if (pc) {
+            if (psr) arm_write_r15(opcode, *p);
+            else arm.reg[15] = (arm.reg[15] & ~arm.r15_mask) |
+                               ((*p + 4) & arm.r15_mask);
+        }
+    } else {
+        if (!arm.stm_writeback_at_end) return 0;
+        while (mask) {
+            unsigned reg = __builtin_ctz(mask);
+            *p++ = psr ? *usrregs[reg] : arm.reg[reg];
+            mask &= mask - 1;
+        }
+        if (pc) *p = arm.reg[15] + arm.r15_diff;
+        if (wb) arm.reg[RN] = writeback;
+    }
+    return 1;
+}
+
+#endif
