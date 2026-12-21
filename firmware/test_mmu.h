@@ -70,16 +70,20 @@ static void mmu_selftest(void)
     mem_set_privilege(1);
     MMU_CHECK(arm_exec() == 200 && pccache == (va + 1024) >> 10);
 
-    // Both virtual aliases may have direct write grants before the page
-    // becomes a translation table. A new fetch walk must revoke both.
-    const uint32_t alias = 0x01104000;
-    mem_write32(RAM + 4*(alias >> 20), RAM | 0xc02);
+    // All four virtual aliases have the same low six data index bits.
+    // Grant every quarter of the cache, then promote their backing page
+    // to an L2 table. The first page walk must revoke every direct store.
+    const uint32_t alias[] = { l2, 0x01404000, 0x01804000, 0x01c04000 };
+    for (unsigned i = 1; i < 4; ++i)
+        mem_write32(RAM + 4*(alias[i] >> 20), RAM | 0xc02);
     rpc_write32(l2 + 512, 0); // invalidates its old tag
-    rpc_write32(l2 + 512, 0); // refill before a walk marks this page
-    rpc_write32(alias + 512, 0);
-    MMU_CHECK(rpc_scalar(l2, 2) && rpc_scalar(alias, 2) == rpc_scalar(l2, 2));
+    for (unsigned i = 0; i < 4; ++i)
+        rpc_write32(alias[i] + 512, 0);
+    for (unsigned i = 0; i < 4; ++i)
+        MMU_CHECK(rpc_scalar(alias[i], 2) == main_ram + 0x4000/4);
     MMU_CHECK(arm_exec() == 200 && pccache == (va + 1024) >> 10);
-    MMU_CHECK(!rpc_scalar(l2, 2) && !rpc_scalar(alias, 2));
+    for (unsigned i = 0; i < 4; ++i)
+        MMU_CHECK(!rpc_scalar(alias[i], 2));
     arm.reg[0] = 0xff2;
     arm.reg[1] = 0;
     arm_store_multiple(0xe8820003, l2, 0); // STMIA r2,{r0,r1}

@@ -10,10 +10,13 @@ struct rpc_batch {
     unsigned trace, boundary;
     unsigned reference, accelerated; // rolling count for the 2 s live interval
     unsigned old_burst, no_native, translated, blocks;
+    unsigned evictions, modified, guards, links;
     // Contiguous stores share one base register on the HPS.
     unsigned done, fetch_pc, fetch_op;
 };
 extern struct rpc_batch rpc_batch;
+extern const uint32_t *rpc_rom_base;
+extern uint32_t rpc_rom_bytes;
 extern void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle);
 
 static inline void rpc_instruction(uint32_t pc, uint32_t op, unsigned cycle)
@@ -37,7 +40,11 @@ struct mapping {
     uint32_t tag;
     uint32_t *base;
 };
-extern struct mapping mappings[3][64];
+// One table each for fetch, read and write. The folded index only
+// selects a candidate. The tag always checks the full VA and privilege.
+// The A32 emitter uses the same data hash, mask and row pitch.
+enum { RPC_GRANTS = 256 };
+extern struct mapping mappings[3][RPC_GRANTS];
 enum { RPC_TRACKED = 4 }; // writes to VRAM or active page tables
 
 static inline struct mapping *rpc_entry(uint32_t va, unsigned kind)
@@ -46,7 +53,7 @@ static inline struct mapping *rpc_entry(uint32_t va, unsigned kind)
     // workspace) need not evict each other. Tags still check the full VA.
     unsigned folded = (va >> 10) ^ (va >> 16);
     if (!kind) folded ^= va >> 22; // disambiguate distant ROM and RAM code
-    return &mappings[kind][folded & 63];
+    return &mappings[kind][folded & (RPC_GRANTS-1)];
 }
 
 static inline uint32_t rpc_tag(uint32_t va)

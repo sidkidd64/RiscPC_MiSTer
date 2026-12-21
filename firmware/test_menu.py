@@ -109,8 +109,17 @@ def exercise(src, root):
     action('', '--reference','--burst',fail=True)
     action('', '--decoded','--burst',fail=True)
     action('', '--decoded','--reference',fail=True)
+    assert 'fehlt' in action('Result')
+    log.write_text('Live steps=200 MIPS=27.00\n')
+    assert 'keine 30s' in action('Result')
+    sample = 'Desktop window ms=30001 steps=299709990 MIPS=9.990 native=82.1% ACK_fps=60.00 polls=4 input=7 screen=640x480/8\n'
+    log.write_text(sample.replace('9.990','12.120') + sample + 'Desktop window ms=40000 steps=12')
+    report = action('Result')
+    assert '9.990 MIPS' in report and '82.1%' in report and '12.120' not in report
+    log.unlink()
+    print('PASS: last complete desktop window, partial log and missing log')
     scores = action('Benchmark')
-    assert 'v0.0.48    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.49    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:
@@ -178,7 +187,7 @@ def exercise(src, root):
     action('Stop')
     finish()
     assert 0<log.stat().st_size<=513*1024 and 500*1024<prev.stat().st_size<=513*1024
-    assert not list(temp.glob('riscpc48.*'))
+    assert not list(temp.glob('riscpc49.*'))
     print('PASS: no writes to non-FIFO targets, bounded logs, temporary files removed')
 
 if __name__ == '__main__':

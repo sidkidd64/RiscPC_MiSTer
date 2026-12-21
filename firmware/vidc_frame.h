@@ -20,6 +20,28 @@ static unsigned vidc_nearest(const uint32_t *palette, unsigned count, uint32_t c
     return best;
 }
 
+// IOMD Functional Specification 4.9: VIDEND is the *last transfer*,
+// not an exclusive byte limit. Only its low 24 address bits participate
+// in the comparison. VIDINIT bit 30 is not part of the address.
+static int vidc_dram(uint32_t init)
+{
+    return init - RAM < 128*MIB;
+}
+
+static unsigned vidc_transfer(uint32_t init)
+{
+    if (vidc_dram(init)) return 16;
+    // VIDCR reads include reserved bits 0x50. For this 2 MiB machine,
+    // default to two-bank VRAM if a mode leaves the increment unset.
+    unsigned inc = video_ctrl & 15;
+    return inc && !(inc & (inc-1)) ? inc*256 : 2048;
+}
+
+static uint32_t vidc_end(uint32_t init)
+{
+    return ((init & 0x1f000000u) | (video_addr[1] & 0xffffffu)) + vidc_transfer(init);
+}
+
 // Sample the guest state between CPU batches. Never issue guest reads, change
 // guest memory or advance the DMA pointers. Both host and link are little-endian.
 static int vidc_frame(uint32_t out[20544])
@@ -31,9 +53,9 @@ static int vidc_frame(uint32_t out[20544])
         return 0;
     unsigned bpp = 1u << format, bytes = 640*256/8 * bpp;
     unsigned init = video_addr[3] & 0x1fffffffu, offset = init & (2*MIB-1);
-    unsigned end = video_addr[1];
-    if (init - VRAM >= 16*MIB || end - VRAM >= 16*MIB ||
-        offset + bytes > 2*MIB || init + bytes > end + 2048) return 0;
+    unsigned end = vidc_end(init);
+    if (init - VRAM >= 16*MIB || end > VRAM + 16*MIB ||
+        offset + bytes > 2*MIB || init + bytes > end) return 0;
     const uint8_t *src = (const uint8_t *)video + offset;
     uint8_t *pixels = (uint8_t *)out;
     uint32_t *palette = out + 20480;
@@ -145,10 +167,20 @@ static int vidc_frame_selftest(void)
 // VRAM independently. A single scan must fit in the 2 MiB backing store.
 static int vidc_dma_valid(unsigned bytes, uint32_t addr, uint32_t start, uint32_t end)
 {
-    if (bytes > 2*MIB || addr < VRAM || end < VRAM + 2048 ||
+    if (bytes > 2*MIB || addr < VRAM || end < VRAM + vidc_transfer(addr) ||
         end > VRAM + 16*MIB || addr >= end) return 0;
     return bytes <= end - addr ||
            (start - VRAM < 16*MIB && start <= addr && bytes <= end - start);
+}
+
+// Main-memory video has no VRAM mirror and may occupy any single
+// 16 MiB window of the fitted SIMM. Never follow DMA into I/O or ROM.
+static int vidc_dram_valid(unsigned bytes, uint32_t addr, uint32_t start, uint32_t end)
+{
+    uint32_t base = addr & 0xff000000u;
+    return vidc_dram(addr) && addr < end && end <= base + 16*MIB &&
+           (bytes <= end - addr ||
+            (start >= base && start <= addr && bytes <= end - start));
 }
 
 // A cursor can change shape or pens even with an unchanged pixel plane.
@@ -188,11 +220,11 @@ static int vidc_vga(uint32_t out[77056])
         (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 480)
         return 0;
 
-    // VRAM DMA starts at VIDINIT, wrapping at VIDEND + one 2 KiB transfer
+    // VRAM DMA starts at VIDINIT, wrapping at VIDEND + one transfer
     // to VIDSTART. Also split at physical 2 MiB mirror boundaries.
     unsigned bpp = 1u << format, remaining = 640*480/8 * bpp;
     uint32_t addr = video_addr[3] & 0x1fffffffu;
-    uint32_t start = video_addr[2], end = video_addr[1] + 2048;
+    uint32_t start = video_addr[2], end = vidc_end(addr);
     if (!vidc_dma_valid(remaining,addr,start,end)) return 0;
 
     uint8_t *pixels = (uint8_t *)out, *dst = pixels;
@@ -225,11 +257,13 @@ static const uint8_t *vidc_row(uint32_t addr, uint32_t start, uint32_t end,
 {
     if (addr >= end) addr = start + (addr - end);
     unsigned copied = 0;
+    int dram = vidc_dram(addr);
+    const uint8_t *base = (const uint8_t *)(dram ? main_ram : video);
     while (copied < bytes) {
-        unsigned off = (addr - VRAM) & (2*MIB - 1);
-        unsigned n = 2*MIB - off;
-        if (n > end - addr) n = end - addr;
-        const uint8_t *src = (const uint8_t *)video + off;
+        unsigned off = dram ? addr - RAM : (addr - VRAM) & (2*MIB - 1);
+        unsigned n = end - addr;
+        if (!dram && n > 2*MIB - off) n = 2*MIB - off;
+        const uint8_t *src = base + off;
         if (!copied && n >= bytes) return src;
         if (n > bytes - copied) n = bytes - copied;
         memcpy(scratch + copied,src,n);
@@ -252,8 +286,11 @@ static int vidc_scaled(uint32_t out[77056])
         w < 128 || w > 2048 || h < 96 || h > 2048) return 0;
     unsigned bpp = 1u << format, stride = w*bpp/8;
     uint32_t init = video_addr[3] & 0x1fffffffu;
-    uint32_t start = video_addr[2], end = video_addr[1] + 2048;
-    if ((w*bpp & 7) || !vidc_dma_valid(stride*h,init,start,end)) return 0;
+    uint32_t start = video_addr[2], end = vidc_end(init);
+    if (w*bpp & 7) return 0;
+    if (vidc_dram(init)) {
+        if (!vidc_dram_valid(stride*h,init,start,end)) return 0;
+    } else if (!vidc_dma_valid(stride*h,init,start,end)) return 0;
 
     uint8_t r[256], g[256], b[256];
     uint32_t *palette = out + 76800;
@@ -280,8 +317,15 @@ static int vidc_scaled(uint32_t out[77056])
     uint16_t sx[640];
     for (unsigned x = 0; x < 640; ++x) sx[x] = ((2*x+1)*w)/1280;
     uint8_t scratch[2048*4], *dst = (uint8_t *)out;
+    int previous = -1;
     for (int y = 0; y < 480; ++y, dst += 640) {
         int sy = ((2*y+1)*h)/960;
+        // Low-line modes often reuse a whole row, including its cursor.
+        if (sy == previous) {
+            memcpy(dst,dst-640,640);
+            continue;
+        }
+        previous = sy;
         const uint8_t *src = vidc_row(init + sy*stride,start,end,stride,scratch);
         if (bpp == 8 && w == 800) {
             // UniBoot's 800x600 mode. Each five source pixels contribute
@@ -292,6 +336,9 @@ static int vidc_scaled(uint32_t out[77056])
             }
         } else if (bpp == 8 && w == 640) {
             memcpy(dst,src,640);
+        } else if (bpp == 8 && w == 320) {
+            for (unsigned x = 0; x < 320; ++x)
+                dst[2*x] = dst[2*x+1] = src[x];
         } else if (bpp == 8) {
             for (unsigned x = 0; x < 640; ++x) dst[x] = src[sx[x]];
         } else if (bpp < 8) {

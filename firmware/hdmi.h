@@ -205,7 +205,7 @@ static void hdmi_pointer_pages(uint8_t *changed, struct cursor_view c)
 static int hdmi_vga(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
 {
     enum { PIXELS = 640*480, PAGES = PIXELS/1024 };
-    uint32_t addr = video_addr[3] & 0x1fffffffu, end = video_addr[1] + 2048;
+    uint32_t addr = video_addr[3] & 0x1fffffffu, end = vidc_end(addr);
     unsigned offset = (addr - VRAM) & (2*MIB-1);
     if (((display.raw[0xe0] >> 5) & 7) != 3 || !(video_ctrl & 0x20) ||
         display.bounds != 15 ||
@@ -368,7 +368,9 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     static unsigned long long stores, writes;
     struct cursor_view c = cursor_view();
     unsigned length = c.shape ? (unsigned)c.height*8 : 0;
-    if (!p->bpp || stores != vram_writes || writes != display.writes ||
+    // RAM-backed display writes do not participate in the VRAM dirty map.
+    uint32_t init = video_addr[3] & 0x1fffffffu;
+    if (!p->bpp || vidc_dram(init) || stores != vram_writes || writes != display.writes ||
         saved_ctrl != video_ctrl || saved_addr != cursor.addr ||
         memcmp(video_addr,dma,sizeof dma) || length > sizeof shape ||
         (length && memcmp(shape,c.shape,length))) {
@@ -387,19 +389,42 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
             // After the first valid frame, continue sending a black field
             // while blanked. The FPGA gates audio and input on live tickets.
             if (!p->transport) return;
+            // The guest may first disable DMA and only later select a
+            // rejected mode. Log each new cause once per blank interval.
+            enum { OFF, GEOMETRY, DEPTH, SOURCE, RING };
+            static const char *const reason[] = {"off","geometry","depth","source","ring"};
+            static unsigned seen;
+            unsigned format = (display.raw[0xe0] >> 5) & 7;
+            unsigned why = RING;
+            if (!(video_ctrl & 0x20) || !display.raw[0xe0]) why = OFF;
+            else if (format > 5) why = DEPTH;
+            else if (display.bounds != 15 || width < 128 || width > 2048 ||
+                     height < 96 || height > 2048 || ((width << format) & 7)) why = GEOMETRY;
+            else if (!vidc_dram(init) && init - VRAM >= 16*MIB) why = SOURCE;
             if (p->bpp) {
+                seen = 0;
+                memset(frame,0,sizeof frame);
+            }
+            if (!(seen & (1u << why))) {
+                seen |= 1u << why;
                 printf("HDMI blank H=%u..%u V=%u..%u CTRL=%08x VIDCR=%02x "
-                       "INIT=%08x START=%08x END=%08x steps=%llu\n",
+                       "INIT=%08x START=%08x END=%08x steps=%llu reason=%s\n",
                        display.raw[0x83]&0x3ffe,display.raw[0x84]&0x3ffe,
                        display.raw[0x93]&0x1fff,display.raw[0x94]&0x1fff,
-                       display.raw[0xe0],video_ctrl,video_addr[3],video_addr[2],video_addr[1],steps);
-                memset(frame,0,sizeof frame);
+                       display.raw[0xe0],video_ctrl,video_addr[3],video_addr[2],video_addr[1],
+                       steps,reason[why]);
             }
             width = height = 0;
         } else if (width != p->width || height != p->height ||
-                   bpp != p->bpp || scaled != p->scaled) {
+                   bpp != p->bpp || scaled != p->scaled || saved_ctrl != video_ctrl ||
+                   vidc_dram(init) != vidc_dram(dma[3] & 0x1fffffffu)) {
             printf("HDMI VIDC20 %ux%u %ubpp steps=%llu output=%s\n",
                    width,height,bpp,steps,scaled ? "scaled-640x480" : "native");
+            printf("HDMI DMA %s stride=%u transfer=%u CTRL=%08x DATA=%08x "
+                   "VIDCR=%02x INIT=%08x START=%08x END=%08x wrap=%u\n",
+                   vidc_dram(init) ? "DRAM" : "VRAM",width*bpp/8,vidc_transfer(init),
+                   display.raw[0xe0],display.raw[0xf0],video_ctrl,video_addr[3],
+                   video_addr[2],video_addr[1],width*height*bpp/8 > vidc_end(init)-init);
         }
         p->width = width;
         p->height = height;
@@ -426,6 +451,36 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     hdmi_fence();
     p->sent = ticket;
     p->published_ms = now;
+}
+
+// One complete 30 s window in live 640x480x8, independent of the test
+// program, boot phase, reporting interval and any brief mode transitions.
+// A matching video mode alone cannot identify the foreground application.
+struct rpc_window {
+    unsigned long long ms, total, ack;
+    unsigned native, polls, events;
+};
+static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
+                        unsigned long long now)
+{
+    if (!rpc_realtime || !wimp_init || !(wimp_poll || wimp_idle) ||
+        p->width!=640 || p->height!=480 || p->bpp!=8 || !p->acknowledgements) {
+        w->ms=0;
+        return;
+    }
+    unsigned long long elapsed=now-w->ms;
+    if (w->ms && elapsed<30000) return;
+    unsigned long long delta=steps-w->total;
+    unsigned polls=wimp_poll+wimp_idle, events=p->keys+p->mouse;
+    if (w->ms && delta && p->acknowledgements!=w->ack)
+        printf("Desktop window ms=%llu steps=%llu MIPS=%.3f native=%.1f%% "
+               "ACK_fps=%.2f polls=%u input=%u screen=640x480/8\n",
+               elapsed,delta,delta/(1000.0*elapsed),
+               100.0*(rpc_batch.translated-w->native)/delta,
+               1000.0*(p->acknowledgements-w->ack)/elapsed,
+               polls-w->polls,events-w->events);
+    *w=(struct rpc_window){now,steps,p->acknowledgements,
+                           rpc_batch.translated,polls,events};
 }
 
 static int hdmi_run(int simulate, int chart)
@@ -463,6 +518,8 @@ static int hdmi_run(int simulate, int chart)
         }
     }
     if (!simulate) port.seq = port.status[RPC_HEAD];
+    struct rpc_window window = {0};
+    unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
     while (!hdmi_stop) {
@@ -520,6 +577,7 @@ static int hdmi_run(int simulate, int chart)
             if (hdmi_stop) break;
         }
         hdmi_update(&port,now);
+        if (!simulate) rpc_measure(&window,&port,now);
         if (simulate == 2 && steps == 5000000) {
             uint32_t *last = buffers[port.accepted&1];
             unsigned sum = 1;
@@ -551,6 +609,17 @@ static int hdmi_run(int simulate, int chart)
         }
         if (!simulate && now-then >= 2000) {
             double ms = (double)(now-then);
+            rpc_audio_stats(&pcm);
+            if (rpc_batch.blocks)
+                printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u\n",
+                       rpc_batch.blocks-prior_blocks,rpc_batch.evictions-prior_evictions,
+                       rpc_batch.modified-prior_modified,rpc_batch.guards-prior_guards,
+                       rpc_batch.links-prior_links);
+            prior_blocks=rpc_batch.blocks;
+            prior_evictions=rpc_batch.evictions;
+            prior_modified=rpc_batch.modified;
+            prior_guards=rpc_batch.guards;
+            prior_links=rpc_batch.links;
             printf("Live steps=%llu pc=%08x MIPS=%.2f ACK_fps=%.2f frames=%llu "
                    "Wimp Initialise=%u Poll=%u PollIdle=%u errors=%u "
                    "clock=%s T0_Hz=%.1f flyback_Hz=%.1f DDR_KiB_s=%.1f "

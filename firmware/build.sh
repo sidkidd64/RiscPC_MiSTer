@@ -34,7 +34,7 @@ if [ "$live" = 1 ]; then
     # hook knows the exact batch size, so fail closed on an upstream change.
     grep -Fq 'for (linecyc = 0; linecyc < 200; linecyc++)' src/arm.c
     sed -e '/^#include "arm_common.h"/a #include "rpc_cpu.h"' \
-        -e '/^static const uint32_t \*pccache2;/a #include "rpc_burst47.h"\n#include "rpc_burst.h"\n#include "rpc_native.h"' \
+        -e '/^static const uint32_t \*pccache2;/a #include "rpc_burst47.h"\n#include "rpc_native.h"\n#include "rpc_burst.h"' \
         -e '/for (linecyc = 0; linecyc < 200; linecyc++) {/a\        if (!rpc_batch.reference \&\& !arm.event \&\& (unsigned)linecyc < rpc_batch.boundary) { linecyc = rpc_execute(linecyc); if (linecyc == 200) break; }' \
         -e '/if (debugger_hook_active && debugger_instruction_hook(PC, opcode)) {/,/}/c\        rpc_instruction(PC, opcode, linecyc);' \
         -e '/if (debugger_hook_active) {/,/}/d' \

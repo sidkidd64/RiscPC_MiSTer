@@ -46,8 +46,8 @@ if [ -n "$editors" ] && { [ ! -f "$hd4" ] || [ -L "$hd4" ] ||
    [ "$(dd if="$hd4" bs=1 skip=3542 count=10 2>/dev/null)" != 'Editors   ' ]; }; then
     echo "Expected Editors.hdf in games/RiscPC." >&2; exit 1
 fi
-tmp=$(mktemp -d /tmp/riscpc48.XXXXXX)
-bin="$tmp/riscpc48"
+tmp=$(mktemp -d /tmp/riscpc49.XXXXXX)
+bin="$tmp/riscpc49"
 trap 'rm -f "$bin"; rmdir "$tmp"' EXIT
 cp /media/fat/riscpc-desktop "$bin"
 chmod +x "$bin"

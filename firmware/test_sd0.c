@@ -116,6 +116,118 @@ static double tone_hz(const struct recording *rec)
     return (count-1)*(25200000.0/525)/(last-first);
 }
 
+// A full song would be impractical in CI. Repeated bank stalls over 4.8 s
+// expose cumulative drift that the 280 ms bell regression cannot detect.
+// Nonzero right channel is a witness for single-frame holes in the output.
+enum { SONG_BANKS=480, SONG_MS=5400, SONG_SAMPLES=SONG_MS*48 };
+enum scenario { DIRECT, MASKED, CONVERSION, RENDER, ALL };
+static void stream(enum scenario which)
+{
+    static uint32_t reference[SONG_SAMPLES];
+    uint32_t ring[PCM_FRAMES] = {0}, status[PCM_CONTROL+1] = {0};
+    struct rpc_audio a;
+    unsigned read=0, issued=0, waiting=0, done=0, differences=0;
+    uint32_t *dst=NULL, bank[BANK_FRAMES];
+    memset(&sd0,0,sizeof sd0);
+    memset(&bank_dma,0,sizeof bank_dma);
+    bank_dma.mask = IOMD_IRQDMA_SOUND_0;
+    rpc_pcm_live = rpc_realtime = 1;
+    arm.mode = SUPERVISOR;
+    sd0.logs = 36;
+    video_write(0x03400000,0xb000000a);
+    video_write(0x03400000,0xb1000003);
+    rpc_audio_start(&a,ring,status,0);
+    sound_io(0x190,1,0xb0);
+    for (unsigned t=1; t<=SONG_MS*TICKS_PER_MS; ++t) {
+        // Simulate a 15 ms host pause, then service the actual elapsed
+        // time in a single call, including any DMA deadline in between.
+        if ((which == RENDER || which == ALL) && t%2000==717 && t>1600 && t<39000)
+            t += 15*TICKS_PER_MS - 1;
+        if ((sd0.status & IOMD_DMA_STATUS_INTERRUPT) &&
+            (!waiting || t>=waiting)) {
+            assert(!dst);
+            if (!waiting && (which == MASKED || which == ALL) &&
+                issued < SONG_BANKS && issued%25==12) {
+                waiting = t + 23*TICKS_PER_MS;
+            } else {
+                waiting=0;
+                unsigned b=sd0.status & IOMD_DMA_STATUS_BUFFER;
+                assert(b==(issued & 1u));
+                unsigned base=0x6000 + b*4096;
+                sound_io(0x180+8*b,1,RAM+base);
+                sound_io(0x184+8*b,1,BANK_FRAMES*4-16);
+                dst=main_ram+base/4;
+                for (unsigned i=0; i<BANK_FRAMES; ++i) {
+                    unsigned pos=issued*BANK_FRAMES+i;
+                    bank[i]=issued>=SONG_BANKS ? 0 :
+                        ((pos*19u & 0x7fffu)<<16) | (1+pos%16384);
+                }
+                // Busy IRQ, descriptor already installed. An early read
+                // would leak this temporary conversion pattern into music.
+                done=t;
+                if ((which == CONVERSION || which == ALL) &&
+                    issued<SONG_BANKS && issued%25==22) {
+                    arm.mode=IRQ;
+                    memset(dst,0x71,sizeof bank);
+                    done+=23*TICKS_PER_MS;
+                }
+                ++issued;
+            }
+        }
+        if (dst && t>=done) {
+            memcpy(dst,bank,sizeof bank);
+            arm.mode=SUPERVISOR;
+            dst=NULL;
+        }
+        rpc_audio_tick(&a,t*(2000ull/TICKS_PER_MS));
+        assert(a.written-read<=PCM_FRAMES && a.written<=SONG_SAMPLES);
+        for (; read<a.written; ++read) {
+            uint32_t v=ring[read & (PCM_FRAMES-1)];
+            if (which == DIRECT) reference[read]=v;
+            else differences += v!=reference[read];
+        }
+    }
+    printf("Series case=%d frames=%u missed=%llu gaps=%u different=%u active=%llu\n",
+           which,read,a.stalled,a.gaps,differences,a.audible);
+    assert(read==SONG_SAMPLES && issued>SONG_BANKS && a.audible>229900);
+    assert(!differences && !a.gaps && !a.stalled && !a.dropped);
+}
+
+// The guest cannot always keep up. Force an unrecoverable gap, verify
+// both ramps and check that diagnostics still report the missed time.
+static void underrun(void)
+{
+    struct rpc_audio a;
+    uint32_t ring[PCM_FRAMES]={0}, status[PCM_CONTROL+1]={0};
+    uint32_t amplitude=0x5dc0a240; // +24000, -24000
+    rpc_realtime=1;
+    rpc_audio_start(&a,ring,status,0);
+    sound_io(0x190,1,0xb0);
+    a.delay=0;
+    a.playing=a.nonzero=a.queued=1;
+    a.fifo[0]=amplitude;
+    rpc_audio_tick(&a,4000);
+    assert(a.gaps==1 && a.written==96 && !a.playing && !a.queued);
+    for (unsigned i=0; i<=48; ++i) {
+        int left=(int16_t)(ring[i]>>16), right=(int16_t)ring[i];
+        assert(abs(left-(24000-(int)i*500))<=1 && abs(left+right)<=1);
+    }
+    for (unsigned i=49; i<96; ++i) assert(!ring[i]);
+    a.nonzero=a.queued=PCM_LIVE;
+    for (unsigned i=1; i<=PCM_LIVE; ++i) a.fifo[i]=amplitude;
+    rpc_audio_tick(&a,6000);
+    for (unsigned i=0;i<48;++i) {
+        int left=(int16_t)(ring[i+96]>>16), right=(int16_t)ring[i+96];
+        assert(abs(left-((int)i+1)*500)<=1 && abs(left+right)<=1);
+    }
+    assert(a.gaps==1 && a.playing && ring[143]==amplitude);
+    rpc_audio_tick(&a,66000);
+    assert(a.written==144+960 && a.dropped==480 && a.late==1 && a.stalled==0 && a.debt==1104);
+    rpc_audio_stats(&a);
+    assert(a.gaps==1 && !a.tick_max && !a.dropped && !a.debt_max);
+    puts("PASS: live SD0 gap ramps and host/guest deadline counters");
+}
+
 int main(void)
 {
     static struct recording golden, delayed;
@@ -150,5 +262,8 @@ int main(void)
         printf("PASS: SD0 %s reference 440 Hz, measured %.3f Hz at 48000 Hz\n",
                live ? "live" : "boot",hz);
     }
+    for (unsigned i=DIRECT; i<=ALL; ++i) stream(i);
+    puts("PASS: SD0 stereo stream, 480 banks, masked IRQ, slow conversion and host pauses");
+    underrun();
     free(main_ram);
 }

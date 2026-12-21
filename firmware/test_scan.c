@@ -86,6 +86,91 @@ static void compare(void)
     puts("PASS: 1024 native, mirrored, wrapped and lower-depth frames, both banks, palette and cursor");
 }
 
+static uint8_t *scan_tick(struct hdmi_port *p)
+{
+    p->status[0] = ((p->tick+1) << 24) | p->sent;
+    uint32_t prev = p->sent;
+    hdmi_update(p,(p->tick+1)*16);
+    assert(p->sent && p->sent != prev && !p->detached);
+    assert(p->status[IB_HEADER] == (p->transport | p->sent));
+    return (uint8_t *)banks[p->sent & 1];
+}
+
+static void modes(void)
+{
+    uint32_t status[1024] = {0,IB_ID};
+    static uint32_t packed[2][IB_WORDS];
+    struct hdmi_port p = { .status = status, .vga = { banks[0], banks[1] },
+                           .slot = { packed[0], packed[1] } };
+    setup();
+    cursor.addr = 0;
+    for (unsigned i=0; i<256; ++i) display.palette[i] = i * 0x010101u;
+    assert(vidc_vga(ref) == 8);
+    assert(!memcmp(scan_tick(&p),ref,sizeof ref) && p.direct);
+    assert(!memcmp(scan_tick(&p),ref,sizeof ref) && p.direct);
+
+    // Low-res video. Flip through all depths while the FPGA keeps ticking.
+    // The scan starts in the last eight bytes of a one-bank VRAM window.
+    display.raw[0x84] = 128+320;
+    display.raw[0x94] = 33+240;
+    video_ctrl = 0x74;
+    video_addr[1] = 512*1024-1024; // only the low 24 bits participate
+    io_access(0x032001dc,1,0x40000000u | (VRAM+512*1024-8));
+    assert(video_addr[3] == (0x40000000u | (VRAM+512*1024-8)));
+    uint8_t *v = (uint8_t *)video;
+    for (unsigned f=0; f<6; ++f) {
+        display.raw[0xe0] = 0xe0001414 | (f << 5);
+        ++display.writes;
+        unsigned depth = 1u << f;
+        unsigned bytes = 320*240*depth/8;
+        memset(v,0,bytes);
+        memset(v+512*1024-8,0xff,8);
+        v[bytes-9] = 0xff;
+        uint8_t *pixels = scan_tick(&p);
+        assert(!p.direct && p.transport == VGA_MODE && p.bpp == depth && p.scaled);
+        unsigned white = depth < 8 ? (1u<<depth)-1 : 255;
+        assert(pixels[0] == white && pixels[128/depth-1] == white);
+        assert(!pixels[128/depth] && !memcmp(pixels,pixels+640,640));
+        assert(pixels[640*480-1] == (depth == 32 ? 0 : depth == 16 ? 31 : white));
+    }
+
+    // DRAM in the last SIMM window. Exercise wrap inside a line and
+    // writes to ordinary RAM without any VRAM or register activity.
+    display.raw[0xe0] = 0xe0001474;
+    video_ctrl = 0x20;
+    uint32_t last = RAM + 128*MIB;
+    video_addr[1] = last - 16;
+    video_addr[2] = last - 320*240;
+    io_access(0x032001dc,1,last-8);
+    assert(video_addr[3] == last-16);
+    uint8_t *r = (uint8_t *)main_ram + 128*MIB;
+    r[-16] = 73; r[-1] = 74; r[-320*240] = 75;
+    uint8_t *pixels = scan_tick(&p);
+    assert(p.bpp == 8 && pixels[0] == 73 && pixels[31] == 74 && pixels[32] == 75);
+    r[-16] = 76;
+    assert(scan_tick(&p)[0] == 76 && scan_tick(&p)[0] == 76);
+
+    // An invalid wrap must blank without reading an unmapped source.
+    video_addr[2] = RAM;
+    pixels = scan_tick(&p);
+    assert(!p.bpp && !pixels[0] && !pixels[31] && !pixels[32]);
+    video_addr[3] = last;
+    scan_tick(&p);
+    assert(!p.bpp);
+    setup();
+    display.raw[0x94] = 33+256;
+    display.raw[0xe0] = 0xe0001414;
+    cursor.addr = 0;
+    scan_tick(&p);
+    assert(p.transport == IB_MODE && !p.direct && p.bpp == 1);
+    assert(vidc_frame(ref) == 1 && !memcmp(packed[p.sent & 1],ref,IB_WORDS*4));
+    setup();
+    assert(vidc_vga(ref) == 8);
+    assert(!memcmp(scan_tick(&p),ref,sizeof ref) && p.direct);
+    assert(!memcmp(scan_tick(&p),ref,sizeof ref) && p.direct);
+    puts("PASS: live mode changes, all depths, two DMA sources, blank and desktop recovery");
+}
+
 static void detach(void)
 {
     uint32_t status[1024] = {0,IB_ID};
@@ -103,13 +188,47 @@ static void detach(void)
     puts("PASS: no publication after stopped heartbeat, signature or input loss");
 }
 
+// A mode change must discard the partial measurement. Cross the
+// unsigned native counter wrap during the replacement interval.
+static void measure(void)
+{
+    struct rpc_window w={0};
+    struct hdmi_port p={.width=640,.height=480,.bpp=8,.acknowledgements=10};
+    wimp_init=wimp_idle=1;
+    rpc_realtime=0;
+    rpc_measure(&w,&p,100);
+    assert(!w.ms);
+    rpc_realtime=1;
+    rpc_measure(&w,&p,1000);
+    assert(w.ms==1000);
+    p.bpp=4;
+    rpc_measure(&w,&p,30999);
+    assert(!w.ms);
+    p.bpp=8;
+    rpc_batch.translated=UINT32_MAX-10;
+    rpc_measure(&w,&p,32000);
+    rpc_measure(&w,&p,61999);
+    assert(w.ms==32000);
+    rpc_batch.completed+=150000000;
+    rpc_batch.translated+=120000000;
+    p.acknowledgements+=1800;
+    p.keys=4;
+    wimp_idle+=3;
+    puts("Synthetic clock fixture for rate accounting");
+    rpc_measure(&w,&p,62000);
+    assert(w.ms==62000 && w.total==steps && w.events==4 && w.native==rpc_batch.translated);
+    puts("PASS: live measurement resets on mode change and spans counter wrap");
+}
+
 int main(void)
 {
     video = calloc(1,2*MIB);
     main_ram = calloc(1,128*MIB);
     assert(video && main_ram);
     compare();
+    modes();
     detach();
+    measure();
     free(video);
     free(main_ram);
     return 0;

@@ -5,10 +5,13 @@
 enum {
     PCM_BASE = 0x34010000, PCM_FRAMES = 4096,
     PCM_RATE = 48000, PCM_CONTROL = IB_HEADER + 1,
-    PCM_FIFO = 16384, PCM_BOOT = PCM_RATE*320/1000, PCM_LIVE = PCM_RATE*32/1000
+    PCM_FIFO = 16384, PCM_BOOT = PCM_RATE*320/1000, PCM_LIVE = PCM_RATE*40/1000,
+    PCM_DEBT = PCM_RATE*32/1000, PCM_FADE = PCM_RATE/1000
 };
 _Static_assert(!(PCM_FIFO & (PCM_FIFO-1)) && PCM_FIFO >= PCM_BOOT + PCM_RATE/50,
                "PCM FIFO must have a power-of-two size and room to catch up");
+_Static_assert(PCM_DEBT < PCM_LIVE && PCM_RATE/50 < 1024,
+               "Keep recovery within the live prebuffer and FPGA prefill");
 struct rpc_audio {
     volatile uint32_t *ring, *control;
     unsigned long long tick, audible, stalled;
@@ -23,6 +26,10 @@ struct rpc_audio {
     uint32_t fifo[PCM_FIFO];
     unsigned take, queued, debt, playing, gaps, nonzero;
     unsigned long long last_input;
+    uint32_t last_pcm;
+    unsigned fade_out, fade_in;
+    unsigned long long tick_max, dropped, prior_stalled, prior_audible;
+    unsigned prior_gaps, prior_swaps, debt_max;
     unsigned metered, peak[2], crossings[2];
     int last[2];
 };
@@ -109,9 +116,10 @@ static int rpc_audio_ready(struct rpc_audio *a, unsigned *due)
     *due -= add;
     if (a->credit < a->hold) return 0;
     // Even a full bank of catch-up time can coincide with a guest IRQ.
-    // Allow the handler to return, but never block it indefinitely.
+    // Wait for in-place conversion before copying the bank. Allow
+    // one live prebuffer for a busy mixer. Keep the boot limit intact.
     if ((arm.mode & 15) == IRQ) {
-        if (a->tick - a->armed < 40000) return 0;
+        if (a->tick - a->armed < (rpc_realtime ? 80000u : 40000u)) return 0;
         ++a->irq_late;
     }
     size_t bytes = a->remaining*sizeof(uint32_t);
@@ -175,16 +183,27 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
     if (dt < 250) return;
     a->tick = tick;
     // At 2 MHz each group of 125 ticks produces exactly three frames.
-    // Bound the catch-up after a host delay to 10 ms of audio.
-    if (dt > 20000) { ++a->late; dt = 20000; }
+    // A redraw can take longer than 10 ms. Refill up to 20 ms live
+    // (960 frames, below the FPGA prefill) or 10 ms during !Boot.
+    // Charge any longer stall to the host, separate from guest IRQs.
+    if (dt > a->tick_max) a->tick_max = dt;
+    unsigned cap = rpc_realtime ? 40000 : 20000;
+    if (dt > 20000) ++a->late;
+    if (dt > cap) {
+        unsigned long long excess = (dt-cap)*3 + a->carry;
+        a->dropped += excess/125;
+        a->carry = excess%125;
+        dt = cap;
+    }
     unsigned units = (unsigned)dt * 3 + a->carry;
     unsigned frames = units / 125;
     a->carry = units % 125;
 
     // The guest can mask IRQs for longer than a sound bank during !Boot.
     // Keep a single pending completion. Match the old 2 ms IRQ catch-up
-    // limit during boot. Once live, allow one 10 ms bank of debt, repaid
-    // gradually (at most twice real time) so the driver can keep up.
+    // limit during boot. Once live, absorb up to 32 ms of debt within
+    // the 40 ms prebuffer. Repay gradually (at most twice real time)
+    // so the guest driver can keep up.
     // Missing source time must not inject zeroes *between* DMA banks.
     int active = sd0.initialized && (sd0.control & 0x20);
     if (!active || a->generation != sd0.generation) {
@@ -213,14 +232,15 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
             a->nonzero += v != 0;
             a->last_input = tick;
         }
-        unsigned limit = rpc_realtime ? PCM_RATE/100 : PCM_RATE/500;
+        unsigned limit = rpc_realtime ? PCM_DEBT : PCM_RATE/500;
         unsigned pending = n + deferred;
         a->debt = pending < limit ? pending : limit;
+        if (a->debt > a->debt_max) a->debt_max = a->debt;
         a->stalled += pending - a->debt;
     }
 
     // Stage 320 ms of guest PCM during startup, enough for a short chime
-    // even if the CPU is late on every refill. The desktop uses 32 ms.
+    // even if the CPU is late on every refill. The desktop uses 40 ms.
     // Flush finite sounds on disable or if no new bank arrives for 1 s.
     int flush = !active || tick - a->last_input >= 2000000;
     if (a->queued && (flush || a->queued >= (rpc_realtime ? PCM_LIVE : PCM_BOOT)))
@@ -234,12 +254,25 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
             if (a->queued) {
                 v = a->fifo[a->take++ & (PCM_FIFO-1)];
                 --a->queued;
-                if (v) { ++a->audible; --a->nonzero; }
+                if (v) --a->nonzero;
+                if (a->fade_in) {
+                    a->fade_out = 0;
+                    v = rpc_blend(0,v,(PCM_FADE - --a->fade_in)*(PCM_RATE/PCM_FADE));
+                }
+                a->last_pcm = v;
             } else {
-                if (!flush) ++a->gaps;
+                if (!flush) {
+                    ++a->gaps;
+                    // Down/up ramps soften the two discontinuities of a
+                    // genuine underrun. Never stretch an on-time stream.
+                    if (rpc_realtime) a->fade_out = a->fade_in = PCM_FADE;
+                }
                 a->playing = 0;
             }
         }
+        if (a->fade_out)
+            v = rpc_blend(0,a->last_pcm,--a->fade_out*(PCM_RATE/PCM_FADE));
+        a->audible += v != 0;
         if (a->metered < PCM_RATE/10) rpc_audio_meter(a,v);
         a->ring[a->written++ & (PCM_FRAMES-1)] = v;
     }
@@ -248,6 +281,24 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
     // be refilled on the next call without any gap in the output.
     if (!a->nonzero && a->queued) a->playing = a->queued = 0;
     rpc_audio_publish(a);
+}
+
+// Interval counters for demo playback. Always reset after the Live
+// sample so the idle desktop does not inherit startup peaks.
+static void rpc_audio_stats(struct rpc_audio *a)
+{
+    if (rpc_realtime && (a->audible != a->prior_audible ||
+                         a->gaps != a->prior_gaps || a->dropped))
+        printf("SD0 interval serial16=%u banks=%u signal=%llu missed=%llu "
+               "gaps=%u host_drop=%llu tick_max_us=%llu debt_peak=%u\n",
+               !!(display.raw[0xb1] & 2),sd0.swaps-a->prior_swaps,
+               a->audible-a->prior_audible,a->stalled-a->prior_stalled,
+               a->gaps-a->prior_gaps,a->dropped,a->tick_max/2,a->debt_max);
+    a->prior_audible = a->audible;
+    a->prior_stalled = a->stalled;
+    a->prior_gaps = a->gaps;
+    a->prior_swaps = sd0.swaps;
+    a->tick_max = a->dropped = a->debt_max = 0;
 }
 
 // --sound-test only. A 25 kHz synthetic DMA source exercises the same

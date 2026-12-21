@@ -8,10 +8,10 @@ struct rpc_uop {
     uint32_t word, arg;
     uint8_t rd, rn, rm, n; // or up to four LDM/STM indices
 };
-// One decoded word per fetch-grant word (256 KiB on the DE10-Nano).
+// One decoded word per fetch-grant word (1 MiB on the DE10-Nano).
 // As in the original CPU, there is only one thread executing ARM code.
 // GNU label addresses are valid across calls to this one non-cloned function.
-static struct rpc_uop rpc_ops[64][256];
+static struct rpc_uop rpc_ops[RPC_GRANTS][256];
 
 // Defined below this include in the upstream CPU.
 static uint32_t shift3(uint32_t);
@@ -39,7 +39,7 @@ static __attribute__((noinline,noclone,hot)) unsigned rpc_burst(unsigned cycle)
     };
     static void *const pop[] = { NULL, &&pop2, &&pop3, &&pop4 };
     static void *const loadstore[] = { &&str, &&ldr, &&strb, &&ldrb };
-    goto page;
+    goto dispatch;
 
     // FINISH is for sequential operations only, including failed predicates.
     // The limit check precedes the next live fetch. At the end of each 1 KiB
@@ -59,8 +59,24 @@ static __attribute__((noinline,noclone,hot)) unsigned rpc_burst(unsigned cycle)
 #define JUMP() do { \
     lastpc = pc; last = opcode; r15 += 4; \
     if (++cycle == limit) goto stop; \
-    goto page; \
+    goto dispatch; \
 } while (0)
+dispatch:
+#if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
+    // A cold, short or untranslatable prefix should not exclude all hot
+    // callees from the rest of the 100-instruction timing slice.
+    if (!rpc_batch.no_native && arm.stm_writeback_at_end && limit-cycle>=2) {
+        arm.reg[15] = r15;
+        unsigned next = rpc_native(cycle);
+        if (next != cycle) {
+            cycle = next;
+            r15 = arm.reg[15];
+            lastpc = rpc_batch.fetch_pc;
+            last = rpc_batch.fetch_op;
+            if (cycle == limit) goto stop;
+        }
+    }
+#endif
 page:
     pc = (r15 - 8) & mask;
     if ((pc >> 10) != pccache) {
@@ -393,4 +409,9 @@ stop:
     return cycle;
 #undef FINISH
 #undef JUMP
+}
+
+static inline unsigned rpc_execute(unsigned cycle)
+{
+    return rpc_batch.old_burst ? rpc_burst47(cycle) : rpc_burst(cycle);
 }

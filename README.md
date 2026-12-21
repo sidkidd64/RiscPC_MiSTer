@@ -4,6 +4,62 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.49 — Faster ARM translation, mode changes and demo audio
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Install on the original DE10-Nano
+
+Save your work and shut RISC OS down. After confirmation use F12 → Stop desktop, or Ctrl+C for a foreground session. Wait for the process to exit. Back up your writable disc. Unpack the DE10-Nano ZIP in a new directory. Keep the v0.0.48 FPGA if installed. Its test card still shows V0.0.48. The new HPS banner in RiscPC.log identifies v0.0.49.
+
+| Package files | Destination |
+| --- | --- |
+| RiscPC.rbf (identical hardware design to v0.0.48) | /media/fat/_Computer/ |
+| RiscPC.sh and riscpc-desktop | /media/fat/ |
+| Scripts/RiscPC_*.sh | /media/fat/Scripts/ |
+
+Merge the scripts into your existing directory and keep their Unix line endings. Leave your RISCOS.ROM and ADFS images under /media/fat/games/RiscPC/. Systems running v0.0.46 through v0.0.48 need no disc conversion. For a fresh disc, keep Setup beside RiscPC-Setup.cmd or RiscPC-Editors.cmd on Windows x64, review the download conditions and copy the resulting HD4.hdf or Editors.hdf to games/RiscPC. The ZIP includes no ROM or third-party application archives. Use trusted software and copies of your discs.
+
+### Launch, test and stop
+
+Open Scripts from the MiSTer main menu. Run RiscPC_Start for the desktop or RiscPC_Demos to include the second drive. Leave Source on Auto, USB input and Sound on. After the V0.0.48 card, the HPS boots RISC OS 3.70 at 640×480 with 256 colours on the standard !Boot disc.
+
+| Script | Action |
+| --- | --- |
+| RiscPC_Result | Reads the last completed 30-second window in the current RiscPC.log. Safe to use after stopping. |
+| RiscPC_Benchmark | Runs the new CPU then the v0.0.47 burst path with the same workload. No ROM or drive needed. |
+| RiscPC_Start | Starts with writable :4 using HD4-46.hdf if present, otherwise HD4.hdf. |
+| RiscPC_Demos | Adds Demos.hdf as read-only :5 to the normal boot disc. |
+| RiscPC_Editors | Boots only Editors.hdf as writable :4. This separate volume is different from the older Editor.hdf transfer disc. |
+| RiscPC_Burst | Starts the regular disc with the v0.0.47 CPU path. |
+| RiscPC_Wait | Gives you 120 seconds to select Computer → RiscPC manually. |
+| RiscPC_Stop | Cancels a pending launch or asks the session started by Scripts to exit. |
+
+The launcher asks [MiSTer Main](https://github.com/MiSTer-devel/Main_MiSTer/blob/61378e4bd003eb9827ca513c6fcc21ae58c302a3/input.cpp#L6253) to load the bitstream from MENU. If the menu stays open, select Computer → RiscPC manually within 120 seconds. It starts the HPS program once the expected core name appears. The HPS checks the hardware heartbeat before writing to DDR. No SSH, permanent startup service, bootcore change or custom Main is required. Loading just the bitstream shows the local test card. CPU, storage and RISC OS run in the companion process.
+
+**Save and shut RISC OS down first.** After guest confirmation choose F12 → Stop desktop. Wait for the local card and process exit before changing media, restarting or switching cores. The stop action requests host shutdown and cannot save unsaved guest documents. The HPS also stops publishing if the link is lost. A core switch may begin before Linux reports the new name, so always stop first.
+
+### How to check the desktop target
+
+1. Start RiscPC_Start. Leave the 640×480 256-colour desktop alone for at least 65 seconds after !Boot completes. Shut down and stop as above. Open Scripts → RiscPC_Result before starting another session.
+2. Repeat with typical window movement or drawing for a separate active result. A 30-second average of 10 MIPS means 300 million guest instructions. Use the same workload when comparing versions.
+3. Save games/RiscPC/RiscPC.log before the next start. It rotates to RiscPC.prev.log at about 512 KiB and on startup. A clean stop ends with `HPS exit=0`. Every `Desktop window` line starts counting after the Wimp starts and resets on leaving 640×480×8. A full-screen application in the same mode will also count. The HPS cannot identify the foreground application from the video registers.
+4. The separate RiscPC_Benchmark runs 3 × 20 million steps per engine with checksum `02ffba6c` and writes Benchmark.log. It runs with video, sound and the guest OS absent. Use the desktop windows for the 10 MIPS target. QEMU is for correctness checks.
+
+### CPU and cache
+
+The Cortex-A9 translator keeps 16,384 block tags in four-way sets and packs generated code into an 8 MiB pool. It reuses hot successors, re-enters translation after decoded branches and executes short back edges within the existing timer budget. The emitter handles more PC-relative operations, shifts, carry arithmetic and multiplies. Each fetch, read and write table now has 256 grants. Every native entry checks the fetch permission and validates the live RAM instructions or the immutable ROM backing pointer. Stores targeting the current code, translation tables, VRAM and devices retain their existing observable paths. Only one thread runs the CPU. Executable pages are writable only during publication, with execution permission removed.
+
+`Live` reports MIPS over roughly two seconds. `burst` includes all accelerated instructions. `native` is the translated subset. `JIT interval` shows new builds, evictions, modified blocks, guarded exits and matching successor hints. The count of links includes lookups that may fail a subsequent permission or budget check. `ACK_fps` counts display acknowledgements.
+
+### Testing demos
+
+Start !Rev06_96 from Demos on the boot disc. Watch the change to full screen and the return to the desktop. For Blu and Yelling Jam on Demos.hdf use RiscPC_Demos. For a bad image save a photo, `HDMI VIDC20`, `HDMI DMA` and any `HDMI blank` lines. The HPS handles DRAM sources and VRAM scrolling, wraps and repeated rows. The HDMI link keeps its existing timing. Scaled 16/32-bit sources are quantized to RGB332 on the indexed link. No per-title mode is forced.
+
+Live audio buffers 40 ms, catches up on short guest IRQ delays and host stalls, and ramps around actual gaps. `SD0 interval` shows missed audio frames, FIFO gaps, dropped transport frames and the longest host tick in microseconds. The 16-bit guest path and 48 kHz transport remain enabled. Demos that outrun the emulated CPU can still break up.
+
+For diagnostics, load RiscPC and start `sh /media/fat/RiscPC.sh` in the foreground. Add `--decoded` to isolate the native engine, `--burst` to try the older execution path or `--reference` for the scalar interpreter. Never run two sessions together. The CI suite compares CPU state with the interpreter, tests synthetic screen changes and delayed audio, and simulates the FPGA link. Individual demos and board speed still need a real MiSTer test.
+
 ## v0.0.48 — Cortex-A9 code generation and launch from MiSTer Scripts
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

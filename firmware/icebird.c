@@ -20,6 +20,8 @@ static uint32_t *image, *main_ram, *video;
 static unsigned long long gap_reads;
 #ifdef ICEBIRD_HDMI
 #include "rpc_cpu.h"
+const uint32_t *rpc_rom_base;
+uint32_t rpc_rom_bytes;
 struct rpc_batch rpc_batch = { .trace = 1 };
 #define current (rpc_batch.fetch_pc)
 #define last_op (rpc_batch.fetch_op)
@@ -314,10 +316,10 @@ static unsigned long long ram_zero32;
 // ARM small pages can assign a different AP to every 1 KiB quarter.
 // Tag successful translations by access type and privilege. Cache a pointer
 // into the current backing store, never an opcode or a device register.
-struct mapping mappings[3][64];
+struct mapping mappings[3][RPC_GRANTS];
 // Physical addresses are only needed on the slow path. Keep each
 // interpreter entry to a tag and a pointer (8 bytes on Cortex-A9).
-static uint32_t mapped_pa[3][64];
+static uint32_t mapped_pa[3][RPC_GRANTS];
 static uint8_t table_used[130 * MIB / 1024];
 
 static void invalidate_mappings(void)
@@ -1551,8 +1553,13 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
     if (reg >= 0x1d0 && reg <= 0x1dc) {
         static const char *const labels[] = {"VIDCUR","VIDEND","VIDSTART","VIDINIT"};
         unsigned slot = (reg - 0x1d0) / 4;
-        if (write)
-            video_addr[slot] = data & (slot == 3 ? 0xfffffff0u : 0x1ffffff0u);
+        if (write) {
+            // A two-bank VRAM display may scroll in 8-byte units. DRAM
+            // requires quad-word alignment. Preserve the VIDINIT last bit.
+            uint32_t mask = slot == 3 ? 0xfffffff0u : 0x1ffffff0u;
+            if (slot == 3 && (data & 0x1f000000u) == VRAM) mask |= 8;
+            video_addr[slot] = data & mask;
+        }
         if (io_count++ < 32)
             printf("IOMD %c %s addr=%08x latched=%08x pc=%08x\n",
                    write ? 'W' : 'R', labels[slot], a, video_addr[slot], current);
@@ -1690,7 +1697,7 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
             // Revoke direct stores through *all* existing RAM aliases.
             // VRAM always uses the tracked path, including its mirrors.
             if (pa >= RAM)
-                for (unsigned i = 0; i < 64; ++i)
+                for (unsigned i = 0; i < RPC_GRANTS; ++i)
                     if (mapped_pa[2][i] == (pa & ~1023u))
                         mappings[2][i].tag |= RPC_TRACKED;
         }
@@ -2732,7 +2739,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.48 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.49 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2754,9 +2761,12 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.48 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.49 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {
+        // ROM has been fully loaded and mirrored. Physical ROM has no
+        // writable guest mappings. Synthetic tests leave the pointer null.
+        if (!simulate) { rpc_rom_base=image; rpc_rom_bytes=ROM_WINDOW; }
         if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
         configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);
         printf("Keyboard %s\n",rpc_uk ? "UK (raw)" : "DE (UK ROM)");

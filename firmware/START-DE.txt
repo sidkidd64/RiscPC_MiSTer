@@ -1,33 +1,35 @@
-RiscPC v0.0.48 für den MiSTer DE10-Nano
+RiscPC v0.0.49 für den MiSTer DE10-Nano
 Icebird Edition
 
 UPDATE UND START OHNE SSH
 
 1. Die Arbeit in RISC OS speichern, herunterfahren und die Bestätigung
-   abwarten. Bei der alten Version im SSH-Fenster Strg+C drücken und
+   abwarten. F12 → Stop desktop wählen oder bei SSH Strg+C drücken und
    den Prozess vollständig beenden lassen. Vor dem Test die eigenen
    Festplatten sichern. Die ZIP-Datei auf Windows komplett entpacken.
 
 2. Nur die folgenden Dateien aus diesem Paket auf die SD-Karte kopieren.
    Auf Windows ist /media/fat/ das Hauptverzeichnis der MiSTer-Karte.
 
-   RiscPC.rbf             nach /media/fat/_Computer/
+   RiscPC.rbf             nach /media/fat/_Computer/ (ab v0.0.48 gleich)
    RiscPC.sh              nach /media/fat/
    riscpc-desktop         nach /media/fat/
    Scripts/RiscPC_*.sh    nach /media/fat/Scripts/
 
+   Ab v0.0.48 kann die RiscPC.rbf auf der Karte bleiben. In RiscPC.log
+   steht nach dem Start die neue Programmversion v0.0.49.
    Die Scripts mit dem bestehenden Ordner zusammenführen. Namen und
    Zeilenenden beibehalten. ROM und Platten unter games/RiscPC lassen.
    Vorhandene Installationen ab 0.0.46 brauchen kein neues Image.
    Fallback/Blank.hdf ist eine leere Testplatte. Nichts damit ersetzen.
 
-3. Im MiSTer-Hauptmenü über Scripts zuerst RiscPC_Benchmark wählen.
+3. Optional im MiSTer-Hauptmenü unter Scripts RiscPC_Benchmark wählen.
    Er liest weder ROM noch Festplatte und zeigt zwei Ergebnisse.
    Der erste Wert gehört zur neuen CPU, der zweite zum v0.0.47-Pfad.
    Die Ergebnisse bleiben unter games/RiscPC/Benchmark.log erhalten.
    Beide Tests prüfen je 3 × 20 Millionen Befehle mit checksum=02ffba6c.
-   Ziel sind mindestens 10 MIPS im ersten Test. Die Geschwindigkeit beim
-   Arbeiten im Desktop ist eine eigene Messung.
+   Unser 10-MIPS-Ziel gilt für den laufenden Desktop. Dafür ist der
+   folgende Versuch mit RiscPC_Result entscheidend.
 
 4. Im Hauptmenü Scripts → RiscPC_Start wählen. Der Starter fordert den
    Core an und startet den ARM-Prozess einmalig im Hintergrund. Falls
@@ -54,6 +56,7 @@ RiscPC_Demos    Wie Start plus Demos.hdf als schreibgeschützte :5.
                 Eine Kopie des eigenen ADFS-Images verwenden.
 RiscPC_Editors  Nur Editors.hdf als beschreibbare :4 mit eigener !Boot.
                 Die beiden normalen Bootplatten werden nicht verwendet.
+RiscPC_Result   Letzte abgeschlossene 30-Sekunden-Messung anzeigen.
 RiscPC_Burst    Normale Bootplatte, CPU-Pfad aus 0.0.47 zum Vergleich.
 RiscPC_Wait     Wie Start mit manueller Core-Auswahl innerhalb von 120 s.
 RiscPC_Stop     Wartenden Start abbrechen oder Menüprozess beenden.
@@ -66,6 +69,30 @@ Codeblöcke. burst zählt alle beschleunigten Befehle einschließlich native.
 ACK_fps misst die Bestätigungen der Bildausgabe. RPC46 ist die Kennung
 des kompatiblen Protokolls. Falls der Start scheitert, bitte das Ende
 von RiscPC.log sichern, bevor ein weiterer Start das Log verschiebt.
+
+TEMPO UND DEMOS TESTEN
+
+Mit RiscPC_Start starten. Nach !Boot den Desktop mindestens 65 Sekunden
+in 640 × 480 mit 256 Farben stehen lassen. Herunterfahren und wie oben
+beenden. Vor dem nächsten Start unter Scripts → RiscPC_Result die letzte
+volle Messung ablesen. Ein zweiter Lauf mit bewegten Fenstern zeigt die
+Leistung unter Last. 300 Millionen Befehle in 30 Sekunden sind 10 MIPS.
+
+Im Log steht jede Messung als Desktop window. Ein anderer Modus oder
+ein schwarzes Zwischenbild bei abgeschaltetem Video setzt das Zeitfenster
+zurück. Auch ein Vollbildprogramm in 640 × 480 mit 256 Farben zählt mit.
+JIT interval zeigt neu übersetzte, verdrängte und veränderte Codeblöcke,
+Ausstiege bei Speicherprüfungen und Treffer bei Folgesprüngen.
+
+Auf der Bootplatte Demos.!Rev06_96 starten und den Rückweg zum Desktop
+testen. Bei Bildfehlern Foto, HDMI VIDC20, HDMI DMA und gegebenenfalls
+HDMI blank sichern. Die skalierte Ausgabe verarbeitet auch Bilddaten im
+Hauptspeicher. 16- und 32-Bit-Modi werden auf 256 Farben abgebildet.
+
+Für Blu und Yelling Jam auf der zweiten Platte RiscPC_Demos nutzen.
+Die 16-Bit-Tonausgabe puffert im laufenden Betrieb 40 ms. Bei Knacken
+SD0 interval mit den benachbarten Live-Zeilen sichern. missed, gaps und
+host_drop zeigen verpasste Samples, Pufferlücken und verworfene Frames.
 
 OPTIONAL AUF WINDOWS X64
 
