@@ -13,10 +13,12 @@ struct rpc_batch {
     unsigned evictions, modified, guards, links, chains;
     // Contiguous stores share one base register on the HPS.
     unsigned done, fetch_pc, fetch_op;
+    unsigned quiet; // live runs crossing the midpoint without device work
 };
 extern struct rpc_batch rpc_batch;
 extern const uint32_t *rpc_rom_base;
 extern uint32_t rpc_rom_bytes;
+extern int rpc_devices_idle(void);
 extern void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle);
 
 static inline void rpc_instruction(uint32_t pc, uint32_t op, unsigned cycle)

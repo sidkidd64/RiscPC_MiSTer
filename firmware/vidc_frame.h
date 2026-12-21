@@ -274,9 +274,37 @@ static const uint8_t *vidc_row(uint32_t addr, uint32_t start, uint32_t end,
     return scratch;
 }
 
+// 768x288 diskmags can use all 256 pens. A fixed centre sample erases
+// every stem at x = 6n + 2. Keep the outside pixels of each 6:5 group
+// in place, shortening its longest run of equal indices by one pixel.
+// Equal centre pixels always belong to a longest run. Otherwise the
+// remaining four adjacencies give 16 patterns. Break ties in the order
+// 2,3,1,4, so fully detailed groups use the original centre sampling.
+static void vidc_overscan_row(uint8_t *dst, const uint8_t *src)
+{
+    static const uint8_t drop[16] = {
+        2,1,2,2,3,3,2,2, 4,1,2,2,3,3,3,2
+    };
+    for (unsigned i=0; i<128; ++i, src+=6, dst+=5) {
+        if (src[2]==src[3]) {
+            memcpy(dst,src,3);
+            memcpy(dst+3,src+4,2);
+            continue;
+        }
+        unsigned a=src[0], b=src[1], c=src[2], d=src[3], e=src[4], f=src[5];
+        unsigned mask=(a==b) | ((b==c)<<1) | ((d==e)<<2) | ((e==f)<<3);
+        unsigned skip=drop[mask];
+        dst[0]=a;
+        dst[1]=skip==1 ? c : b;
+        dst[2]=skip<=2 ? d : c;
+        dst[3]=skip==4 ? d : e;
+        dst[4]=f;
+    }
+}
+
 // Alternate RISC OS modes use the existing 640x480 indexed transport.
-// Return the guest depth. Sample both planes at the same pixel centres,
-// leaving the guest mode, palette, cursor coordinates and VRAM untouched.
+// Return the guest depth. Keep the guest mode, palette, cursor coordinates
+// and VRAM untouched. The independent cursor always uses pixel centres.
 static int vidc_raster(uint32_t out[77056],unsigned pitch)
 {
     unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
@@ -334,7 +362,9 @@ static int vidc_raster(uint32_t out[77056],unsigned pitch)
         }
         previous = sy;
         const uint8_t *src = vidc_row(init + sy*stride,start,end,stride,scratch);
-        if (bpp == 8 && w == 800) {
+        if (bpp == 8 && w == 768 && h == 288) {
+            vidc_overscan_row(dst,src);
+        } else if (bpp == 8 && w == 800) {
             // UniBoot's 800x600 mode. Each five source pixels contribute
             // two adjacent pairs, avoiding a gather per destination pixel.
             for (unsigned x = 0; x < 640; x += 4, src += 5) {

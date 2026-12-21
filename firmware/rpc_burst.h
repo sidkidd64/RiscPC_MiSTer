@@ -64,7 +64,7 @@ static __attribute__((noinline,noclone,hot)) unsigned rpc_burst(unsigned cycle)
 dispatch:
 #if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
     // A cold, short or untranslatable prefix should not exclude all hot
-    // callees from the rest of the 100-instruction timing slice.
+    // callees from the rest of the timing slice.
     if (!rpc_batch.no_native && arm.stm_writeback_at_end && limit-cycle>=2) {
         arm.reg[15] = r15;
         unsigned next = rpc_native(cycle);
@@ -413,5 +413,14 @@ stop:
 
 static inline unsigned rpc_execute(unsigned cycle)
 {
-    return rpc_batch.old_burst ? rpc_burst47(cycle) : rpc_burst(cycle);
+    if (rpc_batch.old_burst) return rpc_burst47(cycle);
+    unsigned end = rpc_burst(cycle);
+    // Only granted memory can be touched in a burst. On an early exit
+    // restore the midpoint BEFORE the scalar instruction, which may arm
+    // the keyboard, FDC or IDE through MMIO. No device-specific hooks.
+    if (cycle == 0 && rpc_batch.boundary == 200) {
+        if (end < 100) rpc_batch.boundary = 100;
+        else ++rpc_batch.quiet;
+    }
+    return end;
 }

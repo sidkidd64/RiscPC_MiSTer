@@ -4,6 +4,26 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.51 — Overscan text and faster SA-110 dispatch
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Update from v0.0.50
+
+Save your work, shut RISC OS down and wait for confirmation. Choose F12 → Stop desktop and wait for the test card. Back up the writable drive. On Windows, replace RiscPC.sh and riscpc-desktop in the root of the MiSTer SD card and merge Scripts/RiscPC_*.sh into Scripts/. Keep your ROM and disc images. The existing v0.0.50 FPGA still works and the card still reads V0.0.50. Check the v0.0.51 banner in games/RiscPC/RiscPC.log to identify the new ARM executable. Fresh installations also need _Computer/RiscPC.rbf from the full build and the setup in START-DE.txt.
+
+### Test it on a DE10-Nano
+
+1. Select Scripts → RiscPC_Start. Leave the settled 640×480, 256-colour desktop alone for at least 65 seconds. Shut down and stop as above, then select RiscPC_Result before starting another run. Save the last complete 30-second Desktop window including MIPS, input and ACK_fps. Repeat under load separately. Ten MIPS requires 300 million guest instructions in 30 seconds. The ROM-free benchmark and QEMU cannot establish the desktop rate.
+2. Turn down the speakers first. RiscPC_Overscan selects a multisync monitor, automatic pitch detection and double live gain on the normal boot drive. Try Demos.!Rev06_96. Inspect thin strokes in the Party time index, scroll the page and return to VGA. Save RiscPC-Overscan.log. The new 768×288/8 path shortens repeated palette indices to make space for narrow strokes. Six distinct neighbouring pixels still cannot fit into five output pixels. Other modes keep their existing scaler.
+3. For a comparison with your own Demos.hdf on read-only :5 use RiscPC_Demos. The older CPU path remains available through RiscPC_Burst. The normal audio mixer and guest clock rates are unchanged.
+
+### CPU and tests
+
+The A32 recompiler can track two successors at alternating branches, forward a register result, reuse valid condition flags and handle short forward skips inside a block. Linked RAM blocks still check the live instructions. The guest instruction counter excludes skipped words. Only live batches with idle devices may span both 100-step slices. An early exit restores the midpoint before a scalar access can start I/O. JIT interval reports these crossings as quiet. Pending input, IDE and floppy work retain the regular boundaries.
+
+The test suite compares guest registers, flags, memory and the last fetched instruction with the reference interpreter. It covers alternating targets, changed RAM code, alias mappings, IRQ and keyboard timing. The scanout tests cover all 768 positions of an isolated pixel and its inverse, the second VRAM page, both output buffers and packed modes.
+
 ## v0.0.50 — Original Icebird artwork, desktop speed, sound and overscan
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

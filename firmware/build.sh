@@ -35,6 +35,7 @@ if [ "$live" = 1 ]; then
     grep -Fq 'for (linecyc = 0; linecyc < 200; linecyc++)' src/arm.c
     sed -e '/^#include "arm_common.h"/a #include "rpc_cpu.h"' \
         -e '/^static const uint32_t \*pccache2;/a #include "rpc_burst47.h"\n#include "rpc_native.h"\n#include "rpc_burst.h"' \
+        -e '/for (linecyc = 0; linecyc < 200; linecyc++) {/i\    if (!rpc_batch.reference \&\& !rpc_batch.old_burst \&\& !rpc_batch.no_native \&\& !rpc_batch.trace \&\& !arm.event \&\& rpc_devices_idle()) rpc_batch.boundary = 200;' \
         -e '/for (linecyc = 0; linecyc < 200; linecyc++) {/a\        if (!rpc_batch.reference \&\& !arm.event \&\& (unsigned)linecyc < rpc_batch.boundary) { linecyc = rpc_execute(linecyc); if (linecyc == 200) break; }' \
         -e '/if (debugger_hook_active && debugger_instruction_hook(PC, opcode)) {/,/}/c\        rpc_instruction(PC, opcode, linecyc);' \
         -e '/if (debugger_hook_active) {/,/}/d' \
@@ -47,6 +48,7 @@ if [ "$live" = 1 ]; then
         -e 's/opcode = pccache2\[PC >> 2\];/opcode = pccache2[(PC >> 2) \& 255u];/' src/arm.c > fetch.c
     grep -Fq 'rpc_instruction(PC, opcode, linecyc);' fetch.c
     grep -Fq 'linecyc = rpc_execute(linecyc);' fetch.c
+    grep -Fq 'rpc_devices_idle()) rpc_batch.boundary = 200;' fetch.c
     grep -Fq 'rpc_batch_end();' fetch.c
     test "$(grep -Ec 'rpc_(read|write)(8|32)\(' fetch.c)" = 8
     grep -Fq 'if ((PC >> 10) != pccache)' fetch.c

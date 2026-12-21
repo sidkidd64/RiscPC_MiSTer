@@ -222,6 +222,69 @@ static void packed_demo(void)
     puts("PASS: packed 320x256 2/4bpp, every pixel pair, DMA wraps, cursor, 82176-byte cap and VGA return");
 }
 
+static void overscan_type(void)
+{
+    // Exercise each adjacency mask, including six different pens.
+    uint8_t src[768], row[640];
+    for (unsigned m=0;m<32;m++) {
+        uint8_t *s=src+m*6;
+        s[0]=17;
+        for (unsigned j=1;j<6;j++) s[j]=s[j-1]+((m>>(j-1)&1) ? 0 : 19);
+    }
+    for (unsigned x=192;x<768;x++) src[x]=src[x%192];
+    vidc_overscan_row(row,src);
+    for (unsigned i=0;i<128;i++) {
+        const uint8_t *s=src+i*6;
+        static const unsigned order[4]={2,3,1,4};
+        unsigned longest=0, drop=0;
+        for (unsigned j=0;j<4;j++) {
+            unsigned n=0;
+            for (unsigned k=0;k<6;k++) n+=s[k]==s[order[j]];
+            if (n>longest) { longest=n; drop=order[j]; }
+        }
+        for (unsigned j=0;j<5;j++) assert(row[5*i+j]==s[j+(j>=drop)]);
+    }
+
+    // Coder's Revenge, 768x288/8, second page at VIDINIT=02036000.
+    // Each run tests 128 stems in parallel. Change the background by
+    // row to catch vertical addressing errors, then invert the pattern.
+    uint32_t status[1024]={0,IB_ID};
+    struct hdmi_port p={.status=status,.vga={banks[0],banks[1]}};
+    setup();
+    display.raw[0x84]=128+768;
+    display.raw[0x94]=33+288;
+    display.raw[0xf0]=0xf0031060;
+    video_addr[1]=VRAM+0x6b800;
+    video_addr[3]=VRAM+0x36000;
+    cursor.addr=0;
+    uint8_t *v=(uint8_t *)video+0x36000;
+    for (unsigned phase=0;phase<12;phase++) {
+        unsigned column=phase%6, invert=phase>=6 ? 255 : 0;
+        for (unsigned y=0;y<288;y++)
+            for (unsigned x=0;x<768;x++)
+                v[y*768+x]=invert^(x%6==column ? 255 : y%255);
+        memcpy(ref,v,768*288);
+        ++display.writes;
+        uint8_t *pixels=scan_tick(&p);
+        assert(p.width==768 && p.height==288 && p.bpp==8 && p.scaled && !p.direct);
+        assert(!memcmp(ref,v,768*288));
+        for (unsigned y=0;y<480;y++) {
+            unsigned sy=(2*y+1)*288/960;
+            for (unsigned x=0;x<640;x++)
+                assert(pixels[y*640+x]==(invert^(x%5==column-(column>=3) ? 255 : sy%255)));
+        }
+        for (unsigned k=0;k<256;k++)
+            assert(banks[p.sent&1][76800+k]==vidc_rgb(display.palette[k]));
+        // An inferred pitch must produce the same result as real overscan.
+        display.raw[0x84]=128+640;
+        display.raw[0x94]=33+480;
+        assert(vidc_raster(out,768)==8 && !memcmp(out,pixels,sizeof out));
+        display.raw[0x84]=128+768;
+        display.raw[0x94]=33+288;
+    }
+    puts("PASS: 768x288/8 overscan, all 768 one-pixel stems and gaps, 32 patterns, both banks and all pens");
+}
+
 static void overscan(void)
 {
     uint32_t status[1024]={0,IB_ID};
@@ -359,6 +422,7 @@ int main(void)
     compare();
     modes();
     packed_demo();
+    overscan_type();
     overscan();
     detach();
     measure();

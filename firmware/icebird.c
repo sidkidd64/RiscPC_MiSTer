@@ -2630,6 +2630,17 @@ static __attribute__((cold,noinline)) void trace_instruction(uint32_t pc, uint32
 }
 
 #ifdef ICEBIRD_HDMI
+// This is the complete no-work case of tick_timers() in live mode.
+// Host input, real-time clock sync and PCM delivery happen between batches.
+// The bootstrap still runs both 100-step ticks, as does a pending device.
+int rpc_devices_idle(void)
+{
+    return rpc_realtime && rpc_pcm_live && !keyboard.ready_ticks && !keyboard.reply_ticks &&
+           !desktop.pending && (!desktop.started || desktop.cancelled || desktop.consumed >= DESKTOP_BYTES) &&
+           !rpc_hid.count && rpc_hid.index == rpc_hid.length && rpc_hid.release_next >= RPC_CODES &&
+           !fdc.ticks && !rpc_ide.busy;
+}
+
 // Only exceptional instructions need the tracer. Arm the next fetch from
 // debugger_exception_hook and retain tracing through the first SWI/FPA return.
 void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle)
@@ -2764,7 +2775,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.50 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.51 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2786,7 +2797,7 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.50 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.51 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no

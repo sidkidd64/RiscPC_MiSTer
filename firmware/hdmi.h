@@ -690,6 +690,7 @@ static int hdmi_run(int simulate, int chart)
     if (!simulate) port.seq = port.status[RPC_HEAD];
     struct rpc_window window = {0};
     unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
+    unsigned prior_quiet = rpc_batch.quiet;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
     while (!hdmi_stop) {
@@ -781,11 +782,12 @@ static int hdmi_run(int simulate, int chart)
             double ms = (double)(now-then);
             rpc_audio_stats(&pcm);
             if (rpc_batch.blocks)
-                printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u\n",
+                printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u quiet=%u\n",
                        rpc_batch.blocks-prior_blocks,rpc_batch.evictions-prior_evictions,
                        rpc_batch.modified-prior_modified,rpc_batch.guards-prior_guards,
                        rpc_batch.links-prior_links,
-                       rpc_batch.chains-prior_chains);
+                       rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet);
+            prior_quiet=rpc_batch.quiet;
             prior_blocks=rpc_batch.blocks;
             prior_evictions=rpc_batch.evictions;
             prior_modified=rpc_batch.modified;

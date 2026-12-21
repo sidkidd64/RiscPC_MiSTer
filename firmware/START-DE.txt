@@ -1,4 +1,4 @@
-RiscPC v0.0.50 für den MiSTer DE10-Nano
+RiscPC v0.0.51 für den MiSTer DE10-Nano
 Icebird Edition
 
 UPDATE UND START OHNE SSH
@@ -16,8 +16,9 @@ UPDATE UND START OHNE SSH
    riscpc-desktop         nach /media/fat/
    Scripts/RiscPC_*.sh    nach /media/fat/Scripts/
 
-   Diesmal auch RiscPC.rbf ersetzen und den Core neu laden. Die neue
-   Startkarte zeigt den Eisvogel mit Schriftzug und V0.0.50.
+   Die FPGA-Datei aus v0.0.50 kann bleiben. Beim kleinen Update
+   entfallen RiscPC.rbf und Setup. Auf der Startkarte steht weiterhin
+   V0.0.50. Im aktuellen RiscPC.log meldet sich der ARM-Teil als v0.0.51.
    Die Scripts mit dem bestehenden Ordner zusammenführen. Namen und
    Zeilenenden beibehalten. ROM und Platten unter games/RiscPC lassen.
    Vorhandene Installationen ab 0.0.46 brauchen kein neues Image.
@@ -96,10 +97,15 @@ ein schwarzes Zwischenbild bei abgeschaltetem Video setzt das Zeitfenster
 zurück. Auch ein Vollbildprogramm in 640 × 480 mit 256 Farben zählt mit.
 JIT interval zeigt neu übersetzte, verdrängte und veränderte Codeblöcke,
 Ausstiege bei Speicherprüfungen und Treffer bei Folgesprüngen.
+quiet zählt die Blöcke von 200 Schritten, in denen der Prozessor die
+Mitte ohne anstehende Gerätearbeit erreichen oder überschreiten konnte.
 
-Für Coders Revenge das neue Script RiscPC_Overscan wählen. Auf der
-Bootplatte Demos.!Rev06_96 öffnen. Überschrift, Text und die Rückkehr
-zum Desktop prüfen. Der Gast bekommt einen Multisync-Monitor gemeldet.
+Für Coders Revenge das Script RiscPC_Overscan wählen. Auf der
+Bootplatte Demos.!Rev06_96 öffnen. Im Index bei „Party time“ auf dünne
+Buchstaben achten, scrollen und zum Desktop zurückkehren. Bei 768 × 288
+in 256 Farben kürzt die Ausgabe bevorzugt Reihen gleicher Pixel. Wo alle
+sechs Nachbarpixel verschieden sind, passen weiterhin nur fünf ins Bild.
+Der Gast bekommt einen Multisync-Monitor gemeldet.
 Wenn ein breites Bild im VGA-Modus steckt, prüft das Script zusätzlich
 die Zeilenbreite. Der Core gibt weiter 640 × 480 über HDMI aus.
 Bei Fehlern bitte ein Foto und RiscPC-Overscan.log sichern. Wichtig

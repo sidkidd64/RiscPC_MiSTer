@@ -122,7 +122,7 @@ def exercise(src, root):
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.50    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.51    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:
@@ -206,7 +206,7 @@ def exercise(src, root):
     action('Stop')
     finish()
     assert 0<log.stat().st_size<=513*1024 and 500*1024<prev.stat().st_size<=513*1024
-    assert not list(temp.glob('riscpc50.*'))
+    assert not list(temp.glob('riscpc51.*'))
     print('PASS: no writes to non-FIFO targets, bounded logs, temporary files removed')
 
 if __name__ == '__main__':

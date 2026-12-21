@@ -11,7 +11,7 @@ static struct chain_state {
     uint32_t regs[17], pc, op, store;
 } baseline[WINDOWS];
 
-static void chain_trial(unsigned mode, unsigned scalar)
+static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
 {
     uint32_t *data=main_ram+2*MIB/4;
     for (unsigned i=0;i<0x20000/4;++i) data[i]=i*0x725ae1d;
@@ -24,7 +24,7 @@ static void chain_trial(unsigned mode, unsigned scalar)
     arm.reg[7]=START_B;
     arm.reg[8]=START_C;
     arm.reg[9]=START_A;
-    arm.reg[15]=START_A+8;
+    arm.reg[15]=START_A+8+(alternate ? 0x100 : 0);
     arm.reg[cpsr]|=0x30000000u | (mode&16 ? 0xc0 : 0x0c000000) | mode;
     rpc_batch.reference=scalar;
     unsigned before_links=rpc_batch.chains;
@@ -35,6 +35,8 @@ static void chain_trial(unsigned mode, unsigned scalar)
         }
         // Rewrite an instruction inside the likely successor via another VA.
         if (!(j%32)) rpc_write32(OTHER_B+4,0xe2933001+((j>>5)&7));
+        // Independently rewrite the odd tail of a seven-word successor.
+        if (!j || j%32==8) rpc_write32(OTHER_B+24,(j&32) ? 0xe1a0f009 : 0xe1a0f008);
         unsigned long long before=steps;
         if (arm_exec()!=200 || steps!=before+200 || arm.mode!=mode || arm.event)
             fatal("Chain boundary mode=%x window=%u\n",mode,j);
@@ -49,7 +51,7 @@ static void chain_trial(unsigned mode, unsigned scalar)
     if (arm.reg[4]<10000) fatal("Chain did not advance\n");
     if (scalar && rpc_batch.chains!=before_links) fatal("Scalar followed native chain\n");
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
-    if (!scalar && rpc_batch.chains-before_links<100)
+    if (!scalar && rpc_batch.chains-before_links<(alternate ? 24000u : 100u))
         fatal("Insufficient native links mode=%x\n",mode);
 #endif
 }
@@ -70,11 +72,30 @@ int main(void)
         0xe5853000, // STR r3,[r5]
         0xe2855044, // ADD r5,r5,#68
         0xe0055006, // AND r5,r5,r6
+        0xe0a00001, // ADC r0,r0,r1
         0xe1a0f008  // MOV pc,r8
     }, c[]={
         0xe2522001, // SUBS r2,r2,#1
         0xe0811003, // ADD r1,r1,r3
         0xe1a0f009  // MOV pc,r9
+    }, forked[]={
+        // A taken forward branch skips three instructions and rejoins
+        // before a predicated ADD. A later branch alternates between
+        // two different successors on every trip around the loop.
+        0xe2844001, // ADD r4,r4,#1
+        0xe3140001, // TST r4,#1
+        0x0a000002, // BEQ word 6
+        0xe0900001, // ADDS r0,r0,r1
+        0x20922001, // ADDSCS r2,r2,r1
+        0xe0277002, // EOR r7,r7,r2
+        0x20811001, // ADDCS r1,r1,r1
+        0xe0a33002, // ADC r3,r3,r2
+        0xe3140001, // TST r4,#1
+        0x0a000004, // BEQ word 15
+        0xe023300f, // EOR r3,r3,pc
+        0xeafffff3, // B word 0
+        [15]=0xe0433002,
+        0xeaffffee  // B word 0
     };
     image=calloc(1,ROM_WINDOW);
     main_ram=calloc(1,128*MIB);
@@ -90,6 +111,7 @@ int main(void)
     main_ram[START_B>>20]=main_ram[OTHER_B>>20]=(RAM+MIB)|0xc02;
     main_ram[RECORDS>>20]=(RAM+2*MIB)|0xc02;
     memcpy(image+0x100/4,a,sizeof a);
+    memcpy(image+0x200/4,forked,sizeof forked);
     memcpy(image+(MIB+0x300)/4,c,sizeof c);
     memcpy(main_ram+(MIB+0x100)/4,b,sizeof b);
     memcpy(main_ram+(3*MIB+0x300)/4,c,sizeof c);
@@ -101,12 +123,18 @@ int main(void)
     cp15_write(0xee030f10,1);
     cp15_write(0xee010f10,0x127d);
     const unsigned modes[]={USER,SUPERVISOR,0x10|USER,0x10|SUPERVISOR};
-    for (unsigned i=0;i<4;++i) {
-        chain_trial(modes[i],1);
-        chain_trial(modes[i],0);
-    }
-    printf("PASS: %u paired dispatch windows, late guards, alias and ROM remaps, chains=%u\n",
-           4*WINDOWS,rpc_batch.chains);
+    rpc_input_reset();
+    rpc_realtime=rpc_pcm_live=1;
+    for (unsigned i=0;i<4;++i)
+        for (unsigned j=0;j<2;++j) {
+            chain_trial(modes[i],1,j);
+            chain_trial(modes[i],0,j);
+        }
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+    if (!rpc_batch.quiet) fatal("No 200-instruction windows\n");
+#endif
+    printf("PASS: %u paired dispatch windows, alternating successors, late guards, alias and ROM remaps, chains=%u quiet=%u\n",
+           8*WINDOWS,rpc_batch.chains,rpc_batch.quiet);
     free(image); free(main_ram); free(video);
     return 0;
 }
