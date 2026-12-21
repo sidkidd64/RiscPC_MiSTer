@@ -1,0 +1,15 @@
+name: RiscPC editor compatibility inventory
+on:
+  push:
+    paths: ['editor_inventory.py', '.github/workflows/editor-inventory.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: PYTHONPATH=firmware python3 -B editor_inventory.py
