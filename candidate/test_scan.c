@@ -171,6 +171,57 @@ static void modes(void)
     puts("PASS: live mode changes, all depths, two DMA sources, blank and desktop recovery");
 }
 
+static void packed_demo(void)
+{
+    static uint32_t packed[2][IB_WORDS];
+    uint32_t status[1024]={0,IB_ID};
+    struct hdmi_port p={.status=status,.vga={banks[0],banks[1]},
+                        .slot={packed[0],packed[1]}};
+    setup();
+    cursor.addr=0;
+    display.raw[0x84]=128+320;
+    display.raw[0x94]=33+256;
+    for (unsigned f=1;f<=2;f++) {
+        unsigned bpp=1u<<f, mask=(1u<<bpp)-1, bytes=320*256*bpp/8;
+        display.raw[0xe0]=0xe000141c | (f<<5);
+        for (unsigned k=0;k<4;k++) {
+            // Actual linear demo layout, mirrored VRAM, then split VRAM and DRAM.
+            unsigned base=k==3 ? RAM : VRAM, bias=k==1 ? 2*MIB-32 : 0;
+            unsigned span=k==0 ? 640*480 : bytes, at=k<2 ? 0 : span-16;
+            uint8_t *mem=(uint8_t *)(k==3 ? main_ram : video);
+            video_ctrl=k==3 ? 0x20 : 0x78;
+            video_addr[2]=base+bias;
+            video_addr[3]=base+bias+at;
+            video_addr[1]=base+bias+span-vidc_transfer(base);
+            for (unsigned i=0;i<bytes;i++) mem[(bias+(at+i)%span)%(2*MIB)]=mix();
+            ++display.writes;
+            unsigned long long before=p.bytes;
+            scan_tick(&p);
+            assert(p.transport==IB_MODE && !p.direct && p.bpp==bpp && p.width==320 && p.height==256);
+            assert(p.bytes-before<=IB_WORDS*4);
+            uint8_t *pix=(uint8_t *)packed[p.sent&1];
+            for (unsigned x=0;x<320*256;x++) {
+                unsigned pos=(bias+(at+x*bpp/8)%span)%(2*MIB);
+                unsigned index=(mem[pos]>>((x*bpp)&7))&mask;
+                assert(pix[x]==index*17);
+            }
+            for (unsigned i=0;i<=mask;i++)
+                assert(packed[p.sent&1][20480+i]==vidc_rgb(display.palette[i]));
+        }
+        uint8_t shape[16]={0};
+        shape[8]=4; // pen 1 clipped to the top left
+        display.palette[3]=display.raw[0x50]=0x500000ff;
+        assert(vidc_packed320(out,(struct cursor_view){shape,-1,-1,2})==bpp);
+        assert((out[0]&255)==(f==1 ? 0xdd : 0x33));
+        video_addr[1]-=16;
+        assert(!vidc_packed320(out,(struct cursor_view){0}));
+    }
+    setup();
+    ++display.writes;
+    assert(vidc_vga(ref)==8 && !memcmp(scan_tick(&p),ref,sizeof ref));
+    puts("PASS: packed 320x256 2/4bpp, every pixel pair, DMA wraps, cursor, 82176-byte cap and VGA return");
+}
+
 static void overscan(void)
 {
     uint32_t status[1024]={0,IB_ID};
@@ -214,6 +265,29 @@ static void overscan(void)
                 scan_tick(&p);
                 assert(!p.pitch);
             }
+        }
+        if (w==640) {
+            // Alternating lines of a gradient can even favour a VGA pitch.
+            // Two identical pages with enough detail still provide evidence.
+            for (unsigned i=0;i<pitch*288;i++)
+                v[i]=(i%640)/4+(i/1280)%32;
+            memcpy(v+pitch*288,v,640*480-pitch*288);
+            ++display.writes;
+            for (unsigned t=0;t<3;t++) { p.probe_ms=0; scan_tick(&p); }
+            assert(p.pitch==pitch && p.height==288 && p.scaled && !p.direct);
+            // Once the duplicated page is gone, retain native scanout.
+            memset(v+pitch*288,0,640*480-pitch*288);
+            ++display.writes;
+            p.probe_ms=0;
+            scan_tick(&p);
+            assert(!p.pitch && p.width==w);
+            // Two copies of the same low-colour checker are insufficient
+            // evidence when neighbours favour the VGA pitch.
+            for (unsigned i=0;i<640*480;i++) v[i]=((i%640)/4+(i/1280)%32)&1;
+            memcpy(v+pitch*288,v,640*480-pitch*288);
+            ++display.writes;
+            for (unsigned t=0;t<3;t++) { p.probe_ms=0; scan_tick(&p); }
+            assert(!p.pitch);
         }
         // Never allow a 384 x 288 expansion beyond a 320 x 240 ring.
         if (w==320) {
@@ -284,6 +358,7 @@ int main(void)
     assert(video && main_ram);
     compare();
     modes();
+    packed_demo();
     overscan();
     detach();
     measure();

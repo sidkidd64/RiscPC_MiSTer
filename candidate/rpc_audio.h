@@ -246,6 +246,11 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
     unsigned long long dt = tick - a->tick;
     if (dt < 250) return;
     a->tick = tick;
+    // Long rendering or scheduler stalls advance the FPGA clock without
+    // running the guest mixer. The same bytes across a stall therefore
+    // cannot certify a stable bank. Require fresh observations after it,
+    // keeping the original arm time so the 40 ms deadline still applies.
+    if (rpc_realtime && a->hold && dt >= 4000) a->stable = tick;
     // At 2 MHz each group of 125 ticks produces exactly three frames.
     // A redraw can take longer than 10 ms. Refill up to 20 ms live
     // (960 frames, below the FPGA prefill) or 10 ms during !Boot.

@@ -208,6 +208,67 @@ static void stream(enum scenario which)
     }
 }
 
+// Exercise 208-frame DMA banks at the two observed demo rates. Paused
+// HPS time must advance the transport, but no guest stores occur during
+// the pause. Resume the SVC mixer one tick after the stall. The first
+// 48 kHz frame of a corrupted bank will contain the packed staging bytes.
+static void demo_rate(unsigned hz, unsigned divider, int paused)
+{
+    static uint32_t reference[SONG_SAMPLES];
+    uint32_t ring[PCM_FRAMES]={0}, status[PCM_CONTROL+1]={0};
+    struct rpc_audio a;
+    unsigned read=0, issued=0, diff=0, remaining=0, stall=0, pauses=0;
+    uint32_t *dst=NULL, bank[BANK_FRAMES];
+    memset(&sd0,0,sizeof sd0);
+    memset(&bank_dma,0,sizeof bank_dma);
+    bank_dma.mask = IOMD_IRQDMA_SOUND_0;
+    rpc_pcm_live = rpc_realtime = 1;
+    arm.mode = SUPERVISOR;
+    sd0.logs = 36;
+    video_write(0x03400000,0xb0000000|divider);
+    video_write(0x03400000,0xb1000003);
+    assert(sd0.hz==hz);
+    rpc_audio_start(&a,ring,status,0);
+    sound_io(0x190,1,0xb0);
+    for (unsigned t=1;t<=SONG_MS*TICKS_PER_MS;++t) {
+        if (stall) {
+            t+=stall-1;
+            stall=0;
+        } else if (dst) {
+            unsigned next=--remaining*BANK_FRAMES/24;
+            memcpy(dst+next,bank+next,(BANK_FRAMES-next)*sizeof(uint32_t));
+            if (!remaining) dst=NULL;
+        } else if (sd0.status & IOMD_DMA_STATUS_INTERRUPT) {
+            unsigned b=sd0.status&IOMD_DMA_STATUS_BUFFER;
+            unsigned base=0x6000+b*4096;
+            sound_io(0x180+8*b,1,RAM+base);
+            sound_io(0x184+8*b,1,BANK_FRAMES*4-16);
+            for (unsigned i=0;i<BANK_FRAMES;++i) {
+                unsigned pos=issued*BANK_FRAMES+i;
+                bank[i]=((pos*37u&0xffff)<<16)|(1+pos%16384);
+            }
+            if (paused && issued%23==12 && t<SONG_MS*TICKS_PER_MS-2000) {
+                dst=main_ram+base/4;
+                memset(dst,0x71,sizeof bank);
+                remaining=24;
+                stall=(10+5*(pauses++%3))*TICKS_PER_MS;
+            } else memcpy(main_ram+base/4,bank,sizeof bank);
+            ++issued;
+        }
+        rpc_audio_tick(&a,t*(2000ull/TICKS_PER_MS));
+        assert(a.written-read<=PCM_FRAMES && a.written<=SONG_SAMPLES);
+        for (;read<a.written;++read) {
+            uint32_t v=ring[read&(PCM_FRAMES-1)];
+            if (!paused) reference[read]=v;
+            else diff+=v!=reference[read];
+        }
+    }
+    printf("Demo Hz=%u bank=%u pauses=%u changed=%u frames=%u missed=%llu gaps=%u different=%u\n",
+           hz,BANK_FRAMES,pauses,a.changed,read,a.stalled,a.gaps,diff);
+    assert(issued>450 && read==SONG_SAMPLES && (!paused || pauses>16));
+    assert(a.changed==pauses && !diff && !a.stalled && !a.gaps && !a.dropped && !a.forced);
+}
+
 // The guest cannot always keep up. Force an unrecoverable gap, verify
 // both ramps and check that diagnostics still report the missed time.
 static void underrun(void)
@@ -328,6 +389,8 @@ int main(void)
     }
     for (unsigned i=DIRECT; i<=SVC_MIX; ++i) stream(i);
     puts("PASS: SD0 stereo stream, 480 banks, masked IRQ, slow conversion and host pauses");
+    for (int paused=0;paused<=1;++paused) demo_rate(31250,6,paused);
+    for (int paused=0;paused<=1;++paused) demo_rate(17857,12,paused);
     underrun();
     gain_test();
     free(main_ram);
