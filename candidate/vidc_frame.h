@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Included by icebird.c after the VIDC20 and cursor definitions.
+// Both transports use 32-bit little-endian 0x00RRGGBB palette entries.
+static uint32_t vidc_rgb(uint32_t v)
+{
+    return ((v & 255) << 16) | (v & 0xff00) | ((v >> 16) & 255);
+}
+
+static unsigned vidc_nearest(const uint32_t *palette, unsigned count, uint32_t colour)
+{
+    unsigned best = 0, distance = 3*255*255 + 1;
+    for (unsigned i = 0; i < count; ++i) {
+        int r = (int)(palette[i] >> 16) - (int)(colour >> 16);
+        int g = (int)((palette[i] >> 8) & 255) - (int)((colour >> 8) & 255);
+        int b = (int)(palette[i] & 255) - (int)(colour & 255);
+        unsigned d = r*r + g*g + b*b;
+        if (!d) return i;
+        if (d < distance) { distance = d; best = i; }
+    }
+    return best;
+}
+
+// Sample the guest state between CPU batches. Never issue guest reads, change
+// guest memory or advance the DMA pointers. Both host and link are little-endian.
+static int vidc_frame(uint32_t out[20544])
+{
+    unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
+    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || format > 2 ||
+        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
+        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 256)
+        return 0;
+    unsigned bpp = 1u << format, bytes = 640*256/8 * bpp;
+    unsigned init = video_addr[3] & 0x1fffffffu, offset = init & (2*MIB-1);
+    unsigned end = video_addr[1];
+    if (init - VRAM >= 16*MIB || end - VRAM >= 16*MIB ||
+        offset + bytes > 2*MIB || init + bytes > end + 2048) return 0;
+    const uint8_t *src = (const uint8_t *)video + offset;
+    uint8_t *pixels = (uint8_t *)out;
+    uint32_t *palette = out + 20480;
+    memset(palette, 0, 256);
+    for (unsigned i = 0; i < (1u << bpp); ++i)
+        palette[i] = vidc_rgb(display.palette[i]);
+
+    if (bpp == 1) {
+        // One source byte becomes eight low-nibble-first indices.
+        static uint32_t expand[256];
+        if (!expand[255]) {
+            for (unsigned v = 0; v < 256; ++v)
+                for (unsigned bit = 0; bit < 8; ++bit)
+                    expand[v] |= ((v >> bit) & 1u) << (bit * 4);
+        }
+        for (unsigned i = 0; i < bytes; ++i) out[i] = expand[src[i]];
+    } else if (bpp == 2) {
+        for (unsigned i = 0; i < bytes; ++i) {
+            unsigned v = src[i];
+            pixels[2*i]   = (v & 3) | ((v & 12) << 2);
+            pixels[2*i+1] = ((v >> 4) & 3) | ((v >> 2) & 0x30);
+        }
+    } else {
+        memcpy(pixels, src, bytes);
+    }
+
+    struct cursor_view p = cursor_view();
+    if (!p.shape) return bpp;
+    // At 4 bpp all 16 entries belong to the desktop. Approximate the three
+    // pointer colours in that case without recolouring any desktop pixels.
+    unsigned map[4] = {0,13,14,15};
+    for (unsigned i = 1; i <= 3; ++i) {
+        uint32_t rgb = vidc_rgb(display.raw[0x40 + i*16]);
+        if (bpp == 4) map[i] = vidc_nearest(palette, 16, rgb);
+        else palette[map[i]] = rgb;
+    }
+    for (int y = 0; y < 256; ++y) {
+        int line = y - p.y;
+        if (line < 0 || line >= p.height) continue;
+        const uint8_t *shape = p.shape + 8*line;
+        for (unsigned x = 0; x < 32; ++x) {
+            unsigned dest = (unsigned)p.x + x;
+            unsigned idx = (shape[x/4] >> (2*(x%4))) & 3;
+            if (!idx || dest >= 640) continue;
+            unsigned pos = 320*y + dest/2, shift = 4*(dest & 1);
+            pixels[pos] = (pixels[pos] & ~(15u << shift)) | (map[idx] << shift);
+        }
+    }
+    return bpp;
+}
+
+// Standalone fixture for QEMU and the DDR simulation. Leave an indexed frame
+// ready for export. The self-test process never opens a ROM or /dev/mem.
+static int vidc_frame_selftest(void)
+{
+    uint32_t out[20544];
+    uint32_t *palette = out + 20480;
+    uint8_t *src = (uint8_t *)video + 0x1000;
+    display.bounds = 15;
+    display.raw[0x83] = 242; display.raw[0x84] = 882;
+    display.raw[0x93] = 37;  display.raw[0x94] = 293;
+    display.raw[0xe0] = 0xe0001414;
+    video_ctrl = 0x78;
+    video_addr[1] = VRAM + 0x1000 + 81920 - 2048;
+    video_addr[2] = video_addr[3] = VRAM + 0x1000;
+    if (vidc_frame(out) != 1) return 1;
+    display.raw[0x94]--;
+    if (vidc_frame(out)) return 1;
+    display.raw[0x94]++;
+    video_addr[3] = VRAM + 2*MIB - 16;
+    video_addr[1] = VRAM + 2*MIB;
+    if (vidc_frame(out)) return 1;
+    video_addr[3] = VRAM + 0x1000;
+    video_addr[1] = video_addr[3] + 81920 - 2048;
+    display.raw[0xe0] = 0xe0001434;
+    src[0] = 0xe4; src[1] = 0x1b;
+    if (vidc_frame(out) != 2 || out[0] != 0x01233210) return 1;
+    display.raw[0xe0] = 0xe0001454;
+    if (vidc_frame(out) != 4 || (out[0] & 0xffff) != 0x1be4) return 1;
+
+    display.raw[0xe0] = 0xe0001414;
+    display.palette[0] = 0x341208;
+    display.palette[1] = 0x85e2fc;
+    video_addr[1] = video_addr[3] + 20480 - 2048;
+    for (unsigned y = 0; y < 256; ++y)
+        for (unsigned x = 0; x < 80; ++x)
+            src[y*80+x] = (uint8_t)(x*17 + y*53);
+    cursor.addr = RAM + 0x3800;
+    display.raw[0x86] = 241; // origin (-1,-1)
+    display.raw[0x96] = 36; display.raw[0x97] = 39;
+    display.raw[0x50] = 0x500000ff;
+    display.raw[0x60] = 0x6000ff00;
+    display.raw[0x70] = 0x70ff0000;
+    uint8_t *shape = (uint8_t *)main_ram + 0x3800;
+    memset(shape, 0, 24);
+    shape[0] = 0xff; shape[8] = 0xe7; // clipped 3, then 1, 2, 3
+    if (vidc_frame(out) != 1 || out[0] != 0xfed ||
+        palette[0] != 0x081234 || palette[1] != 0xfce285 ||
+        palette[13] != 0xff0000 || palette[14] != 0xff00 ||
+        palette[15] != 0xff) return 1;
+    for (unsigned i = 16; i < 64; ++i) if (palette[i]) return 1;
+    for (unsigned i = 3; i < 640*256; ++i)
+        if (((out[i/8] >> (4*(i%8))) & 15) != ((src[i/8] >> (i%8)) & 1))
+            return 1;
+    return 0;
+}
+
+// The display may span the end of the DMA ring and the end of physical
+// VRAM independently. A single scan must fit in the 2 MiB backing store.
+static int vidc_dma_valid(unsigned bytes, uint32_t addr, uint32_t start, uint32_t end)
+{
+    if (bytes > 2*MIB || addr < VRAM || end < VRAM + 2048 ||
+        end > VRAM + 16*MIB || addr >= end) return 0;
+    return bytes <= end - addr ||
+           (start - VRAM < 16*MIB && start <= addr && bytes <= end - start);
+}
+
+// A cursor can change shape or pens even with an unchanged pixel plane.
+static void vidc_composite(uint32_t *out, struct cursor_view p)
+{
+    uint32_t *palette = out + 76800;
+    for (unsigned i = 0; i < 256; ++i)
+        palette[i] = vidc_rgb(display.palette[i]);
+
+    // The pointer is a separate two-bit sprite. Match only the three
+    // non-transparent pens and never repurpose a guest palette entry.
+    if (!p.shape) return;
+    uint8_t *pixels = (uint8_t *)out;
+    unsigned map[4] = {0};
+    for (unsigned i = 1; i <= 3; ++i)
+        map[i] = vidc_nearest(palette, 256, vidc_rgb(display.raw[0x40 + i*16]));
+    int first = p.y < 0 ? 0 : p.y, last = p.y + p.height;
+    if (last > 480) last = 480;
+    for (int y = first; y < last; ++y) {
+        const uint8_t *shape = p.shape + 8*(y-p.y);
+        for (unsigned x = 0; x < 32; ++x) {
+            unsigned dest = (unsigned)p.x + x;
+            unsigned idx = (shape[x/4] >> (2*(x%4))) & 3;
+            if (idx && dest < 640) pixels[640*y+dest] = map[idx];
+        }
+    }
+}
+
+// Native 640x480 transport: 307200 byte indices, then the full 1 KiB palette.
+// VIDC20's bottom byte is red. At 8 bpp each VRAM byte is already the
+// correct palette index, including any tints programmed by RISC OS.
+static int vidc_vga(uint32_t out[77056])
+{
+    unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
+    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || format > 3 ||
+        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
+        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 480)
+        return 0;
+
+    // VRAM DMA starts at VIDINIT, wrapping at VIDEND + one 2 KiB transfer
+    // to VIDSTART. Also split at physical 2 MiB mirror boundaries.
+    unsigned bpp = 1u << format, remaining = 640*480/8 * bpp;
+    uint32_t addr = video_addr[3] & 0x1fffffffu;
+    uint32_t start = video_addr[2], end = video_addr[1] + 2048;
+    if (!vidc_dma_valid(remaining,addr,start,end)) return 0;
+
+    uint8_t *pixels = (uint8_t *)out, *dst = pixels;
+    while (remaining) {
+        unsigned offset = (addr - VRAM) & (2*MIB-1);
+        unsigned n = end - addr;
+        if (n > remaining) n = remaining;
+        if (n > 2*MIB - offset) n = 2*MIB - offset;
+        const uint8_t *src = (const uint8_t *)video + offset;
+        if (bpp == 8) {
+            memcpy(dst, src, n);
+            dst += n;
+        } else {
+            unsigned mask = (1u << bpp) - 1;
+            for (unsigned i = 0; i < n; ++i)
+                for (unsigned shift = 0; shift < 8; shift += bpp)
+                    *dst++ = (src[i] >> shift) & mask;
+        }
+        remaining -= n;
+        addr += n;
+        if (addr == end) addr = start;
+    }
+    vidc_composite(out,cursor_view());
+    return bpp;
+}
+
+// For scaled scanout, skip unsampled rows and copy only split rows.
+static const uint8_t *vidc_row(uint32_t addr, uint32_t start, uint32_t end,
+                               unsigned bytes, uint8_t *scratch)
+{
+    if (addr >= end) addr = start + (addr - end);
+    unsigned copied = 0;
+    while (copied < bytes) {
+        unsigned off = (addr - VRAM) & (2*MIB - 1);
+        unsigned n = 2*MIB - off;
+        if (n > end - addr) n = end - addr;
+        const uint8_t *src = (const uint8_t *)video + off;
+        if (!copied && n >= bytes) return src;
+        if (n > bytes - copied) n = bytes - copied;
+        memcpy(scratch + copied,src,n);
+        copied += n;
+        addr += n;
+        if (addr == end) addr = start;
+    }
+    return scratch;
+}
+
+// Alternate RISC OS modes use the existing 640x480 indexed transport.
+// Return the guest depth. Sample both planes at the same pixel centres,
+// leaving the guest mode, palette, cursor coordinates and VRAM untouched.
+static int vidc_scaled(uint32_t out[77056])
+{
+    unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
+    unsigned w = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
+    unsigned h = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
+    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || format > 5 ||
+        w < 128 || w > 2048 || h < 96 || h > 2048) return 0;
+    unsigned bpp = 1u << format, stride = w*bpp/8;
+    uint32_t init = video_addr[3] & 0x1fffffffu;
+    uint32_t start = video_addr[2], end = video_addr[1] + 2048;
+    if ((w*bpp & 7) || !vidc_dma_valid(stride*h,init,start,end)) return 0;
+
+    uint8_t r[256], g[256], b[256];
+    uint32_t *palette = out + 76800;
+    for (unsigned i = 0; i < 256; ++i) {
+        if (bpp <= 8) palette[i] = vidc_rgb(display.palette[i]);
+        else {
+            // VIDC20 component LUTs followed by RGB332 quantisation.
+            r[i] = display.palette[i] & 0xe0;
+            g[i] = (display.palette[i] >> 11) & 0x1c;
+            b[i] = (display.palette[i] >> 22) & 3;
+            palette[i] = ((i >> 5)*255/7 << 16) | (((i >> 2) & 7)*255/7 << 8) | ((i & 3)*85);
+        }
+    }
+    struct cursor_view p = cursor_view();
+    unsigned pens[4] = {0,253,254,255};
+    if (p.shape) {
+        for (unsigned i = 1; i < 4; ++i) {
+            uint32_t rgb = vidc_rgb(display.raw[0x40 + i*16]);
+            if (bpp < 8) palette[pens[i]] = rgb;
+            else pens[i] = vidc_nearest(palette,256,rgb);
+        }
+    }
+
+    uint16_t sx[640];
+    for (unsigned x = 0; x < 640; ++x) sx[x] = ((2*x+1)*w)/1280;
+    uint8_t scratch[2048*4], *dst = (uint8_t *)out;
+    for (int y = 0; y < 480; ++y, dst += 640) {
+        int sy = ((2*y+1)*h)/960;
+        const uint8_t *src = vidc_row(init + sy*stride,start,end,stride,scratch);
+        if (bpp == 8 && w == 800) {
+            // UniBoot's 800x600 mode. Each five source pixels contribute
+            // two adjacent pairs, avoiding a gather per destination pixel.
+            for (unsigned x = 0; x < 640; x += 4, src += 5) {
+                memcpy(dst+x,src,2);
+                memcpy(dst+x+2,src+3,2);
+            }
+        } else if (bpp == 8 && w == 640) {
+            memcpy(dst,src,640);
+        } else if (bpp == 8) {
+            for (unsigned x = 0; x < 640; ++x) dst[x] = src[sx[x]];
+        } else if (bpp < 8) {
+            unsigned mask = (1u << bpp) - 1;
+            for (unsigned x = 0; x < 640; ++x) {
+                unsigned bit = sx[x]*bpp;
+                dst[x] = (src[bit/8] >> (bit & 7)) & mask;
+            }
+        } else if (bpp == 16) {
+            // VIDC20 uses overlapping component indices [7:0], [11:4], [15:8].
+            for (unsigned x = 0; x < 640; ++x) {
+                const uint8_t *v = src + 2*sx[x];
+                dst[x] = r[v[0]] | g[(v[0] >> 4) | ((v[1] & 15) << 4)] | b[v[1]];
+            }
+        } else {
+            for (unsigned x = 0; x < 640; ++x) {
+                const uint8_t *v = src + 4*sx[x];
+                dst[x] = r[v[0]] | g[v[1]] | b[v[2]];
+            }
+        }
+        if (p.shape && sy >= p.y && sy - p.y < p.height) {
+            const uint8_t *shape = p.shape + 8*(sy - p.y);
+            for (unsigned x = 0; x < 640; ++x) {
+                unsigned dx = sx[x] - p.x;
+                if (dx >= 32) continue;
+                unsigned pen = (shape[dx/4] >> (2*(dx & 3))) & 3;
+                if (pen) dst[x] = pens[pen];
+            }
+        }
+    }
+    return bpp;
+}
+
+static int vidc_scaled_selftest(uint32_t out[77056])
+{
+    uint8_t *src = (uint8_t *)video, *dst = (uint8_t *)out;
+    display.bounds = 15;
+    video_ctrl = 0x78;
+    cursor.addr = 0;
+    display.raw[0x83] = 128; display.raw[0x84] = 128+800;
+    display.raw[0x93] = 33; display.raw[0x94] = 33+600;
+    display.raw[0xe0] = 0xe0001474;
+    // Both the DMA ring and physical VRAM wrap inside the first row.
+    video_addr[2] = VRAM + 2*MIB - 32;
+    video_addr[3] = video_addr[2] + 800*600 - 16;
+    video_addr[1] = video_addr[2] + 800*600 - 2048;
+    for (unsigned i = 0; i < 800*600; ++i) {
+        unsigned off = (i + 800*600 - 16) % (800*600);
+        src[(off - 32) & (2*MIB-1)] = i*17 + i/800;
+    }
+    display.palette[36] = 0x563412;
+    if (vidc_vga(out) || vidc_frame(out) || vidc_scaled(out) != 8 ||
+        out[76800+36] != 0x123456) return 1;
+    for (unsigned i = 0; i < 640*480; ++i) {
+        unsigned x = i%640, y = i/640;
+        unsigned sx = x + (x+2)/4, sy = y + (y+2)/4;
+        if (dst[i] != (uint8_t)((sy*800 + sx)*17 + sy)) return 1;
+    }
+    video_addr[1] -= 16;
+    if (vidc_scaled(out)) return 1;
+    video_addr[2] = video_addr[3] = VRAM;
+    video_addr[1] = VRAM + 2*MIB - 2048;
+
+    // At 1024x768, five output samples span eight source pixels.
+    display.raw[0x84] = 128+1024; display.raw[0x94] = 33+768;
+    for (unsigned i = 0; i < 1024*768; ++i) src[i] = (i ^ (i/1024));
+    if (vidc_scaled(out) != 8) return 1;
+    static const unsigned offsets[] = {0,2,4,5,7};
+    for (unsigned i = 0; i < 640*480; ++i) {
+        unsigned x = i%640, y = i/640;
+        unsigned sx = (x/5)*8 + offsets[x%5], sy = (y/5)*8 + offsets[y%5];
+        if (dst[i] != (uint8_t)(sx ^ sy)) return 1;
+    }
+
+    // Packed 4bpp, cursor origin (-1,-1) and a transparent neighbour.
+    display.raw[0xe0] = 0xe0001454;
+    cursor.addr = RAM + 0x3800;
+    display.raw[0x86] = 127;
+    display.raw[0x96] = 32; display.raw[0x97] = 34;
+    display.raw[0x50] = 0x500000ff;
+    uint8_t *shape = (uint8_t *)main_ram + 0x3800;
+    memset(shape,0,16);
+    shape[8] = 4;
+    src[0] = 0x12; src[1] = 0xab;
+    if (vidc_scaled(out) != 4 || dst[0] != 253 || out[76800+253] != 0xff0000 ||
+        dst[1] != 11 || src[0] != 0x12) return 1;
+    cursor.addr = 0;
+    display.raw[0x84] = 128+640; display.raw[0x94] = 33+256;
+    display.raw[0xe0] = 0xe0001474;
+    if (vidc_scaled(out) != 8 || dst[0] != 0x12 || dst[640] != 0x12) return 1;
+    display.raw[0x94] = 33+480;
+    display.raw[0xe0] = 0xe0001494;
+    display.palette[0x12] = 0xe0; display.palette[0xb1] = 0x8000;
+    display.palette[0xab] = 0x800000;
+    if (vidc_scaled(out) != 16 || dst[0] != 0xf2 || out[76800+255] != 0xffffff) return 1;
+    display.raw[0xe0] = 0xe00014b4;
+    src[1] = 0xb1; src[2] = 0xab; src[3] = 0xff;
+    if (vidc_scaled(out) != 32 || dst[0] != 0xf2) return 1;
+    video_ctrl = 0;
+    if (vidc_scaled(out)) return 1;
+    video_ctrl = 0x78;
+    display.raw[0x84] = 128+2048;
+    if (vidc_scaled(out)) return 1;
+    display.raw[0x84] = 126;
+    return vidc_scaled(out) != 0;
+}
+
+// Exercise both wrap points and all 256 palette entries. Leave a synthetic
+// RGB332 colour chart for the RTL scanout test, independent of any OS ROM.
+static int vidc_vga_selftest(void)
+{
+    uint32_t out[77056];
+    if (vidc_scaled_selftest(out)) return 1;
+    uint8_t *src = (uint8_t *)video, *pixels = (uint8_t *)out;
+    display.bounds = 15;
+    display.raw[0x83] = 128; display.raw[0x84] = 768;
+    display.raw[0x93] = 33; display.raw[0x94] = 513;
+    display.raw[0xe0] = 0xe0001474;
+    video_ctrl = 0x78;
+    cursor.addr = 0;
+    video_addr[2] = video_addr[3] = VRAM;
+    video_addr[1] = VRAM + 640*480 - 2048;
+    display.raw[0x94]--;
+    if (vidc_vga(out)) return 1;
+    display.raw[0x94]++;
+    video_addr[1] -= 16;
+    if (vidc_vga(out)) return 1;
+    video_addr[1] += 16;
+    video_addr[3] = VRAM + 640*480 - 16;
+    src[640*480-1] = 72; src[0] = 73;
+    if (vidc_vga(out) != 8 || pixels[15] != 72 || pixels[16] != 73) return 1;
+    video_addr[2] = video_addr[3] = VRAM + 2*MIB - 16;
+    video_addr[1] = video_addr[2] + 640*480 - 2048;
+    src[2*MIB-1] = 74;
+    if (vidc_vga(out) != 8 || pixels[15] != 74 || pixels[16] != 73) return 1;
+
+    video_addr[2] = video_addr[3] = VRAM;
+    video_addr[1] = VRAM + 640*480 - 2048;
+    for (unsigned i = 0; i < 256; ++i) {
+        unsigned r = (i >> 5)*255/7, g = ((i >> 2) & 7)*255/7, b = (i & 3)*85;
+        display.palette[i] = r | (g << 8) | (b << 16);
+    }
+    for (unsigned y = 0; y < 480; ++y)
+        for (unsigned x = 0; x < 640; ++x)
+            src[y*640+x] = (y/30)*16 + x/40;
+    cursor.addr = RAM + 0x3800;
+    display.raw[0x86] = 127; // clip left and bottom
+    display.raw[0x96] = 512; display.raw[0x97] = 514;
+    display.raw[0x50] = 0x500000fe;
+    display.raw[0x60] = 0x6000ff00;
+    display.raw[0x70] = 0x70ff0000;
+    uint8_t *shape = (uint8_t *)main_ram + 0x3800;
+    memset(shape, 0, 16);
+    shape[0] = 0xe7;
+    if (vidc_vga(out) != 8 || pixels[479*640] != 224 || pixels[479*640+1] != 28 ||
+        pixels[479*640+2] != 3 || pixels[479*640+3] != 240 ||
+        src[479*640] != 240) return 1;
+    cursor.addr = 0;
+    if (vidc_vga(out) != 8 || memcmp(src, pixels, 640*480)) return 1;
+    for (unsigned i = 0; i < 256; ++i) {
+        unsigned expected = ((i >> 5)*255/7 << 16) | (((i >> 2) & 7)*255/7 << 8) | ((i & 3)*85);
+        if (out[76800+i] != expected) return 1;
+    }
+    return 0;
+}

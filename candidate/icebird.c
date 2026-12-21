@@ -262,11 +262,19 @@ static unsigned long long empty_reads, empty_writes, vram_writes, zero_stores;
 // One bit per physical VRAM byte. Mirrors share the same coverage.
 static uint8_t touched[2 * MIB / 8];
 static unsigned byte_stores, last_store_pc;
+#ifdef ICEBIRD_HDMI
+// One byte per physical 1 KiB page. Both byte and aligned word stores
+// always touch exactly one page, even through a VRAM mirror.
+static uint8_t vram_dirty[2 * MIB / 1024];
+#endif
 static void track_vram(uint32_t a, uint32_t value, unsigned width)
 {
     if (a - VRAM >= 16 * MIB) return;
     unsigned off = (a - VRAM) & (2 * MIB - 1);
     if (width == 4) off &= ~3u;
+#ifdef ICEBIRD_HDMI
+    vram_dirty[off >> 10] = 1;
+#endif
     touched[off >> 3] |= ((1u << width) - 1) << (off & 7);
     ++vram_writes;
     zero_stores += value == 0;
@@ -2641,6 +2649,7 @@ static void load_rom(const char *path)
 #include "rpc_boot.h"
 #include "rpc_upgrade.h"
 #include "rpc_speed.h"
+#include "rpc_menu.h"
 #include "test_mmu.h"
 #include "test_ide.h"
 #endif
@@ -2656,6 +2665,7 @@ int main(int argc, char **argv)
         0xeafffffe              // spin
     };
 #ifdef ICEBIRD_HDMI
+    if (argc > 1 && !strncmp(argv[1], "--menu-", 7)) return rpc_menu(argc,argv);
     if (argc > 1 && (!strcmp(argv[1], "--reference") ||
                      !strcmp(argv[1], "--burst") || !strcmp(argv[1], "--decoded"))) {
         rpc_batch.reference = !strcmp(argv[1], "--reference");

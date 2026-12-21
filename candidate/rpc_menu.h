@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One-shot MiSTer Scripts launcher. No changes to MiSTer, init or bootcore.
+// A private FIFO and advisory lock reach only this supervisor.
+// The HPS still checks /tmp/CORENAME, the DDR range and the FPGA heartbeat.
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define RPC_MENU_DIR "/media/fat/games/RiscPC/"
+#define RPC_MENU_RBF "/media/fat/_Computer/RiscPC.rbf"
+#define RPC_MENU_LOG RPC_MENU_DIR "RiscPC.log"
+#define RPC_MENU_PREV RPC_MENU_DIR "RiscPC.prev.log"
+#define RPC_MENU_BENCH RPC_MENU_DIR "Benchmark.log"
+
+#define RPC_MENU_CTL "/tmp/riscpc48-menu.fifo"
+
+static int rpc_menu_log(int bench)
+{
+    const char *path = bench ? RPC_MENU_BENCH : RPC_MENU_LOG;
+    struct stat st;
+    if (!lstat(path,&st) && (!S_ISREG(st.st_mode) || st.st_nlink != 1)) return -1;
+    if (!bench && rename(path, RPC_MENU_PREV) && errno != ENOENT) return -1;
+    int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_CREAT | O_NOFOLLOW, 0600);
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+        ftruncate(fd, 0)) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// One child at a time. Re-exec the running image, even if RiscPC.sh has
+// already cleaned up the temporary binary. Keep draining on a full card.
+static int rpc_menu_child(int ctl, int *logfd, char **args, int bench)
+{
+    int out[2];
+    if (pipe(out)) return 1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(out[0]);
+        if (dup2(out[1], STDOUT_FILENO) < 0 || dup2(out[1], STDERR_FILENO) < 0)
+            _exit(126);
+        close(out[1]);
+#if defined(__arm__) && defined(SYS_sched_setaffinity)
+        // The framebuffer script path can inherit Main's CPU1-only mask.
+        // Let Linux schedule this child on either Cortex-A9.
+        unsigned long mask = 3;
+        (void)syscall(SYS_sched_setaffinity,0,sizeof mask,&mask);
+#endif
+        execv("/proc/self/exe", args);
+        perror("HPS launch");
+        _exit(127);
+    }
+    close(out[1]);
+    if (pid < 0) { close(out[0]); return 1; }
+    struct pollfd fds[2] = {{ctl,POLLIN,0}, {out[0],POLLIN,0}};
+    size_t written = 0;
+    for (;;) {
+        int n = poll(fds, 2, -1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 || fds[0].revents) {
+            // pid is our own unreaped child. Let its SIGTERM handler mute
+            // sound and flush the disk. Never kill by name or escalate.
+            kill(pid, SIGTERM);
+            fds[0].fd = -1;
+            if (n < 0) break;
+        }
+        if (!fds[1].revents) continue;
+        char buf[4096];
+        ssize_t got = read(out[0], buf, sizeof buf);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        if (*logfd < 0) continue;
+        if (!bench && written + (size_t)got > 512*1024) {
+            close(*logfd);
+            *logfd = rpc_menu_log(0);
+            written = 0;
+        }
+        for (ssize_t off = 0; *logfd >= 0 && off < got;) {
+            ssize_t len = write(*logfd,buf+off,got-off);
+            if (len < 0 && errno == EINTR) continue;
+            if (len <= 0) { close(*logfd); *logfd = -1; break; }
+            off += len;
+            written += len;
+        }
+    }
+    close(out[0]);
+    int status;
+    while (waitpid(pid,&status,0) < 0) if (errno != EINTR) return 1;
+    if (*logfd >= 0) fsync(*logfd);
+    return *logfd < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+}
+
+// Main_MiSTer input.cpp consumes a single newline-terminated FIFO command.
+// Never allow a missing or unserviced FIFO to block the Scripts menu.
+static int rpc_menu_load(void)
+{
+    char name[64] = {0};
+    FILE *f = fopen("/tmp/CORENAME","r");
+    if (!f) return -1;
+    if (fgets(name,sizeof name,f)) name[strcspn(name,"\r\n")] = 0;
+    fclose(f);
+    if (strcasecmp(name,"MENU")) return -1;
+    int fd = open("/dev/MiSTer_cmd",O_WRONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    static const char cmd[] = "load_core " RPC_MENU_RBF "\n";
+    int ok = !fstat(fd,&st) && S_ISFIFO(st.st_mode) &&
+             write(fd,cmd,sizeof(cmd)-1) == (ssize_t)sizeof(cmd)-1;
+    close(fd);
+    return ok ? 0 : -1;
+}
+
+static int rpc_menu(int argc, char **argv)
+{
+    int bench = !strcmp(argv[1],"--menu-benchmark");
+    int stop = !strcmp(argv[1],"--menu-stop");
+    int manual = !strcmp(argv[1],"--menu-wait");
+    if ((bench || stop) ? argc != 2 :
+        ((!manual && strcmp(argv[1],"--menu-start")) || (argc != 5 && argc != 7) ||
+        strcmp(argv[2],"--hd4") || (argc == 7 && strcmp(argv[4],"--hd5")) ||
+        strcmp(argv[argc-1],RPC_MENU_DIR "RISCOS.ROM"))) return 1;
+    // A caller can start with stdin closed. Keep control, lock and log
+    // descriptors outside 0..2 when detaching from the terminal.
+    for (int i=0; i<3; ++i)
+        if (fcntl(i,F_GETFD) < 0 && open("/dev/null",O_RDWR) != i) return 1;
+    if (mkfifo(RPC_MENU_CTL,0600) && errno != EEXIST) { perror("Menu FIFO"); return 1; }
+    struct stat st;
+    int ctl = open(RPC_MENU_CTL,(stop ? O_WRONLY : O_RDWR)|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if (stop && ctl < 0 && errno == ENXIO) { puts("Kein aktiver Menue-Start."); return 0; }
+    if (ctl < 0 || fstat(ctl,&st) || !S_ISFIFO(st.st_mode) || st.st_uid != geteuid() ||
+        st.st_nlink != 1 || (st.st_mode & 0077)) {
+        puts("Menue-FIFO ungueltig.");
+        return 1;
+    }
+    if (stop) {
+        signal(SIGPIPE,SIG_IGN);
+        if (write(ctl,"Q",1) != 1) return 1;
+        struct pollfd done = {ctl,0,0};
+        if (poll(&done,1,8000) > 0 && (done.revents & POLLERR)) {
+            puts("RiscPC beendet.");
+            return 0;
+        }
+        puts("Beenden laeuft. Bitte warten.");
+        return 1;
+    }
+    if (flock(ctl,LOCK_EX|LOCK_NB)) { puts("RiscPC ist schon aktiv."); return 1; }
+    int lock = open("/tmp/icebird-live.lock", O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
+    if (lock < 0 || flock(lock,LOCK_EX|LOCK_NB)) {
+        puts("HPS schon aktiv. Erst stoppen.");
+        return 1;
+    }
+    int logfd = rpc_menu_log(bench);
+    if (logfd < 0) { puts("Log nicht schreibbar."); return 1; }
+    signal(SIGCHLD,SIG_DFL);
+    if (bench) {
+        char *fast[] = {"riscpc","--benchmark",NULL};
+        char *burst[] = {"riscpc","--burst","--benchmark",NULL};
+        puts("Benchmark 1/2: Standard");
+        fflush(stdout);
+        if (rpc_menu_child(ctl,&logfd,fast,1)) return 1;
+        puts("Benchmark 2/2: Burst");
+        fflush(stdout);
+        return rpc_menu_child(ctl,&logfd,burst,1);
+    }
+    if (access(RPC_MENU_RBF,R_OK)) { puts("RiscPC.rbf fehlt."); return 1; }
+
+    puts(manual ? "Jetzt RiscPC manuell laden." : "Lade RiscPC ...");
+    fflush(NULL);
+    pid_t session = fork();
+    if (session < 0) { perror("fork"); return 1; }
+    if (session) return 0;
+    // Main can use either a popen pipe or an agetty framebuffer terminal.
+    // Detach before asking it to reload the FPGA and restart itself.
+    if (setsid() < 0) _exit(1);
+    signal(SIGHUP,SIG_IGN);
+    int nullfd = open("/dev/null",O_RDWR);
+    if (nullfd < 0) _exit(1);
+    for (int i=0; i<3; i++) if (dup2(nullfd,i) < 0) _exit(1);
+    close(nullfd);
+    struct pollfd control = {ctl,POLLIN,0};
+    if (!manual && !hdmi_core()) {
+        signal(SIGPIPE,SIG_IGN);
+        if (rpc_menu_load()) dprintf(logfd,"Load RiscPC manually within 120s.\n");
+        signal(SIGPIPE,SIG_DFL);
+    }
+    for (unsigned i=0; i<1200; i++) {
+        if (poll(&control,1,100) != 0) { dprintf(logfd,"Launch cancelled.\n"); _exit(0); }
+        if (hdmi_core()) {
+            close(lock); // hdmi_open takes the normal hardware lock
+            argv[1] = argv[0];
+            int rc = rpc_menu_child(ctl,&logfd,argv+1,0);
+            if (logfd >= 0) { dprintf(logfd,"HPS exit=%d\n",rc); fsync(logfd); }
+            _exit(rc);
+        }
+    }
+    dprintf(logfd,"Timeout waiting for /tmp/CORENAME RiscPC.\n");
+    _exit(1);
+}

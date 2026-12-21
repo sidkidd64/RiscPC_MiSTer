@@ -28,9 +28,19 @@ jobs:
           for engine in "" --decoded --burst --reference; do
             qemu-arm -cpu cortex-a9 ./icebird $engine --benchmark
           done
-          for test in test_blocks test_diff test_irq test_sd0; do
+          for test in test_blocks test_diff test_irq test_sd0 test_scan; do
             arm-linux-gnueabihf-gcc -std=gnu11 $CPUFLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             qemu-arm -cpu cortex-a9 "./$test" > "$test.log" || { tail -20 "$test.log"; exit 1; }
             tail -3 "$test.log"
           done
-          python3 test_hdmi.py qemu-arm -cpu cortex-a9 ./icebird > guest.log && tail -4 guest.log
+          python3 test_hdmi.py qemu-arm -cpu cortex-a9 ./icebird > guest.log; tail -4 guest.log
+          qemu-arm -cpu cortex-a9 ./icebird --selftest > self.log; tail -10 self.log
+          python3 test_vga.py qemu-arm -cpu cortex-a9 ./icebird > vga.log; tail -4 vga.log
+      - name: Check DDR backpressure and OSD stop
+        run: |
+          sudo apt-get install -y iverilog >/dev/null
+          cd fpga
+          arm-linux-gnueabihf-gcc -std=c11 -O3 -static -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard icebird-live.c -lm -o live
+          qemu-arm -cpu cortex-a9 ./live --preview > frame.rgb565
+          iverilog -g2012 -Wall -s test_link -o ../link_sim rtl/icebird_link.sv test_link.sv
+          vvp ../link_sim
