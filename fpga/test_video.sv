@@ -83,6 +83,13 @@ module test_video;
                             // including an index beyond the 6-bit boundary.
                             if (x == 88 && y == 24) check_rgb(24'h081226);
                             if (x == 90 && y == 24) check_rgb(24'hd4faff);
+                            // Upper-case M in MiSTer, then the two credit
+                            // labels and signatures above the side marks.
+                            if ((x == 170 || x == 178) && y == 24) check_rgb(24'hd4faff);
+                            if ((x == 34 || x == 424) && y == 256) check_rgb(24'h43e8ff);
+                            if ((x == 98 || x == 192 || x == 602) && y == 256)
+                                check_rgb(24'hd4faff);
+                            if (x == 546 && y == 270) check_rgb(24'hd4faff);
                             if ((x == 290 || x == 291) && (y == 132 || y == 133))
                                 check_rgb(24'h9e8dba);
                             if (x == 328 && y == 144) check_rgb(24'h7f63a6);

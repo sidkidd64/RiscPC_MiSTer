@@ -55,6 +55,36 @@ def text(x, y, label, c):
         x += 6
 
 
+# Proportional pixel font for the narrow spaces either side of the water.
+# One digit per row (two for 5-bit glyphs). The last row is for descenders.
+credit_font = {
+    ' ': (2, '00000000'), ':': (1, '00100100'), '&': (5, '0c12140815120d00'),
+    'A': (3, '25575550'), 'C': (3, '34444430'), 'D': (3, '65555560'),
+    'I': (3, '72222270'), 'K': (4, '99aca990'), 'L': (3, '44444470'),
+    'S': (3, '34421160'), '4': (3, '15557110'), '6': (3, '34465520'),
+    'b': (3, '44655560'), 'c': (3, '00344430'), 'd': (3, '11355530'),
+    'e': (3, '00257430'), 'g': (3, '00355316'), 'i': (1, '10111110'),
+    'k': (3, '44566550'), 'm': (5, '00001a1515151500'), 'o': (3, '00255520'),
+    'r': (3, '00564440'), 'y': (3, '00555316'), 'z': (3, '00712470')
+}
+
+
+def credit(label, names, right=False):
+    line = label + ' ' + names
+    width = sum(credit_font[ch][0]+1 for ch in line)-1
+    x = W-16-width if right else 16
+    for pos,ch in enumerate(line):
+        w, data = credit_font[ch]
+        rows = bytes.fromhex(data) if w > 4 else [int(v,16) for v in data]
+        assert len(rows) == 8 and max(rows) < (1 << w)
+        for y,bits in enumerate(rows,128):
+            for j in range(w):
+                if bits & (1 << (w-j-1)):
+                    assert pixels[y][x+j] == 0
+                    pixels[y][x+j] = 7 if pos < len(label) else 9
+        x += w+1
+
+
 def landscape():
     # Arctic sky, polar sun and a band of reflected light on the water.
     for y in range(27,135):
@@ -165,10 +195,12 @@ for x in (16,300):
 for i in range(3):
     x = 16 + 5*i
     poly(5+i,(x,19),(x+3,12),(x+6,12),(x+3,19))
-text(37,12,'RiscPC /miSTer FPGA',9)
+text(37,12,'RiscPC /MiSTer FPGA',9)
 text(263,12,'V0.0.50',13)
 landscape()
 bird()
+credit('Code by:', 'SIDKidd64 & AIce')
+credit('Icebird Logo by:', 'gizmo64k', right=True)
 badge(79,142)
 for i,c in enumerate((0,1,2,3,4,5,6,7,8,9,10,14,13,11,12,15)):
     box(32+i*16,184,16,12,c)
