@@ -65,7 +65,7 @@ jobs:
           quartus() {
             docker run --rm --network none -v "$PWD/build:/build" -w /build "$IMAGE" "$@"
           }
-          quartus quartus_sh --flow compile Icebird > compile.log 2>&1 || { tail -80 compile.log; exit 1; }
+          quartus quartus_sh --flow compile Icebird > compile.log 2>&1 || { grep -m 8 '^Error' compile.log || true; tail -10 compile.log; exit 1; }
           cat build/output_files/Icebird.fit.summary
           cat build/output_files/Icebird.sta.summary
           python3 - <<'PY'
@@ -99,7 +99,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Simulate both card ROMs and the full video pipeline
+      - name: Simulate tiled card ROM and the full video pipeline
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iverilog >/dev/null

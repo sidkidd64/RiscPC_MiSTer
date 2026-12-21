@@ -83,17 +83,22 @@ module icebird_video (
     assign pixel_addr = !active ? 19'd0 : vga ? vga_pos :
                         indexed ? {1'b0,desktop_row} + {9'd0,x} : {2'b0,addr};
     assign vblank = x == 0 && y == 480;
-    // Keep each synchronous ROM at the proven Cyclone V nibble width.
-    // The top bit of the upper nibble is reserved. Both ports use the
-    // same address and clock so the pixel pipeline stays two cycles long.
-    (* ramstyle = "M10K" *) reg [3:0] card [0:76799];
-    (* ramstyle = "M10K" *) reg [3:0] card_hi [0:76799];
+    // Each 16 x 8 block of HDMI pixels selects an 8 x 4 tile in the
+    // 320 x 240 artwork. Combinational decode keeps the same latency
+    // as the linear card ROM. Blanking addresses are harmless.
+    function automatic [9:0] tile_at(input [11:0] tile_number);
+        case (tile_number)
+             `include "tiles.vh"
+             default: tile_at = 10'd0;
+        endcase
+    endfunction
+    wire [9:0] tile_id = tile_at({y[8:3], x[9:4]});
+    wire [14:0] tile_addr = {tile_id, y[2:1], x[3:1]};
+    (* ramstyle = "M10K" *) reg [7:0] card [0:32767];
     initial $readmemh("card.mem", card);
-    initial $readmemh("card_hi.mem", card_hi);
-    reg [3:0] index_lo, index_hi;
-    always @(posedge clk) index_lo <= card[addr];
-    always @(posedge clk) index_hi <= card_hi[addr];
-    wire [6:0] index = {index_hi[2:0], index_lo};
+    reg [7:0] tile_index;
+    always @(posedge clk) tile_index <= card[tile_addr];
+    wire [6:0] index = tile_index[6:0];
 
     function automatic [23:0] colour(input [6:0] code);
         case (code)
