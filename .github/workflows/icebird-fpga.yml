@@ -16,10 +16,15 @@ permissions:
 
 jobs:
   fpga:
-    name: Quartus and compressed bitstream
+    name: Quartus timing seed ${{ matrix.seed }}
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
+      FITTER_SEED: ${{ matrix.seed }}
       TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
       RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
       QUARTUS: raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
@@ -79,7 +84,7 @@ jobs:
           sha256sum dist/RiscPC.rbf dist/INPUTS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.48-CycloneV
+          name: RiscPC-v0.0.48-CycloneV-${{ matrix.seed }}
           path: |
             dist/
             compile.log
