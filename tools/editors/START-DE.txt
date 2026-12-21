@@ -1,0 +1,72 @@
+RiscPC v0.0.48  |  StrongED und Zap
+Icebird Edition für den DE10-Nano
+
+Dieses Zusatzpaket nutzt den laufenden Entwicklungsstand v0.0.48. Es
+enthält weder einen neuen Core noch ein ROM. Die neue Platte ist ein
+eigenständiges System. Deine bisherige Bootplatte bleibt unverändert.
+
+Unter Windows
+-------------
+1. Die ZIP-Datei vollständig in einen neuen Ordner entpacken. Setup
+   neben der CMD-Datei lassen. Windows x64, Internetzugang und ca.
+   400 MiB freier Platz genügen. Keine Python-Installation erforderlich.
+
+2. RiscPC-Editors.cmd starten und die Downloadbedingungen der Anbieter
+   prüfen. Mit j bestätigen. Der Installer erzeugt die persönliche
+   Editors.hdf (128 MiB) im entpackten Ordner und liest sie zur Prüfung
+   zurück. Er überschreibt keine vorhandene Platte. Bei einer Störung
+   des Downloadservers später erneut starten. Die geprüften Programme
+   bleiben im Ordner Setup. Das ROM bleibt auf dem MiSTer.
+
+Auf dem MiSTer
+--------------
+3. Geöffnete Dateien speichern. RISC OS herunterfahren, die Bestätigung
+   abwarten, im SSH-Fenster Strg+C drücken und das Programm beenden lassen.
+   Die eigenen Platten vor Versuchen sichern. Nur zwei Dateien kopieren.
+
+   Editors.hdf     nach /media/fat/games/RiscPC/
+   Editors.sh      nach /media/fat/
+
+   HD4-46.hdf, HD4.hdf, Editor.hdf, RISCOS.ROM und die Programme der
+   Version v0.0.48 bleiben, wo sie sind. Nichts umbenennen. Verwende
+   nur einen Desktop-Prozess gleichzeitig.
+
+4. Im MiSTer-Menü den RiscPC v0.0.48 laden. Im F12-Menü Source auf
+   Auto, USB input und Sound auf On stellen, dann das Menü schließen.
+   Über SSH starten.
+
+   sh /media/fat/Editors.sh
+
+   Die IDE-Prüfung läuft automatisch. Laufwerk :4 heißt Editors und
+   ist beschreibbar. Das Skript wählt nur Editors.hdf als Bootplatte.
+   Der normale Aufruf von RiscPC.sh startet weiterhin dein altes System.
+
+Test
+----
+5. Auf Editors den Ordner Apps öffnen und zuerst !Zap starten. Einmal
+   auf das Symbol in der Symbolleiste klicken. Einen Text schreiben,
+   nach Documents speichern, schließen und erneut öffnen. Dann das
+   gleiche mit !StrongED aus Apps probieren. Bei einer Fehlermeldung
+   den Wortlaut oder die zugehörige Zeile mit Wimp error sichern.
+
+   Apps.!StrongED ist Version 4.69f14. Die zweite Version 4.70a22 liegt
+   separat in Test470. Starte für diesen Vergleich RISC OS neu und
+   öffne zuerst Test470. Beide StrongED-Versionen verwenden die gleichen
+   Systemvariablen. !StrED_cfg immer neben der jeweiligen App lassen.
+
+   Zap enthält !ZapUser und !ZapFonts im eigenen Anwendungsverzeichnis.
+   Vorhandene Einstellungen auf den anderen Platten werden nicht übernommen.
+   Die Platte enthält auch !Boot für Modus 28 und Tools.!SparkFS.
+
+6. Nach dem Herunterfahren wie in Schritt 3 kannst du beim nächsten
+   Start auch eine zweite Festplatte angeben. Den Dateinamen durch den
+   Namen einer Kopie deines ADFS-Images in games/RiscPC ersetzen.
+
+   sh /media/fat/Editors.sh "Demos.hdf"
+
+   Laufwerk :5 ist schreibgeschützt. Für Programme, die Einstellungen
+   neben sich speichern, eine Kopie auf :4 anlegen. Der normale Desktop
+   mit deiner bisherigen Bootplatte ist nach dem Herunterfahren wieder
+   über diesen Befehl erreichbar.
+
+   sh /media/fat/RiscPC.sh

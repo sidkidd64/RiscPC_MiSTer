@@ -9,6 +9,12 @@ mkdir "$dest" "$dest/rtl"
 cp -R "$template/sys" "$template/LICENSE" "$dest/"
 cp -R "$template/rtl/pll" "$template/rtl/pll.v" "$template/rtl/pll.qip" "$dest/rtl/"
 cp "$template/Template.qsf" "$dest/Icebird.qsf"
+# Deterministic fitter seed for the complete MiSTer HDMI pipeline.
+seed=${FITTER_SEED:-2}
+[[ "$seed" =~ ^[0-9]+$ ]]
+grep -qE '^set_global_assignment -name SEED 1[[:space:]]*$' "$dest/Icebird.qsf"
+sed -Ei "s/^set_global_assignment -name SEED 1[[:space:]]*$/set_global_assignment -name SEED $seed/" "$dest/Icebird.qsf"
+grep -Fxq "set_global_assignment -name SEED $seed" "$dest/Icebird.qsf"
 cp "$template/Template.sdc" "$dest/Icebird.sdc"
 cp "$src"/{Icebird.qpf,Icebird.sv,files.qip} "$dest/"
 cp "$src"/rtl/{icebird_video,icebird_link}.sv "$dest/rtl/"

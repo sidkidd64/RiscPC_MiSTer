@@ -16,6 +16,7 @@ module test_audio;
     reg ready = 0;
     integer cycles = 0;
     wire busy = cycles[2:0] <= 3;
+    reg stop_desktop = 0;
     icebird_link dut (.*);
     always #19.841 clk = ~clk;
 

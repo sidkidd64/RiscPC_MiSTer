@@ -1,4 +1,4 @@
-name: RiscPC v0.0.47 StrongED, 16-bit SD0 and SA-110 bursts
+name: RiscPC v0.0.48 Cortex-A9 translation, MiSTer Scripts and OSD stop
 on:
   push:
     paths:
@@ -7,6 +7,8 @@ on:
       - 'firmware/*.h'
       - 'firmware/*.py'
       - 'firmware/*.sh'
+      - 'firmware/Scripts/**'
+      - 'tools/editors/**'
       - 'firmware/*.cmd'
       - 'firmware/START-DE.txt'
       - '.github/workflows/icebird-fpga.yml'
@@ -22,6 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
+      FITTER_SEED: '3'
       TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
       LIVE_FLAGS: -mcpu=cortex-a9 -marm -O3 -flto -DICEBIRD_HDMI
       RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
@@ -51,14 +54,17 @@ jobs:
           mkdir dist
           (cd build && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > rtl-inputs
           cp -R build dist/source
-          sed -n '/^## v0.0.47 /,/^## v0.0.46 /{ /^## v0.0.46 /!p; }' README.md > dist/START.md
+          sed -n '/^## v0.0.48 /,/^## v0.0.47 /{ /^## v0.0.47 /!p; }' README.md > dist/START.md
           test -s dist/START.md
           cp fpga/{card.py,test_audio.sv,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/{icebird-fpga,icebird-media}.yml dist/source/
           printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" "$RPCEMU" > dist/source/REVISIONS
+          echo "FITTER_SEED=$FITTER_SEED" >> dist/source/REVISIONS
           mkdir -p dist/source/firmware/src
           (cd upstream && cp --parents src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} COPYING ../dist/source/firmware/)
           cp firmware/{icebird.c,build.sh,hdmi.h,vidc_frame.h,rpc_*.h,test_*.c,test_*.h,test_*.py,adfs*.py,archives.py,bootdisc.py,RiscPC-*.cmd,START-DE.txt,RiscPC.sh} dist/source/firmware/
+          cp -R firmware/Scripts dist/source/firmware/
+          cp -R tools/editors dist/source/
           cp -R dist/source/firmware desktop
           (cd desktop && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
           mv desktop/icebird dist/riscpc-desktop
@@ -77,7 +83,13 @@ jobs:
           sed 's/$/\r/' firmware/RiscPC-Setup.cmd > dist/RiscPC-Setup.cmd
           sed 's/$/\r/' firmware/RiscPC-Update.cmd > dist/RiscPC-Update.cmd
           sed 's/$/\r/' firmware/START-DE.txt > dist/START-DE.txt
-          cp firmware/RiscPC.sh dist/
+          cp firmware/RiscPC.sh tools/editors/Editors.sh dist/
+          cp -R firmware/Scripts dist/
+          cp tools/editors/editors.py dist/Setup/
+          sed 's/$/\r/' tools/editors/RiscPC-Editors.cmd > dist/RiscPC-Editors.cmd
+          sh -n dist/Editors.sh
+          for script in dist/Scripts/*.sh; do sh -n "$script"; done
+          python3 -B firmware/test_menu.py
           sh -n dist/RiscPC.sh
           python3 -B firmware/adfs_test.py
           python3 -B firmware/test_editor.py
@@ -104,14 +116,18 @@ jobs:
       - name: Compare SA-110 state, timer IRQs and delayed sound banks against references
         working-directory: desktop
         run: |
-          for test in test_diff test_irq test_sd0; do
-            arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -Wall -Werror -fno-strict-aliasing \
+          for test in test_blocks test_diff test_irq test_sd0 test_scan; do
+            arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing \
               -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             qemu-arm -cpu cortex-a9 "./$test"
           done
-          # QEMU timings are host-specific. Validate both paths and their checksums.
+          # QEMU timings are host-specific. Validate all paths and their checksums.
           qemu-arm -cpu cortex-a9 ../dist/riscpc-desktop --reference --benchmark
-          qemu-arm -cpu cortex-a9 ../dist/riscpc-desktop --benchmark
+          qemu-arm -cpu cortex-a9 ../dist/riscpc-desktop --burst --benchmark
+          qemu-arm -cpu cortex-a9 ../dist/riscpc-desktop --decoded --benchmark
+          set -o pipefail
+          qemu-arm -cpu cortex-a9 ../dist/riscpc-desktop --benchmark | tee native.log
+          grep -Eq 'checksum=02ffba6c .*native=[1-9][0-9]*[.]' native.log
 
       - name: Simulate VGA, boot video and RGB565 with DDR stalls
         run: |
@@ -128,16 +144,16 @@ jobs:
           iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
           vvp ../video_sim
 
-      # The v47 design was synthesized in parallel with the HPS tests.
+      # The v48 design was synthesized in parallel with the HPS tests.
       # Only accept the pinned artifact and byte-identical synthesis inputs.
       # A manual build, changed design or expired artifact runs Quartus here.
-      - name: Check for matching Cyclone V synthesis from run 50704249643
+      - name: Check for matching Cyclone V synthesis from run 50712856017
         id: rtl
         if: github.event_name == 'push' && github.repository == 'sidkidd64/RiscPC_MiSTer'
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT: '17398590761'
-          DIGEST: 'cf8f1e2ec2694f5a5e9077324eb4275f9f50575a0d9317eaad496c733a39b952'
+          ARTIFACT: '17400904239'
+          DIGEST: '78b8d932915b7236e00933f37b8e96502f152f676ede440e4a3d671027ce984c'
         run: |
           if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > synthesis.zip; then
             echo "Design artifact unavailable, compiling locally."
@@ -154,8 +170,8 @@ jobs:
           cp -R synthesis/build/output_files build/
           cp synthesis/dist/RiscPC.rbf build/
           echo 'matched=yes' >> "$GITHUB_OUTPUT"
-          echo "Verified all Quartus inputs against run 50704249643."
-          echo 'Cyclone V run 50704249643, f0408461dc6ac4156462d10bdad42c419ff7d834' >> dist/source/REVISIONS
+          echo "Verified all Quartus inputs against run 50712856017."
+          echo 'Cyclone V run 50712856017, dad04cf1c4edb2a6e8ac8c718ac33cd8a4a4933a' >> dist/source/REVISIONS
 
       - name: Pull Quartus Prime Lite 17.0.2
         if: steps.rtl.outputs.matched != 'yes'
@@ -201,19 +217,19 @@ jobs:
           cp build/RiscPC.rbf dist/
           cd dist
           stat -c '%n %s bytes' RiscPC.rbf riscpc-live riscpc-desktop
-          sha256sum RiscPC.rbf riscpc-live riscpc-desktop RiscPC.sh RiscPC-*.cmd START-DE.txt Fallback/Blank.hdf Setup/*.py Setup/runtime/* | tee SHA256SUMS
+          sha256sum RiscPC.rbf riscpc-live riscpc-desktop RiscPC.sh Editors.sh Scripts/*.sh RiscPC-*.cmd START-DE.txt START.md Fallback/Blank.hdf Setup/*.py Setup/runtime/* | tee SHA256SUMS
 
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.47-DE10-Nano
+          name: RiscPC-v0.0.48-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.47-reports
+          name: RiscPC-v0.0.48-reports
           path: |
             compile.log
             build/frame.rgb565

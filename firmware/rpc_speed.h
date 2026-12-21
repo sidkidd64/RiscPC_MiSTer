@@ -48,6 +48,16 @@ static void run_mixed_loop(unsigned count)
         fatal("Unexpected batch count, PC or SP\n");
 }
 
+static const char *rpc_engine(void)
+{
+    if (rpc_batch.reference) return "reference";
+    if (rpc_batch.old_burst) return "burst v0.0.47";
+#if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
+    if (!rpc_batch.no_native) return "native A32 + decoded";
+#endif
+    return "decoded";
+}
+
 static int rpc_benchmark(void)
 {
     image = calloc(1,ROM_WINDOW);
@@ -55,8 +65,8 @@ static int rpc_benchmark(void)
     video = calloc(1,2*MIB);
     if (!image || !main_ram || !video) fatal("Allocation failed\n");
     memset(slow,0xff,sizeof slow);
-    printf("RiscPC v0.0.47 / synthetic CPU+MMU / %s / no ROM, disk, video or audio\n",
-           rpc_batch.reference ? "reference" : "burst");
+    printf("RiscPC v0.0.48 / synthetic CPU+MMU / %s / no ROM, disk, video or audio\n",
+           rpc_engine());
     arm_init();
     rpc_batch.trace = 0;
     cp_count = 32;
@@ -87,7 +97,7 @@ static int rpc_benchmark(void)
         arm.reg[13] = STACK_TOP;
         arm.reg[15] = (arm.reg[15] & ~arm.r15_mask) | (ROM_PC+8);
         run_mixed_loop(WARMUP);
-        unsigned prior = rpc_batch.accelerated;
+        unsigned prior = rpc_batch.accelerated, native = rpc_batch.translated;
         unsigned long long start = rpc_now();
         run_mixed_loop(TIMED);
         unsigned long long elapsed = rpc_now()-start; // 2 MHz monotonic ticks
@@ -102,8 +112,9 @@ static int rpc_benchmark(void)
         unsigned fast = rpc_batch.accelerated - prior;
         if (fast > TIMED || (rpc_batch.reference ? fast != 0 : fast < TIMED/2))
             fatal("Unexpected fast instruction count %u\n", fast);
-        printf("CPU run=%u steps=%u seconds=%.4f MIPS=%.3f checksum=%08x burst=%.1f%%\n",
-               run,TIMED,elapsed/2000000.0,2.0*TIMED/elapsed,sum,100.0*fast/TIMED);
+        printf("CPU run=%u steps=%u seconds=%.4f MIPS=%.3f checksum=%08x burst=%.1f%% native=%.1f%% blocks=%u\n",
+               run,TIMED,elapsed/2000000.0,2.0*TIMED/elapsed,sum,100.0*fast/TIMED,
+               100.0*(rpc_batch.translated-native)/TIMED,rpc_batch.blocks);
         fflush(stdout);
     }
     printf("PASS: synthetic SA-110 MMU mixed steps=%u MIPS=%.3f\n",

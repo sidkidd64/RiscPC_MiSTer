@@ -262,11 +262,19 @@ static unsigned long long empty_reads, empty_writes, vram_writes, zero_stores;
 // One bit per physical VRAM byte. Mirrors share the same coverage.
 static uint8_t touched[2 * MIB / 8];
 static unsigned byte_stores, last_store_pc;
+#ifdef ICEBIRD_HDMI
+// One byte per physical 1 KiB page. Both byte and aligned word stores
+// always touch exactly one page, even through a VRAM mirror.
+static uint8_t vram_dirty[2 * MIB / 1024];
+#endif
 static void track_vram(uint32_t a, uint32_t value, unsigned width)
 {
     if (a - VRAM >= 16 * MIB) return;
     unsigned off = (a - VRAM) & (2 * MIB - 1);
     if (width == 4) off &= ~3u;
+#ifdef ICEBIRD_HDMI
+    vram_dirty[off >> 10] = 1;
+#endif
     touched[off >> 3] |= ((1u << width) - 1) << (off & 7);
     ++vram_writes;
     zero_stores += value == 0;
@@ -2641,6 +2649,7 @@ static void load_rom(const char *path)
 #include "rpc_boot.h"
 #include "rpc_upgrade.h"
 #include "rpc_speed.h"
+#include "rpc_menu.h"
 #include "test_mmu.h"
 #include "test_ide.h"
 #endif
@@ -2656,8 +2665,12 @@ int main(int argc, char **argv)
         0xeafffffe              // spin
     };
 #ifdef ICEBIRD_HDMI
-    if (argc > 1 && !strcmp(argv[1], "--reference")) {
-        rpc_batch.reference = 1;
+    if (argc > 1 && !strncmp(argv[1], "--menu-", 7)) return rpc_menu(argc,argv);
+    if (argc > 1 && (!strcmp(argv[1], "--reference") ||
+                     !strcmp(argv[1], "--burst") || !strcmp(argv[1], "--decoded"))) {
+        rpc_batch.reference = !strcmp(argv[1], "--reference");
+        rpc_batch.old_burst = !strcmp(argv[1], "--burst");
+        rpc_batch.no_native = !strcmp(argv[1], "--decoded");
         argv[1] = argv[0];
         ++argv; --argc;
     }
@@ -2691,7 +2704,7 @@ int main(int argc, char **argv)
         }
         if (arg != argc-1 || argv[arg][0] == '-' || !argv[arg][0] ||
             (!hd4 && (hd5 || noboot)) || (hd4 && !hd4[0]) || (hd5 && !hd5[0])) {
-            fprintf(stderr, "Usage: %s [--reference] [--uk] [--mono] [--hd4 writable.hdf "
+            fprintf(stderr, "Usage: %s [--reference|--burst|--decoded] [--uk] [--mono] [--hd4 writable.hdf "
                     "[--hd5 readonly.hdf] [--no-boot]] ROM | --selftest | --colours | "
                     "--sound-test | --benchmark | --check-ide HD4 [HD5] | --upgrade-ide OLD NEW\n", argv[0]);
             return 1;
@@ -2719,7 +2732,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.47 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.48 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2741,8 +2754,8 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.47 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
-    printf("CPU decoder=%s\n",rpc_batch.reference ? "reference" : "burst");
+    puts("RiscPC v0.0.48 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {
         if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
         configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);

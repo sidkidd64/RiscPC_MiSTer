@@ -151,6 +151,32 @@ static int vidc_dma_valid(unsigned bytes, uint32_t addr, uint32_t start, uint32_
            (start - VRAM < 16*MIB && start <= addr && bytes <= end - start);
 }
 
+// A cursor can change shape or pens even with an unchanged pixel plane.
+static void vidc_composite(uint32_t *out, struct cursor_view p)
+{
+    uint32_t *palette = out + 76800;
+    for (unsigned i = 0; i < 256; ++i)
+        palette[i] = vidc_rgb(display.palette[i]);
+
+    // The pointer is a separate two-bit sprite. Match only the three
+    // non-transparent pens and never repurpose a guest palette entry.
+    if (!p.shape) return;
+    uint8_t *pixels = (uint8_t *)out;
+    unsigned map[4] = {0};
+    for (unsigned i = 1; i <= 3; ++i)
+        map[i] = vidc_nearest(palette, 256, vidc_rgb(display.raw[0x40 + i*16]));
+    int first = p.y < 0 ? 0 : p.y, last = p.y + p.height;
+    if (last > 480) last = 480;
+    for (int y = first; y < last; ++y) {
+        const uint8_t *shape = p.shape + 8*(y-p.y);
+        for (unsigned x = 0; x < 32; ++x) {
+            unsigned dest = (unsigned)p.x + x;
+            unsigned idx = (shape[x/4] >> (2*(x%4))) & 3;
+            if (idx && dest < 640) pixels[640*y+dest] = map[idx];
+        }
+    }
+}
+
 // Native 640x480 transport: 307200 byte indices, then the full 1 KiB palette.
 // VIDC20's bottom byte is red. At 8 bpp each VRAM byte is already the
 // correct palette index, including any tints programmed by RISC OS.
@@ -189,27 +215,7 @@ static int vidc_vga(uint32_t out[77056])
         addr += n;
         if (addr == end) addr = start;
     }
-    uint32_t *palette = out + 76800;
-    for (unsigned i = 0; i < 256; ++i)
-        palette[i] = vidc_rgb(display.palette[i]);
-
-    // The pointer is a separate two-bit sprite. Match only the three
-    // non-transparent pens and never repurpose a guest palette entry.
-    struct cursor_view p = cursor_view();
-    if (!p.shape) return bpp;
-    unsigned map[4] = {0};
-    for (unsigned i = 1; i <= 3; ++i)
-        map[i] = vidc_nearest(palette, 256, vidc_rgb(display.raw[0x40 + i*16]));
-    int first = p.y < 0 ? 0 : p.y, last = p.y + p.height;
-    if (last > 480) last = 480;
-    for (int y = first; y < last; ++y) {
-        const uint8_t *shape = p.shape + 8*(y-p.y);
-        for (unsigned x = 0; x < 32; ++x) {
-            unsigned dest = (unsigned)p.x + x;
-            unsigned idx = (shape[x/4] >> (2*(x%4))) & 3;
-            if (idx && dest < 640) pixels[640*y+dest] = map[idx];
-        }
-    }
+    vidc_composite(out,cursor_view());
     return bpp;
 }
 

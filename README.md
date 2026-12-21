@@ -4,6 +4,52 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.48 — Cortex-A9 code generation and launch from MiSTer Scripts
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Install on the original DE10-Nano
+
+Save your work, shut RISC OS down, wait for confirmation and stop the previous process with Ctrl+C. Back up your writable disc. Unpack the DE10-Nano ZIP in a new directory. Update all of these files together on the MiSTer SD card.
+
+| Package files | Destination |
+| --- | --- |
+| RiscPC.rbf | /media/fat/_Computer/ |
+| RiscPC.sh and riscpc-desktop | /media/fat/ |
+| Scripts/RiscPC_*.sh | /media/fat/Scripts/ |
+
+Merge the scripts into your existing directory and keep their Unix line endings. Leave your RISCOS.ROM and ADFS images under /media/fat/games/RiscPC/. Existing 0.0.46 and 0.0.47 systems need no disc conversion. For a fresh disc, keep Setup beside RiscPC-Setup.cmd or RiscPC-Editors.cmd on Windows x64, review the download conditions and copy the resulting HD4.hdf or Editors.hdf to games/RiscPC. The ZIP includes no ROM or third-party application archives. Use trusted software and copies of your discs.
+
+### Launch, test and stop
+
+Open Scripts from the MiSTer main menu. Run RiscPC_Benchmark while the desktop is stopped. Then run RiscPC_Start. Leave Source on Auto, USB input and Sound on. After the V0.0.48 card, the HPS boots RISC OS 3.70 at 640×480 with 256 colours on the standard !Boot disc.
+
+| Script | Action |
+| --- | --- |
+| RiscPC_Benchmark | Runs the new CPU then the v0.0.47 burst path with the same workload. No ROM or drive needed. |
+| RiscPC_Start | Starts with writable :4 using HD4-46.hdf if present, otherwise HD4.hdf. |
+| RiscPC_Demos | Adds Demos.hdf as read-only :5 to the normal boot disc. |
+| RiscPC_Editors | Boots only Editors.hdf as writable :4. This separate volume is different from the older Editor.hdf transfer disc. |
+| RiscPC_Burst | Starts the regular disc with the v0.0.47 CPU path. |
+| RiscPC_Wait | Gives you 120 seconds to select Computer → RiscPC manually. |
+| RiscPC_Stop | Cancels a pending launch or asks the session started by Scripts to exit. |
+
+The launcher asks [MiSTer Main](https://github.com/MiSTer-devel/Main_MiSTer/blob/61378e4bd003eb9827ca513c6fcc21ae58c302a3/input.cpp#L6253) to load the bitstream from MENU. If the menu stays open, select Computer → RiscPC manually within 120 seconds. It starts the HPS program once the expected core name appears. The HPS checks the hardware heartbeat before writing to DDR. No SSH, permanent startup service, bootcore change or custom Main is required. Loading just the bitstream shows the local test card. CPU, storage and RISC OS run in the companion process.
+
+**Save and shut RISC OS down first.** After guest confirmation choose F12 → Stop desktop. Wait for the local card and process exit before changing media, restarting or switching cores. The stop action requests host shutdown and cannot save unsaved guest documents. The HPS also stops publishing if the link is lost. A core switch may begin before Linux reports the new name, so always stop first.
+
+### Measuring performance
+
+Read games/RiscPC/Benchmark.log and games/RiscPC/RiscPC.log. The latter rotates to RiscPC.prev.log at about 512 KiB and on startup. A clean menu shutdown ends with `HPS exit=0`. Both benchmark paths execute the same 3 × 20 million timed guest instructions after warm-up, checking PC, SP, registers and RAM checksum `02ffba6c`. Compare the first PASS line with the second. The target is 10 MIPS on a real board. Desktop throughput, audio load and display acknowledgements are measured separately. QEMU verifies behaviour and cannot predict board speed.
+
+The default CPU combines a bounded A32 translator with a decoded instruction cache and the full RPCEmu interpreter. Hot blocks fit within one 1 KiB permission region. Every entry rechecks the grant and live instruction words. Data accesses check current permissions and leave tracked VRAM, page-table writes, I/O and code aliases to the existing memory paths. Generated code is writable during publication and executable afterwards. The decoded path takes over if executable storage is unavailable. The fixed timer and exception boundaries remain in place. Live `burst` includes all accelerated instructions, `native` is the translated subset and `blocks` is cumulative. In native 640×480 indexed video, changes are tracked independently for both banks including old and new cursor areas.
+
+For SSH diagnostics, load RiscPC and run `sh /media/fat/RiscPC.sh` in the foreground. Add `--decoded` for cached decoding only, `--burst` for the older path or `--reference` for the scalar interpreter. Each accepts `--benchmark` without a ROM or loaded core. Direct launches still accept `--no-boot`, `--uk`, `--editors` and an optional demo filename. Never run two desktop sessions at once.
+
+### Verification
+
+The build checks 26-bit and 32-bit execution, aliases, modified instructions, IRQs, SWIs, stereo SD0, 1,024 scanout frames, IDE write protection, a synthetic Wimp desktop, menu process management and the FPGA command ring under DDR backpressure. Quartus must report nonnegative timing slack. The test guest needs no RISC OS files. Real board performance, automatic loading with your version of Main, the editors and individual demos still need hardware tests.
+
 ## v0.0.47 — StrongED, the RiscPC bell and faster ARM execution
 
 [Build for DE10-Nano](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Test installation media](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-media.yml)

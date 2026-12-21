@@ -15,6 +15,9 @@ PACKAGES = {
     'StrongED469.zip': ('!StrongED', (
         'https://stronged.iconbar.com/archives/releases/se469f14.zip',
     )),
+    'ZapComplete.zip': ('!Zap', (
+        'https://www.tankstage.co.uk/Software/ZapComplete.zip',
+    )),
     'SparkFS.zip': ('!SparkFS', (
         'https://www.davidpilling.com/sfs146.zip',
     )),
@@ -23,6 +26,7 @@ PACKAGES = {
     )),
 }
 EXPECTED = {
+    'ZapComplete.zip': '6d5d572f1686cf532b3147136382f0d84814afcf7dcb30099cb88197a9965ed3',
     'StrongED.zip': 'efeeec089133947e127670e08ad75b9bc2b94a2b7cceceef324f721126c43a74',
     'StrongED469.zip': '4738eed9a7d91cbdfbc196c7673ed0c69bc88df4314bc10ce35052b50f8a736c',
     'SparkFS.zip': '5321e879dad9794c40837f5e4c2064e2378646a057693b852a2a68ca8fa7ed2a',
@@ -61,7 +65,7 @@ def read_callaswi(archive):
 
 def inspect_archive(filename, path):
     digest = sha256(path.read_bytes()).hexdigest()
-    if filename in ('StrongED.zip', 'StrongED469.zip') and digest != EXPECTED[filename]:
+    if filename in ('StrongED.zip', 'StrongED469.zip', 'ZapComplete.zip') and digest != EXPECTED[filename]:
         raise ValueError('Expected the original editor archive for ' + filename)
     with ZipFile(path) as z:
         if len(z.filelist) > 5000 or sum(m.file_size for m in z.filelist) > 48*1024*1024:
@@ -97,7 +101,7 @@ def acquire(filename, folder):
         print('GET', url)
         try:
             opener = build_opener(SecureRedirect)
-            req = Request(url, headers={'User-Agent': 'RiscPC-MiSTer/0.0.47 (ADFS image builder)'})
+            req = Request(url, headers={'User-Agent': 'RiscPC-MiSTer/0.0.48 (ADFS image builder)'})
             with opener.open(req, timeout=30) as resp:
                 data = resp.read(LIMIT+1)
             if len(data) > LIMIT or not data.startswith(b'PK'):

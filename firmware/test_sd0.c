@@ -3,6 +3,7 @@
 #define main firmware_main
 #include "icebird.c"
 #undef main
+#undef NDEBUG
 #include <assert.h>
 #include <math.h>
 
