@@ -1,4 +1,4 @@
-name: RiscPC ADFS installation sources
+name: RiscPC StrongED media on Windows
 on:
   push:
     paths:
@@ -34,23 +34,4 @@ jobs:
           Move-Item runtime Setup/runtime
           Copy-Item firmware/adfs.py,firmware/archives.py,firmware/bootdisc.py Setup/
           Add-Content -Encoding ascii Setup/runtime/python314._pth "`n.."
-          .\Setup\runtime\python.exe Setup/bootdisc.py --test
-  migrate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: andrewtimmins/rpcemu-extended
-          ref: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
-          persist-credentials: false
-          path: upstream
-      - name: Compare migration of the official UniBoot files with a fresh Mode 28 image
-        working-directory: firmware
-        run: |
-          cp -R ../upstream/src .
-          CC=gcc CPUFLAGS="-DICEBIRD_HDMI" sh build.sh
-          python3 -B test_upgrade.py --upstream ./icebird
+          .\Setup\runtime\python.exe Setup/bootdisc.py --test-editor

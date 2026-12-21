@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Personal RISC OS 3.70 ADFS installation. Never writes to an existing HDF."""
+from hashlib import sha256
 from pathlib import Path
 import os
 import sys
 import tempfile
-from archives import PACKAGES, acquire
+from archives import PACKAGES, SYSTEM, SYSTEM_URL, CALLASWI_SHA256, acquire
 from adfs import Image, encoded
 
 
@@ -15,6 +16,42 @@ from adfs import Image, encoded
 PROFILE = '!Boot/RO370Hook/Boot/PreDesk/Configure/'
 MONITOR = b'LoadModeFile BootResources:Configure.Monitors.Acorn.AKF60\n'
 MODES = {'VRAM': b'WimpMode X800 Y600 C256\n', 'NoVRAM': b'WimpMode X1024 Y768 C256\n'}
+
+# Use a private module in the application, not a global !System upgrade.
+# Preserve the upstream loader and all its module checks byte for byte.
+EDITOR_LOADER = (
+    b'RMEnsure UtilityModule 5.00 RMEnsure CallASWI 0.03 RMLoad <Obey$Dir>.CallASWI\n'
+    b'RMEnsure UtilityModule 5.00 RMEnsure CallASWI 0.03 Error StrongED needs CallASWI 0.03 or later\n')
+
+
+def prepare_editor(image, dest, folder):
+    _, module = acquire(SYSTEM, folder)
+    base = dest + '/!StrongED/'
+    image.add_file(base + 'CallASWI', module, 0xffa)
+    run = image.root.children[encoded(dest).upper()].children[b'!STRONGED'].children[b'!RUN']
+    if not run.data or run.meta[0] >> 8 != 0xffffeb:
+        raise ValueError('Expected an Obey file for !StrongED.!Run')
+    original = run.data
+    run.data = EDITOR_LOADER + original
+    run.length = len(run.data)
+    image.payload += len(EDITOR_LOADER)
+    return original
+
+
+def check_editor(entries, dest, original):
+    base = dest.lower() + '/!stronged/'
+    load, _, flags, data = entries[base + 'callaswi']
+    if load >> 8 != 0xfffffa or not flags & 1 or sha256(data).hexdigest() != CALLASWI_SHA256:
+        raise ValueError('Bad CallASWI readback')
+    load, _, flags, data = entries[base + '!run']
+    if load >> 8 != 0xffffeb or not flags & 1 or data != EDITOR_LOADER + original:
+        raise ValueError('Bad StrongED loader readback')
+    if not entries[base + '!runimage'][3] or dest.lower() + '/!stred_cfg' not in entries:
+        raise ValueError('Incomplete editor or configuration')
+    for tool in ('heapsort32', 'basicrun', 'dialogue', 'strongkeys', 'strongtask'):
+        if not entries[base + 'tools/' + tool][3]:
+            raise ValueError('Missing StrongED tool ' + tool)
+    print('PASS: StrongED loader (FEB), original !Run checks, !StrED_cfg and CallASWI 0.20 (FFA)')
 
 
 def mode28(image):
@@ -36,15 +73,19 @@ def mode28(image):
     return expected
 
 
-def install(target, folder, test=False):
+def install(target, folder, test=False, editor_only=False):
     if target.exists():
         raise FileExistsError(f'{target} existiert bereits. Keine Datei wurde ersetzt.')
-    image = Image()
+    editor_dir = 'Editor47' if editor_only else 'Apps'
+    image = Image(editor_dir, data_only=True) if editor_only else Image()
     expected = []
     skipped = set()
     for filename, (app, _) in PACKAGES.items():
+        stable = filename == 'StrongED469.zip'
+        if (editor_only and app != '!StrongED') or (stable and not editor_only):
+            continue
         path, root = acquire(filename, folder)
-        dest = {'!StrongED': 'Apps', '!SparkFS': 'Tools', '!Boot': ''}[app]
+        dest = 'Stable' if stable else {'!StrongED': editor_dir, '!SparkFS': 'Tools', '!Boot': ''}[app]
         expected.append('/'.join(p for p in (dest,app,'!Run') if p))
         parent = root[:-len(app)]
         selected = set()
@@ -88,21 +129,41 @@ def install(target, folder, test=False):
         if app == '!StrongED' and '!stronged/!runimage' not in selected:
             raise ValueError('!StrongED.!RunImage fehlt')
         print('Import', dest or '$', app, len(selected))
-    profiles = mode28(image)
-    if test and len(profiles) != 2:
+    original = prepare_editor(image, editor_dir, folder)
+    profiles = {} if editor_only else mode28(image)
+    if test and not editor_only and len(profiles) != 2:
         raise ValueError('Expected both UniBoot 3.70 screen profiles')
     if skipped:
         print('StrongED: optionale Modi und Zeichensaetze ausgelassen', len(skipped))
-    image.add_file('LiesMich', (
-        'RiscPC v0.0.46  /  Icebird Edition\n\n'
-        'Apps.!StrongED    Texteditor\nTools.!SparkFS    Archive\n'
-        'Documents         Hier kannst du dein Bild aus !Paint speichern.\n'
-        'Die zweite IDE-Platte :5 ist schreibgeschuetzt.\n'
-        'Vor dem Beenden immer zuerst RISC OS herunterfahren.\n').encode('ascii'))
+    if editor_only:
+        text = (
+            'Kopiere den ganzen Ordner Editor47 von :5 in das Hauptverzeichnis\n'
+            'von :4. Vorhandene Ordner nicht ueberschreiben.\n'
+            'Starte !StrongED aus der Kopie auf :4. !StrED_cfg daneben lassen.\n'
+            'Bei Problemen nach einem Neustart stattdessen den Ordner Stable\n'
+            'mit StrongED 4.69f14 kopieren und diese Version getrennt testen.\n'
+            'Nach dem Herunterfahren kannst du wieder deine Demos an :5 einbinden.\n')
+    else:
+        text = (
+            'Apps.!StrongED    Texteditor\nTools.!SparkFS    Archive\n'
+            'Documents         Hier kannst du dein Bild aus !Paint speichern.\n'
+            'Die zweite IDE-Platte :5 ist schreibgeschuetzt.\n'
+            'Vor dem Beenden immer zuerst RISC OS herunterfahren.\n')
+    image.add_file('LiesMich', ('RiscPC v0.0.47  /  Icebird Edition\n\n' + text).encode('ascii'))
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         tmpfile = Path(tmp)/'new.hdf'
         entries = image.write(tmpfile)
         folded = {k.lower(): v for k,v in entries.items()}
+        check_editor(folded, editor_dir, original)
+        if editor_only:
+            if set(image.root.children) != {b'EDITOR47', b'STABLE', b'LIESMICH'}:
+                raise ValueError('Unexpected files on transfer disc')
+            load, _, flags, data = folded['stable/!stronged/!run']
+            if (load >> 8 != 0xffffeb or not flags & 1 or
+                    b'RMEnsure UtilityModule 3.70 RMEnsure CallASWI 0.02' not in data or
+                    not folded['stable/!stronged/!runimage'][3]):
+                raise ValueError('Invalid StrongED 4.69f14 fallback')
+            print('PASS: StrongED 4.69f14 in Stable with original loader')
         for name, body in profiles.items():
             load, _, _, data = folded[name.lower()]
             if load >> 8 != 0xffffeb or data != body:
@@ -117,38 +178,52 @@ def install(target, folder, test=False):
             tmpfile.rename(target)  # On Windows rename fails if the target exists
         else:
             os.link(tmpfile, target)
-    print('PASS: ADFS 128 MiB /', len(entries), 'objects / !Boot + !StrongED + !SparkFS')
+    print('PASS: ADFS 128 MiB /', len(entries), 'objects /',
+          'Editor47 + Stable' if editor_only else '!Boot + !StrongED + !SparkFS')
     print('Fertig. Diese Datei nach /media/fat/games/RiscPC/ kopieren:')
     print(target.resolve())
+    if editor_only:
+        print('Vorhandene Dateien nicht ersetzen. Bei gestopptem Desktop starten mit')
+        print('sh /media/fat/RiscPC.sh Editor.hdf')
+        print(text)
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1:] != ['--test']:
-        raise SystemExit('Usage: bootdisc.py')
-    if sys.argv[1:] == ['--test']:
+    args = sys.argv[1:]
+    if args not in ([], ['--editor'], ['--test'], ['--test-editor']):
+        raise SystemExit('Usage: bootdisc.py [--editor | --test | --test-editor]')
+    editor_only = args in (['--editor'], ['--test-editor'])
+    filename = 'Editor.hdf' if editor_only else 'HD4.hdf'
+    if args in (['--test'], ['--test-editor']):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp)/'HD4.hdf'
-            install(path, Path(temp), test=True)
+            path = Path(temp)/filename
+            install(path, Path(temp), test=True, editor_only=editor_only)
             try:
-                install(path, Path(temp))
+                install(path, Path(temp), editor_only=editor_only)
             except FileExistsError:
                 print('PASS: existing images protected')
             else:
                 raise AssertionError('Overwrite protection failed')
         return
-    print('RiscPC v0.0.46 - Persoenliche ADFS-Bootplatte fuer RISC OS 3.70\n')
-    print('Laedt UniBoot, StrongED und SparkFS direkt von den Anbietern.')
+    print('RiscPC v0.0.47 - Persoenliche ADFS-Platte fuer RISC OS 3.70\n')
+    print('Laedt StrongED und !System (nur CallASWI) direkt von den Anbietern.')
+    if editor_only:
+        print('Enthaelt StrongED 4.70a22 und zusaetzlich die stabile Version 4.69f14.')
+    else:
+        print('Zusaetzlich werden UniBoot und SparkFS geladen.')
     print('Es gelten deren Bedingungen. Nur fuer deinen eigenen RiscPC verwenden.')
-    print('https://www.riscos.com/ftp_space/370/index.htm')
     print('https://stronged.iconbar.com/')
-    print('https://www.davidpilling.com/wiki/index.php/SparkFS')
+    print(SYSTEM_URL)
+    if not editor_only:
+        print('https://www.riscos.com/ftp_space/370/index.htm')
+        print('https://www.davidpilling.com/wiki/index.php/SparkFS')
     print('Dein ROM und deine Festplatten bleiben lokal. Keine Uploads.')
-    if input('Download und neues HD4.hdf erstellen? [j/N] ').strip().lower() not in ('j', 'ja', 'y', 'yes'):
+    if input(f'Download und neues {filename} erstellen? [j/N] ').strip().lower() not in ('j', 'ja', 'y', 'yes'):
         return
     try:
         folder = Path('Setup')
         folder.mkdir(exist_ok=True)
-        install(Path('HD4.hdf'), folder)
+        install(Path(filename), folder, editor_only=editor_only)
     except Exception as exc:
         print('\nAbbruch:', exc)
         raise SystemExit(1)

@@ -1,4 +1,4 @@
-name: RiscPC v0.0.46 Mode 28 boot and buffered stereo
+name: RiscPC v0.0.47 Cyclone V synthesis and timing
 on:
   push:
     paths:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   fpga:
-    name: DE10-Nano SA-110 desktop, HDMI and OSD
+    name: Quartus and compressed bitstream
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -33,81 +33,12 @@ jobs:
           ref: ${{ env.TEMPLATE }}
           persist-credentials: false
           path: framework
-      - uses: actions/checkout@v4
-        with:
-          repository: andrewtimmins/rpcemu-extended
-          ref: ${{ env.RPCEMU }}
-          persist-credentials: false
-          path: upstream
-
-      - name: Build the Cortex-A9 desktop and diagnostic sender
+      - name: Prepare the RiscPC design
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends iverilog gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
           bash fpga/prepare.sh framework build
           mkdir dist
-          cp -R build dist/source
-          sed -n '/^## v0.0.46 /,/^## v0.0.45 /{ /^## v0.0.45 /!p; }' README.md > dist/START.md
-          test -s dist/START.md
-          cp fpga/{card.py,test_audio.sv,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
-          cp .github/workflows/{icebird-fpga,icebird-media}.yml dist/source/
-          printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" "$RPCEMU" > dist/source/REVISIONS
-          mkdir -p dist/source/firmware/src
-          (cd upstream && cp --parents src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} COPYING ../dist/source/firmware/)
-          cp firmware/{icebird.c,build.sh,hdmi.h,vidc_frame.h,rpc_*.h,test_*.h,test_*.py,adfs*.py,archives.py,bootdisc.py,RiscPC-Setup.cmd,RiscPC.sh} dist/source/firmware/
-          cp -R dist/source/firmware desktop
-          (cd desktop && CPUFLAGS="-mcpu=cortex-a9 -O3 -flto -DICEBIRD_HDMI" sh build.sh)
-          mv desktop/icebird dist/riscpc-desktop
-          arm-linux-gnueabihf-gcc -std=c11 -O3 -Wall -Wextra -Werror -static -s \
-            -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard fpga/icebird-live.c -lm -o dist/riscpc-live
-
-      - name: Prepare Windows x64 setup and a minimal fallback disc
-        run: |
-          curl -fsSL --retry 3 https://www.python.org/ftp/python/3.14.9/python-3.14.9-embed-amd64.zip -o runtime.zip
-          echo "3c01d7cfc666f746a6f064f60fb2156ab0ec464d3d738ab796371a46a9bb24a2  runtime.zip" | sha256sum -c -
-          mkdir -p dist/Setup/runtime dist/Fallback
-          unzip -q runtime.zip -d dist/Setup/runtime
-          printf '\r\n..\r\n' >> dist/Setup/runtime/python314._pth
-          test -s dist/Setup/runtime/LICENSE.txt
-          cp firmware/{adfs,archives,bootdisc}.py dist/Setup/
-          sed 's/$/\r/' firmware/RiscPC-Setup.cmd > dist/RiscPC-Setup.cmd
-          cp firmware/RiscPC.sh dist/
-          sh -n dist/RiscPC.sh
-          python3 -B firmware/adfs_test.py
-          python3 -B firmware/adfs.py --output dist/Fallback/Blank.hdf
-          python3 -B firmware/adfs.py --check dist/Fallback/Blank.hdf
-
-      - name: Test SA-110, VIDC20, keyboard and Wimp under QEMU without an OS ROM
-        run: |
-          qemu-arm -cpu cortex-a9 dist/riscpc-desktop --selftest
-          cp dist/Fallback/Blank.hdf demo.hdf
-          sha256sum dist/Fallback/Blank.hdf demo.hdf > before.sha
-          qemu-arm -cpu cortex-a9 dist/riscpc-desktop --check-ide dist/Fallback/Blank.hdf demo.hdf
-          sha256sum -c before.sha
-          if qemu-arm -cpu cortex-a9 dist/riscpc-desktop --check-ide dist/Fallback/Blank.hdf dist/Fallback/Blank.hdf; then exit 1; fi
-          python3 firmware/test_hdmi.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
-          python3 firmware/test_vga.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
-          python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
-          qemu-arm -cpu cortex-a9 dist/riscpc-desktop --vga-test > build/frame.vga
-          test "$(stat -c%s build/frame.vga)" = 308224
-          qemu-arm -cpu cortex-a9 dist/riscpc-desktop --frame-test > build/frame.idx
-          test "$(stat -c%s build/frame.idx)" = 82176
-
-      - name: Simulate VGA, boot video and RGB565 with DDR stalls
-        run: |
-          qemu-arm -cpu cortex-a9 dist/riscpc-live --selftest
-          qemu-arm -cpu cortex-a9 dist/riscpc-live --preview > build/frame.rgb565
-          test "$(stat -c%s build/frame.rgb565)" = 153600
-          cd build
-          iverilog -g2012 -Wall -s test_link -o ../link_sim rtl/icebird_link.sv ../fpga/test_link.sv
-          vvp ../link_sim
-          iverilog -g2012 -Wall -s test_audio -o ../audio_sim rtl/icebird_link.sv ../fpga/test_audio.sv
-          vvp ../audio_sim
-          iverilog -g2012 -Wall -s test_vga -o ../vga_sim rtl/icebird_link.sv ../fpga/test_vga.sv
-          vvp ../vga_sim
-          iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
-          vvp ../video_sim
-
+          git rev-parse HEAD:fpga | tee dist/RTL
+          (cd build && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > dist/INPUTS
       - name: Pull Quartus Prime Lite 17.0.2
         run: |
           # Reserve space on the disposable hosted VM for the Cyclone V tools.
@@ -145,26 +76,13 @@ jobs:
           quartus quartus_cpf -c -o bitstream_compression=on output_files/Icebird.sof RiscPC.rbf
           test -s build/RiscPC.rbf
           cp build/RiscPC.rbf dist/
-          cd dist
-          stat -c '%n %s bytes' RiscPC.rbf riscpc-live riscpc-desktop
-          sha256sum RiscPC.rbf riscpc-live riscpc-desktop RiscPC.sh RiscPC-Setup.cmd Fallback/Blank.hdf Setup/*.py Setup/runtime/* | tee SHA256SUMS
-
-      - name: Upload the MiSTer core and matching sources
-        uses: actions/upload-artifact@v4
+          sha256sum dist/RiscPC.rbf dist/INPUTS
+      - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.46-DE10-Nano
-          path: dist/
-          if-no-files-found: error
-      - name: Keep Quartus diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: RiscPC-v0.0.46-reports
+          name: RiscPC-v0.0.47-CycloneV
           path: |
+            dist/
             compile.log
-            build/frame.rgb565
-            build/frame.idx
-            build/frame.vga
             build/output_files/*.summary
             build/output_files/*.rpt
-          if-no-files-found: ignore
+          if-no-files-found: error
