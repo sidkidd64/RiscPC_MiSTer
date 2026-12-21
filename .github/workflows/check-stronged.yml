@@ -26,32 +26,29 @@ jobs:
                   for e in z.infolist():
                       n=e.filename.lower().replace(chr(92),'/')
                       leaf=n.split('/')[-1].split(',')[0]
-                      if e.file_size > 2000000 or e.is_dir(): continue
-                      if leaf in ('callaswi','clib','sharedclib','swiutils','oslib','utility','msgs','bzip2','iconv','tinct','zip','dragasprit','fontmanager','hourglass','dragasn','wimpslot','colourtran','wimp','messagetrans','taskwindow','toolbox','tbox','sparkfs','!runimage','squash','fpe','fpemulator','systempatch','territory','uri','help','draw','drag','float','fileract','filer_action','rendition','confixt','font','module','dync','dynamareas','zlib','unsqueeze','stringlib','drawfile','sounddma','basic','sound','syslog') and ('system/' in n or 'callaswi' in n or 'stronged/' in n):
+                      if e.file_size > 2500000 or e.is_dir(): continue
+                      if '!stronged/' in n and ('/tools/' in n or n.split('!stronged/')[1].count('/')==0):
                           b=z.read(e)
-                          if len(b)<24: continue
-                          off=struct.unpack_from('<I',b,20)[0]
-                          print('module',ascii(e.filename),len(b),ascii(b[off:off+90].split(bytes(1))[0]),'arc', e.extra[:24].hex())
-                          if leaf=='callaswi': print('digest',hashlib.sha256(b).hexdigest(),ascii(b[:32]))
-                      if leaf in ('!run','!boot') and ('!stronged/' in n or '!system/' in n):
+                          if b'callaswi' in b.lower(): print('callaswi',ascii(n),len(b))
+                          if leaf in ('!run','!boot') and 'tools' not in n:
+                              for l in b.decode('latin1').splitlines():
+                                  if any(m in l.lower() for m in ['rmensure','rmload','system:','rmos','if ','runimage','stronged$dir ']): print('editor',ascii(l[:150]))
+                      if 'system/' in n and leaf in ('clib','picker','callaswi','sharedclib','systempatch','utility','fpemulator'):
                           b=z.read(e)
-                          print('requirements',ascii(n),len(b),hashlib.sha256(b).hexdigest())
-                          for l in b.decode('latin1').splitlines():
-                              if not l or l.startswith('|'): continue
-                              m=re.search(r'(?i)RMEnsure\s+(\S+)\s+(\S+)',l)
-                              if m: print('needs',ascii(m.group(1)),ascii(m.group(2)), 'loads',ascii(l.split('RMLoad')[-1][:80]) if 'RMLoad' in l else '-')
-                              elif 'callaswi' in l.lower() or 'system$path' in l.lower(): print('sys',ascii(l[:90]))
-                      if 'system/' in n and leaf and len(n.split('/')) < 7 and 'modules' in n: print('path',ascii(n))
-                      if 'stronged' in n and 'modules' in n: print('editor',ascii(n))
+                          if len(b)>24:
+                              off=struct.unpack_from('<I',b,20)[0]
+                              print('module',ascii(e.filename),len(b),ascii(b[off:off+90].split(bytes(1))[0]),hashlib.sha256(b).hexdigest())
           for n in ('StrongED.zip','UniBoot.zip'):
               try: inspect(acquire(n,Path.cwd())[0])
               except Exception as e: print('archive error',repr(e))
-          for name,url in [('PlingSystem','https://www.riscosopen.org/zipfiles/platform/common/PlingSystem.zip'),('ROutils','https://rrt.sc3d.org/Software/RISC%20OS/routils.zip%2Ca91')]:
+          for name,url in [('PlingSystem','https://www.riscosopen.org/zipfiles/platform/common/PlingSystem.zip'),('Editor469','https://stronged.iconbar.com/archives/releases/se469f14.zip'),('Uni1','https://www.riscos.com/ftp_space/generic/uniboot/uniboot.zip'),('Uni2','https://riscos.com/ftp_space/generic/uniboot/uniboot.zip')]:
               try:
-                  with build_opener(SecureRedirect).open(Request(url,headers={'User-Agent':'RiscPC-MiSTer/0.0.47 (compatibility test)'}),timeout=30) as f: b=f.read(16777216)
-                  print('download',name,len(b))
+                  with build_opener(SecureRedirect).open(Request(url,headers={'User-Agent':'RiscPC-MiSTer/0.0.47 (ADFS image builder)'}),timeout=30) as f:
+                      b=f.read(16777216)
+                      print('download',name,len(b),f.status,ascii(f.headers.get_content_type()))
                   p=Path(name+'.zip')
                   p.write_bytes(b)
-                  inspect(p)
+                  if b.startswith(b'PK'): inspect(p)
+                  else: print('type',ascii(b[:48]))
               except Exception as e: print(name,repr(e))
           PY
