@@ -83,10 +83,17 @@ module icebird_video (
     assign pixel_addr = !active ? 19'd0 : vga ? vga_pos :
                         indexed ? {1'b0,desktop_row} + {9'd0,x} : {2'b0,addr};
     assign vblank = x == 0 && y == 480;
-    (* ramstyle = "M10K" *) reg [6:0] card [0:76799];
+    // Keep each synchronous ROM at the proven Cyclone V nibble width.
+    // The top bit of the upper nibble is reserved. Both ports use the
+    // same address and clock so the pixel pipeline stays two cycles long.
+    (* ramstyle = "M10K" *) reg [3:0] card [0:76799];
+    (* ramstyle = "M10K" *) reg [3:0] card_hi [0:76799];
     initial $readmemh("card.mem", card);
-    reg [6:0] index;
-    always @(posedge clk) index <= card[addr];
+    initial $readmemh("card_hi.mem", card_hi);
+    reg [3:0] index_lo, index_hi;
+    always @(posedge clk) index_lo <= card[addr];
+    always @(posedge clk) index_hi <= card_hi[addr];
+    wire [6:0] index = {index_hi[2:0], index_lo};
 
     function automatic [23:0] colour(input [6:0] code);
         case (code)

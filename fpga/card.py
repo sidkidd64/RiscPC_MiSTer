@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build the RiscPC test card as a 7-bit FPGA ROM with the Icebird emblem."""
+"""Build the RiscPC test card as two four-bit FPGA ROMs with the Icebird emblem."""
 from pathlib import Path
 from math import isqrt
 
@@ -180,6 +180,8 @@ text(94,220,'SCRIPTS / RISCPC START',7)
 text(263,220,'F12 OSD',9)
 
 assert len(palette) <= 128 and all(max(row) < len(palette) for row in pixels)
-Path('card.mem').write_text(''.join(f'{v:02x}\n' for row in pixels for v in row))
+# One hex digit per word in each M10K ROM on Quartus 17.
+for name, shift in (('card.mem', 0), ('card_hi.mem', 4)):
+    Path(name).write_text(''.join(f'{(v >> shift) & 15:x}\n' for row in pixels for v in row))
 Path('palette.vh').write_text(''.join(
     f"7'h{i:x}: colour = 24'h{rgb};\n" for i,rgb in enumerate(palette)))
