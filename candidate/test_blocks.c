@@ -8,7 +8,7 @@
 
 enum {
     L2_OFF = 0x4000, CODE_OFF = 0x10000, MEM_WORDS = 5 * 1024,
-    PATCH_WORD = 39, CASES = 32, BATCHES = 96, ROM_CASE = CASES
+    PATCH_WORD = 39, CASES = 64, BATCHES = 192, ROM_CASE = CASES
 };
 
 // Full snapshots catch overwritten RAM, stale immediates and side effects
@@ -27,7 +27,13 @@ static uint32_t block_alu(unsigned i, unsigned variant, uint32_t r)
     unsigned rn = (op == 13 || op == 15) ? 0 : (r >> 4) % 7;
     unsigned rd = test ? 0 : (r >> 12) % 7;
     uint32_t rhs = (r >> 20) % 7;
-    switch ((r >> 2) & 3) {
+    // Keep an extra set of programs entirely within the A32 ALU subset.
+    // These run hot long enough for direct execution, including ADC/SBC
+    // and rotated logical immediates with both carry outcomes.
+    if (variant >= 32) {
+        if (variant >= 48) cond = (i + variant) % 15;
+        if (r & 4) rhs = (1u << 25) | (r >> 20);
+    } else switch ((r >> 2) & 3) {
         case 0: rhs = (1u << 25) | (r >> 20); break; // rotated immediate
         case 1: rhs |= (r >> 8) & 0xfe0; break;      // immediate shift
         case 2: rhs |= 0x10 | (r & 0x60) | (((r >> 22) % 7) << 8); break;
@@ -203,17 +209,20 @@ int main(void)
     cp15_write(0xee030f10,1);
     cp15_write(0xee010f10,0x127d);
     const unsigned modes[] = {USER, SUPERVISOR, 0x10|USER, 0x10|SUPERVISOR};
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < 4; ++i) {
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+        unsigned before_native = rpc_batch.translated;
+#endif
         for (unsigned v = 0; v <= CASES; ++v) {
             block_trial(modes[i],v,1);
             block_trial(modes[i],v,0);
         }
-#if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+        if (rpc_batch.translated == before_native)
+            fatal("No native instructions checked in mode %x\n",modes[i]);
+#endif
+    }
     printf("Native instructions checked: %u\n",rpc_batch.translated);
-#ifdef RPC_REQUIRE_NATIVE
-    if (!rpc_batch.translated) fatal("Native engine was not exercised\n");
-#endif
-#endif
     printf("PASS: %u paired batches, 26/32-bit ALU, post-index, SMC and MMU aliases\n",
            4 * (CASES + 1) * BATCHES);
     free(image); free(main_ram); free(video);

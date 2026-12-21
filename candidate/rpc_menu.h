@@ -124,9 +124,10 @@ static int rpc_menu(int argc, char **argv)
 {
     int bench = !strcmp(argv[1],"--menu-benchmark");
     int stop = !strcmp(argv[1],"--menu-stop");
+    int burst_cpu = !strcmp(argv[1],"--menu-burst");
     int manual = !strcmp(argv[1],"--menu-wait");
     if ((bench || stop) ? argc != 2 :
-        ((!manual && strcmp(argv[1],"--menu-start")) || (argc != 5 && argc != 7) ||
+        ((!manual && !burst_cpu && strcmp(argv[1],"--menu-start")) || (argc != 5 && argc != 7) ||
         strcmp(argv[2],"--hd4") || (argc == 7 && strcmp(argv[4],"--hd5")) ||
         strcmp(argv[argc-1],RPC_MENU_DIR "RISCOS.ROM"))) return 1;
     // A caller can start with stdin closed. Keep control, lock and log
@@ -197,8 +198,8 @@ static int rpc_menu(int argc, char **argv)
         if (poll(&control,1,100) != 0) { dprintf(logfd,"Launch cancelled.\n"); _exit(0); }
         if (hdmi_core()) {
             close(lock); // hdmi_open takes the normal hardware lock
-            argv[1] = argv[0];
-            int rc = rpc_menu_child(ctl,&logfd,argv+1,0);
+            argv[1] = burst_cpu ? "--burst" : argv[0];
+            int rc = rpc_menu_child(ctl,&logfd,burst_cpu ? argv : argv+1,0);
             if (logfd >= 0) { dprintf(logfd,"HPS exit=%d\n",rc); fsync(logfd); }
             _exit(rc);
         }
