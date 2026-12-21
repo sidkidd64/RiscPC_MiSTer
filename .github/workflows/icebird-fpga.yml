@@ -19,7 +19,9 @@ jobs:
     name: DE10-Nano SA-110 desktop, HDMI and OSD
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    # Use the known-good v0.0.46 bitstream on the audio test branch.
     env:
+      SD0_TEST: ${{ github.ref_name == 'test/sd0-46a' }}
       TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
       RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
       QUARTUS: raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
@@ -108,7 +110,30 @@ jobs:
           iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
           vvp ../video_sim
 
+      - name: Compare immediate and delayed SoundDMA refills under QEMU
+        if: env.SD0_TEST == 'true'
+        run: |
+          cp firmware/test_sd0.c desktop/
+          (cd desktop && arm-linux-gnueabihf-gcc -std=gnu11 -mcpu=cortex-a9 -O3 -flto -Wall -Werror -fno-strict-aliasing -DICEBIRD_HDMI -Ilive -Isrc -static test_sd0.c arm.o common.o -lm -o test_sd0)
+          qemu-arm -cpu cortex-a9 desktop/test_sd0
+          mkdir audio
+          cp dist/riscpc-desktop audio/riscpc-desktop-46a
+          cp firmware/RiscPC-46a.sh audio/
+          sh -n audio/RiscPC-46a.sh
+          cp docs/SD0-46a.md audio/START.md
+          cp -R dist/source/firmware audio/source
+          cp firmware/{test_sd0.c,RiscPC-46a.sh} dist/source/{REVISIONS,icebird-fpga.yml} audio/source/
+          (cd audio && sha256sum RiscPC-46a.sh riscpc-desktop-46a | tee SHA256SUMS)
+      - name: Upload the standalone v0.0.46 audio test
+        if: env.SD0_TEST == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiscPC-v0.0.46a-SD0
+          path: audio/
+          if-no-files-found: error
+
       - name: Pull Quartus Prime Lite 17.0.2
+        if: env.SD0_TEST != 'true'
         run: |
           # Reserve space on the disposable hosted VM for the Cyclone V tools.
           if [ "$(df -BG --output=avail / | tail -1 | tr -dc '0-9')" -lt 23 ]; then
@@ -124,6 +149,7 @@ jobs:
           docker run --rm --network none "$image" quartus_sh --version
 
       - name: Compile RiscPC for Cyclone V and check timing
+        if: env.SD0_TEST != 'true'
         run: |
           set -o pipefail
           quartus() {
@@ -150,13 +176,14 @@ jobs:
           sha256sum RiscPC.rbf riscpc-live riscpc-desktop RiscPC.sh RiscPC-Setup.cmd Fallback/Blank.hdf Setup/*.py Setup/runtime/* | tee SHA256SUMS
 
       - name: Upload the MiSTer core and matching sources
+        if: env.SD0_TEST != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: RiscPC-v0.0.46-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
-        if: always()
+        if: always() && env.SD0_TEST != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: RiscPC-v0.0.46-reports

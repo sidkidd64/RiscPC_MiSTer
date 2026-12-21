@@ -797,6 +797,7 @@ static uint8_t floppy_io(unsigned port, int write, uint8_t v)
 static struct {
     uint32_t addr[4];
     uint8_t status, control, initialized;
+    unsigned programming, generation;
     unsigned hz, phase, logs, swaps, frames, skipped;
     int count;
 } sd0 = {
@@ -823,11 +824,20 @@ static uint32_t sound_io(unsigned reg, int write, uint32_t data)
         data = slot == 5 ? sd0.status : 0;
     } else if (slot < 4) {
         sd0.addr[slot] = data;
+        // Keep the existing register/IRQ behaviour. A live DMA reader
+        // between CUR and END must not pair a new page with an old size.
+        unsigned bit = 1u << (slot >> 1);
+        if (slot & 1) sd0.programming &= ~bit;
+        else sd0.programming |= bit;
         sd0.status &= IOMD_DMA_STATUS_BUFFER;
         bank_dma.status &= ~IOMD_IRQDMA_SOUND_0;
         sync_lines();
     } else if (slot == 4) {
         sd0.control = data & 0xff;
+        if ((data & 0x80) || !(data & 0x20)) {
+            ++sd0.generation;
+            sd0.programming = 0;
+        }
         if (data & 0x80) {
             sd0.initialized = 1;
             sd0.status = IOMD_DMA_STATUS_INTERRUPT | IOMD_DMA_STATUS_OVERRUN;
@@ -2666,7 +2676,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.46 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.46a / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2688,7 +2698,7 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.46 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.46a / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     if (!self) {
         if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
         configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);
