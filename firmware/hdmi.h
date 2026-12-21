@@ -75,7 +75,7 @@ static volatile uint32_t *hdmi_map(int fd, unsigned base, size_t bytes)
 
 static int hdmi_open(struct hdmi_port *p)
 {
-    if (!hdmi_core()) fatal("Load Computer -> RiscPC v0.0.46 first (check /tmp/CORENAME)\n");
+    if (!hdmi_core()) fatal("Load Computer -> RiscPC v0.0.47 first (check /tmp/CORENAME)\n");
     FILE *f = fopen("/proc/iomem","r");
     if (!f || !hdmi_check_ram(f)) fatal("Cannot verify the MiSTer DDR window. No writes.\n");
     fclose(f);
@@ -348,9 +348,10 @@ static int hdmi_run(int simulate, int chart)
             rpc_pcm_live = 1;
             rpc_audio_start(&pcm,port.pcm,port.status,rpc_now());
             if (chart == 2) rpc_realtime = 1;
-            puts("SD0 stereo -> MiSTer 48000 Hz. OSD Sound controls mute.");
+            puts("SD0 bank snapshot -> MiSTer 48000 Hz. OSD Sound controls mute.");
         }
     }
+    unsigned prior_fast = rpc_batch.accelerated;
     while (!hdmi_stop) {
         if (chart) {
             unsigned long long now = hdmi_ms();
@@ -439,7 +440,7 @@ static int hdmi_run(int simulate, int chart)
                    "keys=%u mouse=%u releases=%u lost=%u screen=%ux%u/%u output=%s "
                    "layout=%s leds=%u IDE=%llu/%llu/%llu "
                    "SD0_Hz=%u PCM_nonzero=%llu PCM_starved=%llu PCM_late=%u "
-                   "PCM_queued=%u PCM_gaps=%u\n",
+                   "PCM_queued=%u PCM_gaps=%u PCM_changed=%u/%u PCM_irq_late=%u burst=%.1f%%\n",
                    steps,current,(steps-prior_steps)/(ms*1000.0),
                    (port.acknowledgements-prior_ack)*1000.0/ms,port.acknowledgements,
                    wimp_init,wimp_poll,wimp_idle,desktop.errors,
@@ -449,7 +450,11 @@ static int hdmi_run(int simulate, int chart)
                    !port.bpp ? "blank" : port.scaled ? "scaled" : "native",
                    rpc_uk ? "UK" : "DE",rpc_key_leds(),
                    (unsigned long long)rpc_ide.reads,(unsigned long long)rpc_ide.writes,
-                   (unsigned long long)rpc_ide.errors,sd0.hz,pcm.audible,pcm.stalled,pcm.late,pcm.queued,pcm.gaps);
+                   (unsigned long long)rpc_ide.errors,sd0.hz,pcm.audible,pcm.stalled,pcm.late,pcm.queued,pcm.gaps,
+                   pcm.changed,pcm.captured,pcm.irq_late,
+                   steps == prior_steps ? 0.0 :
+                       100.0*(rpc_batch.accelerated-prior_fast)/(steps-prior_steps));
+            prior_fast = rpc_batch.accelerated;
             prior_t0 = clocks[0].expiries;
             prior_edges = frame_edges;
             prior_bytes = port.bytes;

@@ -1,0 +1,96 @@
+RiscPC v0.0.47 für den MiSTer DE10-Nano
+Icebird Edition
+
+UPDATE VON 0.0.46 ODER 0.0.46b
+
+1. RISC OS herunterfahren, die Bestätigung abwarten, dann im SSH-Fenster
+   Strg+C drücken. Den Prozess vollständig beenden lassen. Vor dem Test
+   die Festplatten sichern. Die ZIP-Datei auf Windows komplett entpacken.
+
+2. Diese drei Dateien aus demselben Paket auf die SD-Karte kopieren.
+
+   RiscPC.rbf       nach /media/fat/_Computer/
+   RiscPC.sh        nach /media/fat/
+   riscpc-desktop   nach /media/fat/
+
+   Das ROM und deine Bootplatte bleiben unter /media/fat/games/RiscPC/.
+   Laufwerk :4 verwendet HD4-46.hdf, falls vorhanden, sonst HD4.hdf.
+   Bei einem funktionierenden 0.0.46-System brauchst du weder eine
+   Neuinstallation noch den alten Befehl --upgrade.
+
+3. Auf dem MiSTer Computer → RiscPC neu laden. Die Testkarte zeigt
+   V0.0.47. Im F12-Menü Source auf Auto, USB input und Sound auf On.
+   Menü schließen. Für den ersten Test die Lautstärke niedrig einstellen.
+   Ab jetzt immer RiscPC.sh benutzen, auch nach dem Test mit 0.0.46b.
+   Die Meldung „RPC46 heartbeat OK“ ist richtig. Die Nummer bezeichnet
+   die kompatible Schnittstelle zwischen ARM und FPGA.
+
+STRONGED INSTALLIEREN
+
+4. Auf Windows im entpackten Ordner RiscPC-Update.cmd starten und nach
+   Prüfen der Downloadbedingungen mit j bestätigen. Der Unterordner Setup
+   muss neben der CMD-Datei bleiben. Das Programm lädt die persönlichen
+   Kopien der Editorpakete und des Systemarchivs und erzeugt Editor.hdf
+   mit 128 MiB. Eine vorhandene Datei wird nicht ersetzt.
+
+5. Editor.hdf nach /media/fat/games/RiscPC/ kopieren. Über SSH bei
+   gestopptem Desktop die folgenden Befehle einzeln ausführen.
+
+   sh /media/fat/RiscPC.sh --selftest
+   sh /media/fat/RiscPC.sh --check-ide Editor.hdf
+   sh /media/fat/RiscPC.sh Editor.hdf
+
+   Bei einem Fehler anhalten. Die zweite Platte erscheint als
+   „IDE :5 read-only“. Die erste Platte ist beschreibbar.
+
+6. Im RISC-OS-Desktop das Laufwerk Editor47 öffnen. Den ganzen Ordner
+   Editor47 aus diesem Laufwerk auf die oberste Ebene der Bootplatte
+   ziehen. Keinen vorhandenen Ordner überschreiben. Dann auf der
+   Bootplatte Editor47 öffnen und !StrongED doppelt anklicken.
+   !StrED_cfg daneben lassen. Die alte Kopie in Apps bleibt unverändert.
+
+   Einen kurzen Text in Documents speichern und wieder öffnen. Falls
+   4.70a22 noch einen Fehler meldet, bitte den genauen Wortlaut sichern.
+   Nach einem Neustart kannst du alternativ den Ordner Stable nach :4
+   kopieren und daraus 4.69f14 starten. Die Versionen getrennt testen.
+
+DEMO-PLATTE WECHSELN
+
+7. Vor einem Wechsel wie in Schritt 1 herunterfahren. Eine Kopie deines
+   ADFS-Images nach /media/fat/games/RiscPC/ legen. Demos.hdf durch den
+   echten Namen ersetzen. Bei Leerzeichen den Namen in Anführungszeichen
+   setzen. Erst prüfen, dann starten.
+
+   sh /media/fat/RiscPC.sh --check-ide Demos.hdf
+   sh /media/fat/RiscPC.sh Demos.hdf
+
+   Die Demo-Platte ist schreibgeschützt. Falls ein Programm eigene
+   Einstellungen speichern will, kopiere es zuerst auf die Bootplatte.
+   Ohne zweiten Dateinamen startet RiscPC.sh nur mit der Bootplatte.
+
+TEMPO UND TON PRÜFEN
+
+8. Bei gestopptem Desktop über SSH ausführen.
+
+   sh /media/fat/RiscPC.sh --benchmark
+   sh /media/fat/RiscPC.sh --reference --benchmark
+   sh /media/fat/RiscPC.sh --sound-test
+
+   Die beiden Benchmarks prüfen je 3 × 20 Millionen Gastbefehle ohne
+   ROM und ohne Laufwerke. Beide müssen checksum=02ffba6c liefern.
+   --reference schaltet die Befehlsgruppen ab und lässt die schnellere
+   Adressübersetzung aktiv. Der Tontest spielt links 500 Hz, rechts 1 kHz.
+   Den echten Startton hörst du beim normalen Start des Desktops.
+
+   sh /media/fat/RiscPC.sh
+
+   Für einen Vergleich am Desktop mit demselben Image nach dem
+   Herunterfahren nochmals mit --reference starten. Die Live-Zeilen
+   zeigen die MIPS unter Last. burst gibt den Anteil der im schnellen
+   Pfad ausgeführten Befehle an. ACK_fps zählt Bildbestätigungen.
+
+NEUINSTALLATION
+
+Nur für eine neue Bootplatte RiscPC-Setup.cmd verwenden. Es erzeugt
+HD4.hdf mit !Boot, Apps.!StrongED und Tools.!SparkFS. Das eigene
+RISCOS.ROM wird separat benötigt. Weitere Hinweise stehen in START.md.

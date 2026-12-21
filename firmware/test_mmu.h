@@ -28,9 +28,9 @@ static void mmu_selftest(void)
     MMU_CHECK(*getpccache(va) == 24); // modified code via a physical alias
     mem_write8(va + 1024, 19);
     MMU_CHECK(*getpccache(va + 1024) == 19);
-    uint32_t privileged = mappings[0][0].tag;
+    uint32_t privileged = rpc_entry(va, 0)->tag;
     mem_set_privilege(0);
-    MMU_CHECK(*getpccache(va) == 24 && mappings[0][0].tag != privileged);
+    MMU_CHECK(*getpccache(va) == 24 && rpc_entry(va, 0)->tag != privileged);
     MMU_CHECK(physical(va + 1024, PEEK) == UINT32_MAX);
     mem_set_privilege(1);
 
@@ -70,11 +70,16 @@ static void mmu_selftest(void)
     mem_set_privilege(1);
     MMU_CHECK(arm_exec() == 200 && pccache == (va + 1024) >> 10);
 
-    // L2 is marked as a translation table, even when its write map is hot.
+    // Both virtual aliases may have direct write grants before the page
+    // becomes a translation table. A new fetch walk must revoke both.
+    const uint32_t alias = 0x01104000;
+    mem_write32(RAM + 4*(alias >> 20), RAM | 0xc02);
     rpc_write32(l2 + 512, 0); // invalidates its old tag
     rpc_write32(l2 + 512, 0); // refill before a walk marks this page
+    rpc_write32(alias + 512, 0);
+    MMU_CHECK(rpc_scalar(l2, 2) && rpc_scalar(alias, 2) == rpc_scalar(l2, 2));
     MMU_CHECK(arm_exec() == 200 && pccache == (va + 1024) >> 10);
-    MMU_CHECK(!rpc_scalar(l2, 2));
+    MMU_CHECK(!rpc_scalar(l2, 2) && !rpc_scalar(alias, 2));
     arm.reg[0] = 0xff2;
     arm.reg[1] = 0;
     arm_store_multiple(0xe8820003, l2, 0); // STMIA r2,{r0,r1}
@@ -91,7 +96,7 @@ static void mmu_selftest(void)
     MMU_CHECK(!rpc_batch.done && steps == before + 1000);
     puts("PASS: live scalar and ARM block transfers, writeback and RAM guards");
     cp15_write(0xee030f10, 0);
-    MMU_CHECK(!mappings[0][0].tag && physical(va, PEEK) == UINT32_MAX);
+    MMU_CHECK(!rpc_entry(va, 0)->tag && physical(va, PEEK) == UINT32_MAX);
     cp15_write(0xee010f10, 0x70);
     puts("PASS: MMU subpages, privilege, descriptor stores, aliases and modified code");
 #undef MMU_CHECK

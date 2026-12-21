@@ -4,6 +4,68 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.47 — StrongED, the RiscPC bell and faster ARM execution
+
+[Build for DE10-Nano](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Test installation media](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-media.yml)
+
+For the original DE10-Nano, your own RISC OS 3.70 ROM and an ADFS hard disc. The desktop uses 640×480 with 256 colours. The guest has 128 MiB of RAM and 2 MiB of VRAM. Keep backups before testing. Shut down from RISC OS, wait for confirmation, then press Ctrl+C in SSH. Wait for the process to exit before switching media or cores.
+
+### Update an existing v0.0.46 or v0.0.46b system
+
+Extract the ZIP into a new Windows x64 folder and keep the Setup subfolder. Copy the following files from the same package. Use the regular launcher again after the sound test versions.
+
+| File | Destination |
+| --- | --- |
+| RiscPC.rbf | /media/fat/_Computer/ |
+| RiscPC.sh and riscpc-desktop | /media/fat/ |
+| Editor.hdf, generated below | /media/fat/games/RiscPC/ |
+
+Keep your existing RISCOS.ROM and discs in /media/fat/games/RiscPC/. The launcher prefers HD4-46.hdf over HD4.hdf for writable drive **:4**. Leave both files in place. Skip setup and --upgrade if you already have the working v0.0.46 desktop. Reload Computer → RiscPC, check **V0.0.47** on the test card, select Source → Auto, USB input → On and Sound → On, then close F12. The FPGA protocol is still RPC46. Check the v0.0.47 banner in SSH as well.
+
+### Install StrongED without replacing the boot volume
+
+1. On Windows run **RiscPC-Update.cmd**, review the download conditions and type **j**. It downloads the two original [StrongED releases](https://stronged.iconbar.com/) and [!System](https://www.riscosopen.org/zipfiles/platform/common/PlingSystem.zip) for personal use. It verifies both editor ZIP hashes, the exact CallASWI module hash and the resulting FileCore files. Allow space for a 128 MiB transfer image plus the downloads. Existing images are never overwritten.
+2. Copy the new **Editor.hdf** to the directory above. With the desktop stopped, run the commands below over SSH. Verify **IDE :5 read-only**.
+
+```sh
+sh /media/fat/RiscPC.sh --selftest &&
+sh /media/fat/RiscPC.sh --check-ide Editor.hdf &&
+sh /media/fat/RiscPC.sh Editor.hdf
+```
+
+3. Open drive :5 (Editor47). Drag the entire **Editor47** folder to the root of drive :4. Keep !StrED_cfg beside !StrongED. Avoid merging with an existing folder. Start **:4.$.Editor47.!StrongED** from the copy. The old copy under Apps is unchanged. Create a text file, save it in Documents and reopen it.
+4. The 4.70a22 loader ensures CallASWI 0.20 is available on 3.70 before the original HeapSort32 check. The module lives inside the app. No !System files are replaced. If the editor still fails, record the exact message. After a clean guest restart, copy **Stable** from :5 to :4 and try the original 4.69f14 in its own session. Both editions require the usual !Boot environment.
+5. Shut down as described above. Next time, omit Editor.hdf. The copied editor stays on :4.
+
+### Test a demo disc
+
+Use a copy of a raw ADFS HDD with 512-byte sectors and a valid FileCore boot block. Replace Demos.hdf with the actual name and quote names containing spaces. Drive **:5** is read-only. Copy a demo to :4 if it needs to save settings.
+
+```sh
+sh /media/fat/RiscPC.sh --check-ide Demos.hdf &&
+sh /media/fat/RiscPC.sh Demos.hdf
+```
+
+### Compare speed and sound
+
+Run these separately while the desktop is stopped. The benchmark uses three timed runs of 20 million synthetic guest instructions each, including ROM/RAM transitions, small pages, stack operations and conditional execution. It does not open a ROM, FPGA or HDD. Both paths must report **checksum=02ffba6c**. The second command disables the new instruction grouping. Both paths use the updated MMU cache.
+
+```sh
+sh /media/fat/RiscPC.sh --benchmark
+sh /media/fat/RiscPC.sh --reference --benchmark
+sh /media/fat/RiscPC.sh --sound-test
+sh /media/fat/RiscPC.sh
+```
+
+- Compare **Live MIPS** on the same board and workload. The counter uses actual guest steps and monotonic time. **burst** is the percentage handled by the grouped interpreter. **ACK_fps** counts FPGA presentations including repeated images. A fast synthetic result cannot establish desktop or demo throughput. Use **--reference** before a disc name to diagnose regressions.
+- Grouped execution ends at timer and trace boundaries. It uses live opcode words, checks the current 1 KiB permission grant and delegates exceptions, devices, page-table writes and unusual encodings to the full decoder. The tracer keeps its own instruction path.
+- The v0.0.46b bell uses speaker voice 1 and 16-bit guest audio. SD0 takes a coherent bank after in-place conversion. At boot look for **serial16=1**, **source_Hz=20833**, **output_Hz=48000** and **gaps=0**. Start at low volume. The separate sound test plays 500 Hz left, then 1 kHz right.
+- Other options include **--uk**, **--no-boot**, **--rom-only** and **--colours**. Diagnostic messages can include guest filenames and error text. Remove private details before sharing logs.
+
+### New installation only
+
+Run **RiscPC-Setup.cmd** on Windows x64 to make a new 128 MiB HD4.hdf with [Universal Boot](https://www.riscos.com/ftp_space/generic/uniboot/index.htm), the corrected Apps.!StrongED and [SparkFS](https://www.davidpilling.com/wiki/index.php/SparkFS). Review the [personal download conditions](https://www.riscos.com/ftp_space/370/index.htm). Copy it alongside your own RISCOS.ROM. Existing v0.0.45 installations can follow the v0.0.46 copy-only migration instructions in the repository. The archive contains the portable Python runtime, its licence, source code and a blank fallback disc. No ROM, application archives or personal data are included.
+
 ## v0.0.46 — Native Mode 28 with !Boot and buffered stereo
 
 [Build for DE10-Nano](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Test UniBoot and the Windows installer](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-media.yml)

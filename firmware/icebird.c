@@ -21,7 +21,8 @@ static unsigned long long gap_reads;
 #ifdef ICEBIRD_HDMI
 #include "rpc_cpu.h"
 struct rpc_batch rpc_batch = { .trace = 1 };
-unsigned current, last_op;
+#define current (rpc_batch.fetch_pc)
+#define last_op (rpc_batch.fetch_op)
 #define steps (rpc_batch.completed + rpc_batch.done)
 #else
 static unsigned long long steps;
@@ -306,7 +307,10 @@ static unsigned long long ram_zero32;
 // Tag successful translations by access type and privilege. Cache a pointer
 // into the current backing store, never an opcode or a device register.
 struct mapping mappings[3][64];
-uint8_t table_used[130 * MIB / 1024];
+// Physical addresses are only needed on the slow path. Keep each
+// interpreter entry to a tag and a pointer (8 bytes on Cortex-A9).
+static uint32_t mapped_pa[3][64];
+static uint8_t table_used[130 * MIB / 1024];
 
 static void invalidate_mappings(void)
 {
@@ -797,6 +801,7 @@ static uint8_t floppy_io(unsigned port, int write, uint8_t v)
 static struct {
     uint32_t addr[4];
     uint8_t status, control, initialized;
+    unsigned programming, generation;
     unsigned hz, phase, logs, swaps, frames, skipped;
     int count;
 } sd0 = {
@@ -823,11 +828,20 @@ static uint32_t sound_io(unsigned reg, int write, uint32_t data)
         data = slot == 5 ? sd0.status : 0;
     } else if (slot < 4) {
         sd0.addr[slot] = data;
+        // Keep the existing register/IRQ behaviour. A live DMA reader
+        // between CUR and END must not pair a new page with an old size.
+        unsigned bit = 1u << (slot >> 1);
+        if (slot & 1) sd0.programming &= ~bit;
+        else sd0.programming |= bit;
         sd0.status &= IOMD_DMA_STATUS_BUFFER;
         bank_dma.status &= ~IOMD_IRQDMA_SOUND_0;
         sync_lines();
     } else if (slot == 4) {
         sd0.control = data & 0xff;
+        if ((data & 0x80) || !(data & 0x20)) {
+            ++sd0.generation;
+            sd0.programming = 0;
+        }
         if (data & 0x80) {
             sd0.initialized = 1;
             sd0.status = IOMD_DMA_STATUS_INTERRUPT | IOMD_DMA_STATUS_OVERRUN;
@@ -1660,8 +1674,19 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
     if (kind == PEEK && !plain_memory(pa)) return 0;
     if (pa >= 0x18000000u) return 0;
 #ifdef ICEBIRD_HDMI
-    if (kind != PEEK && (pa - RAM < 128*MIB || pa - VRAM < 16*MIB))
-        table_used[backing_page(pa)] = 1;
+    if (kind != PEEK && (pa - RAM < 128*MIB || pa - VRAM < 16*MIB)) {
+        unsigned page = backing_page(pa);
+        if (!table_used[page]) {
+            table_used[page] = 1;
+            // A previously writable page just became a translation table.
+            // Revoke direct stores through *all* existing RAM aliases.
+            // VRAM always uses the tracked path, including its mirrors.
+            if (pa >= RAM)
+                for (unsigned i = 0; i < 64; ++i)
+                    if (mapped_pa[2][i] == (pa & ~1023u))
+                        mappings[2][i].tag |= RPC_TRACKED;
+        }
+    }
 #endif
     return *word(pa, 0);
 }
@@ -1720,18 +1745,23 @@ static uint32_t physical(uint32_t va, unsigned kind)
 static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
 {
     struct mapping *m = rpc_entry(va, kind);
+    uint32_t *saved = &mapped_pa[kind][m - mappings[kind]];
     uint32_t tag = rpc_tag(va);
-    if (m->tag != tag) {
+    if ((m->tag & ~RPC_TRACKED) != tag) {
         uint32_t addr = physical(va, kind);
         if (!plain_memory(addr) || (kind == 2 && addr < ROM_WINDOW)) {
             *pa = addr;
             return NULL;
         }
-        m->pa = addr & ~1023u;
-        m->base = word(m->pa, kind == 2);
+        *saved = addr & ~1023u;
+        m->base = word(*saved, kind == 2);
+        // The inline path requires an exact tag. Decide once at fill time
+        // whether this store needs tracking, not on every word or byte.
+        if (kind == 2 && (addr < RAM || table_used[backing_page(addr)]))
+            tag |= RPC_TRACKED;
         m->tag = tag;
     }
-    *pa = m->pa | (va & 1023);
+    *pa = *saved | (va & 1023);
     return m->base + ((va >> 2) & 255);
 }
 #endif
@@ -2167,6 +2197,7 @@ const uint32_t *getpccache(uint32_t a)
 void mem_set_privilege(int priv)
 {
 #ifdef ICEBIRD_HDMI
+    priv = !!priv; // privilege occupies exactly bit zero in each MMU tag
     if (priv != memmode) pccache = UINT32_MAX;
 #endif
     memmode = priv;
@@ -2196,7 +2227,9 @@ void cp15_write(uint32_t op, uint32_t value)
                reg, value, current, crm, opc2);
     if (op & 0x00e00000) stop("CP15 opcode", op);
 #ifdef ICEBIRD_HDMI
-    if (reg == 1 || reg == 2 || reg == 3 || reg == 7 || reg == 8)
+    // c7 cache maintenance cannot alter a translation. The fetch
+    // pointer is still dropped below, its backing data is always live.
+    if (reg == 1 || reg == 2 || reg == 3 || reg == 8)
         invalidate_mappings();
 #endif
     if (reg == 7 || reg == 8) {
@@ -2496,6 +2529,17 @@ int debugger_bad_mode(uint32_t mode, uint32_t pc) { stop("CPU mode", mode); }
 void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
 {
 #ifdef ICEBIRD_HDMI
+    // After the first twelve vectors there is no fetch diagnostic to
+    // print. Keep any existing first-return or Paint watch armed.
+    if (mode == SUPERVISOR && vector == 0x0c && swi_pending &&
+        swi_entries > 12 && !paint.resume) {
+        swi_pending = 0;
+        return;
+    }
+    if (mode == UNDEFINED && vector == 8 && fpa_pending && fpa_traps > 12) {
+        fpa_pending = 0;
+        return;
+    }
     rpc_batch.trace = 1;
     rpc_batch.boundary = 0;
 #endif
@@ -2596,6 +2640,7 @@ static void load_rom(const char *path)
 #include "hdmi.h"
 #include "rpc_boot.h"
 #include "rpc_upgrade.h"
+#include "rpc_speed.h"
 #include "test_mmu.h"
 #include "test_ide.h"
 #endif
@@ -2610,6 +2655,14 @@ int main(int argc, char **argv)
         0xee105f10,             // MRC p15,0,r5,c0,c0,0
         0xeafffffe              // spin
     };
+#ifdef ICEBIRD_HDMI
+    if (argc > 1 && !strcmp(argv[1], "--reference")) {
+        rpc_batch.reference = 1;
+        argv[1] = argv[0];
+        ++argv; --argc;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--benchmark")) return rpc_benchmark();
+#endif
     int self = argc == 2 && !strcmp(argv[1], "--selftest");
 #ifdef ICEBIRD_HDMI
     int simulate = argc == 3 && !strcmp(argv[1], "--simulate");
@@ -2638,9 +2691,9 @@ int main(int argc, char **argv)
         }
         if (arg != argc-1 || argv[arg][0] == '-' || !argv[arg][0] ||
             (!hd4 && (hd5 || noboot)) || (hd4 && !hd4[0]) || (hd5 && !hd5[0])) {
-            fprintf(stderr, "Usage: %s [--uk] [--mono] [--hd4 writable.hdf "
+            fprintf(stderr, "Usage: %s [--reference] [--uk] [--mono] [--hd4 writable.hdf "
                     "[--hd5 readonly.hdf] [--no-boot]] ROM | --selftest | --colours | "
-                    "--sound-test | --check-ide HD4 [HD5] | --upgrade-ide OLD NEW\n", argv[0]);
+                    "--sound-test | --benchmark | --check-ide HD4 [HD5] | --upgrade-ide OLD NEW\n", argv[0]);
             return 1;
         }
         argv += arg-1;
@@ -2666,7 +2719,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.46 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.47 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2688,7 +2741,8 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.46 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.47 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    printf("CPU decoder=%s\n",rpc_batch.reference ? "reference" : "burst");
     if (!self) {
         if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
         configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);

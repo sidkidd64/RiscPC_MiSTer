@@ -62,11 +62,13 @@ def dir_check(data, end):
     return fold(state)
 
 
-def disc_record(name):
+def disc_record(name, data_only=False):
     record = bytearray(60)
+    # The transfer disc can be mounted alongside the boot volume. Give
+    # it a different disc ID and boot option 0 (no action).
     struct.pack_into('<10BHIIH10s', record, 0,
-                     9, 32, 16, 0, ID_BITS, 9, 0, 2, 0, NZONES,
-                     32, ROOT, SIZE, 0x5243, name.ljust(10, b' '))
+                     9, 32, 16, 0, ID_BITS, 9, 0, 0 if data_only else 2, 0, NZONES,
+                     32, ROOT, SIZE, 0x4547 if data_only else 0x5243, name.ljust(10, b' '))
     return record
 
 
@@ -200,15 +202,17 @@ class Node:
 
 
 class Image:
-    def __init__(self, name='Icebird'):
+    def __init__(self, name='Icebird', *, data_only=False):
+        self.data_only = data_only
         self.name = encoded(name)
         require(len(self.name) >= 2, 'Disc name too short')
         self.root = Node(b'$')
         self.root.address = ROOT
         self.root.extents = [(MAP_START + 2 * NZONES, DIR_BYTES // SECTOR)]
         self.payload = 0
-        for folder in ('Apps', 'Tools', 'Demos', 'Documents'):
-            self.mkdir(folder)
+        if not data_only:
+            for folder in ('Apps', 'Tools', 'Demos', 'Documents'):
+                self.mkdir(folder)
 
     def _insert(self, path, data, meta):
         parts = path.split('/')
@@ -265,7 +269,7 @@ class Image:
                 self._insert(name, data, meta)
 
     def write(self, path):
-        if b'!BOOT' not in self.root.children:
+        if not self.data_only and b'!BOOT' not in self.root.children:
             self.add_file('!Boot', b'Desktop\n', 0xfeb)
         alloc = Allocation()
         nodes = [(self.root, self.root, '')]
@@ -275,7 +279,7 @@ class Image:
                 node.address, node.extents = alloc.allocate(node.length)
                 leaf = node.name.decode('latin-1').replace('/', '.')
                 nodes.append((node, parent, prefix + '/' + leaf if prefix else leaf))
-        record = disc_record(self.name)
+        record = disc_record(self.name, self.data_only)
         zones = alloc.build(record)
         with open(path, 'xb') as stream:
             stream.truncate(SIZE)
@@ -311,7 +315,8 @@ def verify(path):
 
         boot = read(BOOT, SECTOR)
         record = boot[0x1c0:0x1fc]
-        require(checksum(boot[:-1], 1) == boot[-1] and record == disc_record(record[22:32]),
+        require(checksum(boot[:-1], 1) == boot[-1] and
+                record == disc_record(record[22:32], data_only=record[7] == 0),
                 'Invalid boot block or geometry')
         start = MAP_START * SECTOR
         zones = read(start, MAP_BYTES)
