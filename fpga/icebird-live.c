@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// RiscPC v0.0.48. For the standard MiSTer DE10-Nano memory layout only.
+// RiscPC v0.0.50. For the standard MiSTer DE10-Nano memory layout only.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -125,7 +125,7 @@ static int stream(volatile uint32_t *ctrl, volatile uint32_t *slots[2])
         if (ctrl[1] == MAGIC && current != tick) ++changes;
         tick = current;
         if (now_ms() >= deadline) {
-            fprintf(stderr,"No RPC46 heartbeat. Load RiscPC.rbf v0.0.48 first.\n");
+            fprintf(stderr,"No RPC46 heartbeat. Load RiscPC.rbf v0.0.50 first.\n");
             return 1;
         }
     }
@@ -175,7 +175,7 @@ int main(int argc, char **argv)
         return 2;
     }
     setvbuf(stdout,NULL,_IOLBF,0);
-    puts("RiscPC HPS live v0.0.48 / 320x240 RGB565 / DE10-Nano");
+    puts("RiscPC HPS live v0.0.50 / 320x240 RGB565 / DE10-Nano");
     if (!riscpc_loaded()) {
         fprintf(stderr,"Load RiscPC first. Expected RiscPC in /tmp/CORENAME.\n");
         return 1;
