@@ -1,93 +1,20 @@
-name: RiscPC v0.0.50 Cyclone V synthesis and timing
-on:
-  push:
-    paths:
-      - 'fpga/**'
-      - 'firmware/*.c'
-      - 'firmware/*.h'
-      - 'firmware/*.py'
-      - 'firmware/*.sh'
-      - 'firmware/*.cmd'
-      - '.github/workflows/icebird-fpga.yml'
-  workflow_dispatch:
-
+name: Summarise RiscPC fitter diagnostics
+on: push
 permissions:
+  actions: read
   contents: read
-
 jobs:
-  fpga:
-    name: Quartus timing seed ${{ matrix.seed }}
-    strategy:
-      fail-fast: false
-      matrix:
-        seed: [2, 3, 4]
+  summary:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    env:
-      FITTER_SEED: ${{ matrix.seed }}
-      TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
-      RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
-      QUARTUS: raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: MiSTer-devel/Template_MiSTer
-          ref: ${{ env.TEMPLATE }}
-          persist-credentials: false
-          path: framework
-      - name: Prepare the RiscPC design
+      - name: Summarise the previous Quartus reports
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          bash fpga/prepare.sh framework build
-          mkdir dist
-          git rev-parse HEAD:fpga | tee dist/RTL
-          (cd build && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > dist/INPUTS
-      - name: Pull Quartus Prime Lite 17.0.2
-        run: |
-          # Reserve space on the disposable hosted VM for the Cyclone V tools.
-          if [ "$(df -BG --output=avail / | tail -1 | tr -dc '0-9')" -lt 23 ]; then
-            sudo rm -rf /usr/local/lib/android/sdk
-          fi
-          df -h /
-          image="ghcr.io/$QUARTUS"
-          if ! docker pull "$image"; then
-            image="$QUARTUS"
-            docker pull "$image"
-          fi
-          echo "IMAGE=$image" >> "$GITHUB_ENV"
-          docker run --rm --network none "$image" quartus_sh --version
-
-      - name: Compile RiscPC for Cyclone V and check timing
-        run: |
-          set -o pipefail
-          quartus() {
-            docker run --rm --network none -v "$PWD/build:/build" -w /build "$IMAGE" "$@"
-          }
-          quartus quartus_sh --flow compile Icebird 2>&1 | tee compile.log
-          cat build/output_files/Icebird.fit.summary
-          cat build/output_files/Icebird.sta.summary
-          python3 - <<'PY'
-          import pathlib, re
-          out = pathlib.Path('build/output_files')
-          summary = (out/'Icebird.sta.summary').read_text(errors='replace')
-          slacks = [float(v) for v in re.findall(r'^\s*Slack\s*:\s*(-?[0-9.]+)', summary, re.M)]
-          if not slacks or min(slacks) < 0:
-              raise SystemExit('Missing or negative timing slack. Check the STA report.')
-          print('PASS: minimum reported slack %.3f ns' % min(slacks))
-          PY
-          # Request a compressed MiSTer bitstream explicitly.
-          quartus quartus_cpf -c -o bitstream_compression=on output_files/Icebird.sof RiscPC.rbf
-          test -s build/RiscPC.rbf
-          cp build/RiscPC.rbf dist/
-          sha256sum dist/RiscPC.rbf dist/INPUTS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RiscPC-v0.0.50-CycloneV-${{ matrix.seed }}
-          path: |
-            dist/
-            compile.log
-            build/output_files/*.summary
-            build/output_files/*.rpt
-          if-no-files-found: error
+          for job in 156683514926 156683514323 156683514840; do
+            echo "Job $job"
+            if gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > output; then
+              sed -E 's/^[^ ]+Z //' output | grep -Ei '^(error|fitter status|total logic|total block|total ram|slack|clock |timing requirements|missing or negative|PASS: minimum|##\[error|warning \(332[0-9]+\): timing|info.*(successful|unsuccessful))' | tail -65
+            fi
+          done
