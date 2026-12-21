@@ -1,0 +1,64 @@
+name: RiscPC 0.0.47 optional editor disc
+on:
+  push:
+    paths:
+      - 'tools/editors/**'
+      - 'firmware/adfs.py'
+      - 'firmware/archives.py'
+      - 'firmware/bootdisc.py'
+      - 'firmware/test_editor.py'
+      - '.github/workflows/editor-disc.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  editors:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assemble portable Windows x64 installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/Setup -Force
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.14.9/python-3.14.9-embed-amd64.zip' -OutFile runtime.zip
+          if ((Get-FileHash runtime.zip).Hash -ne '3c01d7cfc666f746a6f064f60fb2156ab0ec464d3d738ab796371a46a9bb24a2') { throw 'Incorrect runtime digest' }
+          Expand-Archive runtime.zip dist/Setup/runtime
+          Add-Content -Encoding ascii dist/Setup/runtime/python314._pth "`n.."
+          Copy-Item firmware/adfs.py,firmware/archives.py,firmware/bootdisc.py,tools/editors/editors.py dist/Setup/
+          Copy-Item tools/editors/Editors.sh,tools/editors/START-DE.txt,tools/editors/RiscPC-Editors.cmd dist/
+          $file = 'dist/Editors.sh'
+          [IO.File]::WriteAllText((Resolve-Path $file).Path, (Get-Content $file -Raw).Replace("`r`n","`n"))
+          $file = 'dist/RiscPC-Editors.cmd'
+          [IO.File]::WriteAllText((Resolve-Path $file).Path, (Get-Content $file -Raw).Replace("`r`n","`n").Replace("`n","`r`n"))
+      - name: Exercise Windows launcher and read back 3.70 file types, startup tools, fonts and modes
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse dist 'Test Disc'
+          Push-Location 'Test Disc'
+          Set-Content -Encoding ascii -Path answers.txt -Value "j`r`n`r`n"
+          cmd.exe /c "RiscPC-Editors.cmd < answers.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Editor installer failed' }
+          if ((Get-Item Editors.hdf).Length -ne 134217728) { throw 'Incorrect drive size' }
+          $hash = (Get-FileHash Editors.hdf).Hash
+          @'
+          from pathlib import Path
+          import editors
+          try:
+              editors.create(Path('Editors.hdf'), Path('Setup'))
+          except FileExistsError:
+              print('PASS: existing editors volume preserved')
+          else:
+              raise AssertionError()
+          '@ | .\Setup\runtime\python.exe -B -
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash Editors.hdf).Hash -ne $hash) { throw 'Overwrite guard failed' }
+          Pop-Location
+          if (Get-ChildItem dist -Recurse -File -Include *.hdf,*.rom,*.rbf,StrongED*.zip,UniBoot.zip,SparkFS.zip,ZapComplete.zip,PlingSystem.zip) { throw 'Only the installer may be uploaded' }
+      - name: Upload the installer only
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiscPC-v0.0.47-Editors
+          path: dist/
+          if-no-files-found: error

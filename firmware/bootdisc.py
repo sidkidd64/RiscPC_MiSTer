@@ -18,13 +18,17 @@ MONITOR = b'LoadModeFile BootResources:Configure.Monitors.Acorn.AKF60\n'
 MODES = {'VRAM': b'WimpMode X800 Y600 C256\n', 'NoVRAM': b'WimpMode X1024 Y768 C256\n'}
 
 # Use a private module in the application, not a global !System upgrade.
-# Preserve the upstream loader and all its module checks byte for byte.
+# Retain all original module checks. Fix the one overlong helper name below.
 EDITOR_LOADER = (
     b'RMEnsure UtilityModule 5.00 RMEnsure CallASWI 0.03 RMLoad <Obey$Dir>.CallASWI\n'
     b'RMEnsure UtilityModule 5.00 RMEnsure CallASWI 0.03 Error StrongED needs CallASWI 0.03 or later\n')
 
 
-def prepare_editor(image, dest, folder):
+CLIB = b'<StrongED$Dir>.Tools.GetClibInfo'
+SHORT_CLIB = b'<StrongED$Dir>.Tools.GetClibInf'
+
+
+def prepare_editor(image, dest, folder, stable=False):
     _, module = acquire(SYSTEM, folder)
     base = dest + '/!StrongED/'
     image.add_file(base + 'CallASWI', module, 0xffa)
@@ -32,13 +36,24 @@ def prepare_editor(image, dest, folder):
     if not run.data or run.meta[0] >> 8 != 0xffffeb:
         raise ValueError('Expected an Obey file for !StrongED.!Run')
     original = run.data
+    if not stable:
+        if original.count(CLIB) != 1:
+            raise ValueError('Unrecognised StrongED C library check')
+        original = original.replace(CLIB, SHORT_CLIB)
     run.data = EDITOR_LOADER + original
+    image.payload += len(run.data) - run.length
     run.length = len(run.data)
-    image.payload += len(EDITOR_LOADER)
     return original
 
 
-def check_editor(entries, dest, original):
+def checked(entries, key, kind):
+    item = entries.get(key.lower())
+    if not item or not item[3] or not item[2] & 1 or item[0] >> 8 != (0xfff000 | kind):
+        raise ValueError('Missing or invalid editor file ' + key)
+    return item[3]
+
+
+def check_editor(entries, dest, original, stable=False):
     base = dest.lower() + '/!stronged/'
     load, _, flags, data = entries[base + 'callaswi']
     if load >> 8 != 0xfffffa or not flags & 1 or sha256(data).hexdigest() != CALLASWI_SHA256:
@@ -48,10 +63,59 @@ def check_editor(entries, dest, original):
         raise ValueError('Bad StrongED loader readback')
     if not entries[base + '!runimage'][3] or dest.lower() + '/!stred_cfg' not in entries:
         raise ValueError('Incomplete editor or configuration')
-    for tool in ('heapsort32', 'basicrun', 'dialogue', 'strongkeys', 'strongtask'):
-        if not entries[base + 'tools/' + tool][3]:
-            raise ValueError('Missing StrongED tool ' + tool)
-    print('PASS: StrongED loader (FEB), original !Run checks, !StrED_cfg and CallASWI 0.20 (FFA)')
+    checked(entries, base + '!Boot', 0xfeb)
+    for script in ('AppVars', 'ConfigDir', 'SetupCfg', 'OSversion', 'ThemeInit',
+                   'ClaimFiles', 'OldTmps', 'NewTmps'):
+        checked(entries, base + 'StartUp/' + script, 0xfeb)
+    checked(entries, base + 'Defaults/StartUp/UserInit', 0xfeb)
+    checked(entries, dest + '/!StrED_cfg/UserPrefs/StartUp/UserInit', 0xfeb)
+    for tool in ('BasicRun', 'Dialogue', 'StrongTask', 'KeyExtend' if stable else 'StrongKeys'):
+        checked(entries, base + 'Tools/' + tool, 0xffa)
+    for tool in ('ResFind', 'Export'):
+        checked(entries, base + 'Tools/' + tool, 0xffb)
+    if not stable:
+        checked(entries, base + 'Tools/HeapSort32', 0xffc)
+        checked(entries, base + 'Tools/GetClibInf', 0xffc)
+        checked(entries, base + 'Tools/ChkSprites', 0xffb)
+        if CLIB in data or SHORT_CLIB not in data:
+            raise ValueError('GetClibInf missing from StrongED !Run')
+    print('PASS:', dest, 'StrongED', '4.69f14' if stable else '4.70a22',
+          'AppVars, startup scripts, tools, local CallASWI 0.20 and !StrED_cfg')
+
+
+def zap_path(info):
+    # The original !Run searches inside !Zap too. Use that layout so Choices
+    # and Resources on the user's system volume never need merging.
+    n = info.filename
+    for prefix in ('!Boot/Choices/!ZapUser/', '!Boot/Resources/!ZapFonts/'):
+        if n.startswith(prefix):
+            return '!Zap/' + prefix.split('/')[2] + '/' + n[len(prefix):]
+    if n == '!Zap/Code/Tools/1KillDAreas':
+        return '!Zap/Code/Tools/KillDAreas'
+    if n == '!ReadMe':
+        return 'ZapReadMe'
+    if n.startswith('!Zap/'):
+        return n
+
+
+def check_zap(entries):
+    root = 'Apps/!Zap/'
+    required = {
+        '!Boot': 0xfeb, '!Run': 0xfeb, 'Code/Zap': 0xffa, 'Code/ObeySpt': 0xffa,
+        'Code/SetZapGen': 0xfeb, 'Code/Config/ConfigScan': 0xff8,
+        'Code/Config/CreateConf': 0xff8, 'Code/Config/RunScript': 0xfff,
+        '!ZapUser/!Boot': 0xfeb, '!ZapUser/!Run': 0xfeb,
+        '!ZapFonts/!Boot': 0xfeb, '!ZapFonts/AddPath': 0xffb,
+        '!ZapFonts/ZapRedraw': 0xffa, 'Code/Tools/KillDAreas': 0xffc,
+    }
+    for file, kind in required.items():
+        checked(entries, root + file, kind)
+    for sub in ('!ZapFonts/Fonts/', '!ZapFonts/Encodings/', '!ZapUser/Config/'):
+        if not any(k.startswith((root + sub).lower()) and v[3] for k,v in entries.items()):
+            raise ValueError('Missing Zap data in ' + sub)
+    if 'apps/!zap/!zapuser/generated' not in entries:
+        raise ValueError('Missing writable Zap configuration directory')
+    print('PASS: Zap 1.48 tnk-7, ZapRedraw 0.48, fonts, encodings and configuration')
 
 
 def mode28(image):
@@ -73,19 +137,27 @@ def mode28(image):
     return expected
 
 
-def install(target, folder, test=False, editor_only=False):
+def install(target, folder, test=False, editor_only=False, editors=False):
+    if editor_only and editors:
+        raise ValueError('Choose a single image type')
     if target.exists():
         raise FileExistsError(f'{target} existiert bereits. Keine Datei wurde ersetzt.')
-    editor_dir = 'Editor47' if editor_only else 'Apps'
-    image = Image(editor_dir, data_only=True) if editor_only else Image()
+    editor_dir = 'Editor47' if editor_only else 'Test470' if editors else 'Apps'
+    stable_dir = 'Apps' if editors else 'Stable'
+    image = Image(editor_dir, data_only=True) if editor_only else Image('Editors' if editors else 'Icebird')
     expected = []
     skipped = set()
     for filename, (app, _) in PACKAGES.items():
         stable = filename == 'StrongED469.zip'
-        if (editor_only and app != '!StrongED') or (stable and not editor_only):
+        if app == '!Zap':
+            if editors:
+                path, _ = acquire(filename, folder)
+                image.add_zip(path, dest='Apps', select=zap_path)
+            continue
+        if (editor_only and app != '!StrongED') or (stable and not editor_only and not editors):
             continue
         path, root = acquire(filename, folder)
-        dest = 'Stable' if stable else {'!StrongED': editor_dir, '!SparkFS': 'Tools', '!Boot': ''}[app]
+        dest = stable_dir if stable else {'!StrongED': editor_dir, '!SparkFS': 'Tools', '!Boot': ''}[app]
         expected.append('/'.join(p for p in (dest,app,'!Run') if p))
         parent = root[:-len(app)]
         selected = set()
@@ -103,6 +175,8 @@ def install(target, folder, test=False, editor_only=False):
             elif app != '!StrongED' or parts[0].lower() not in ('!stred_cfg', '!readme1st', 'install'):
                 return
             if app == '!StrongED':
+                if n == '!StrongED/Tools/GetClibInfo':
+                    parts[-1] = 'GetClibInf'
                 # Long names and directories of >77 entries cannot be
                 # represented by RISC OS 3.70. Keep the editor, config and
                 # a selection of complete modes suitable for this guest.
@@ -130,12 +204,20 @@ def install(target, folder, test=False, editor_only=False):
             raise ValueError('!StrongED.!RunImage fehlt')
         print('Import', dest or '$', app, len(selected))
     original = prepare_editor(image, editor_dir, folder)
+    if editor_only or editors:
+        stable_run = prepare_editor(image, stable_dir, folder, stable=True)
     profiles = {} if editor_only else mode28(image)
-    if test and not editor_only and len(profiles) != 2:
+    if (test or editors) and not editor_only and len(profiles) != 2:
         raise ValueError('Expected both UniBoot 3.70 screen profiles')
     if skipped:
         print('StrongED: optionale Modi und Zeichensaetze ausgelassen', len(skipped))
-    if editor_only:
+    if editors:
+        text = (
+            'Apps.!StrongED 4.69f14 und Apps.!Zap 1.48, beide direkt startbar.\n'
+            'In Documents speichern. Test470.!StrongED 4.70a22 nur nach Neustart\n'
+            'in einer eigenen Sitzung testen. Tools.!SparkFS fuer Archive.\n'
+            'Bitte vor Strg+C immer RISC OS herunterfahren.\n')
+    elif editor_only:
         text = (
             'Kopiere den ganzen Ordner Editor47 von :5 in das Hauptverzeichnis\n'
             'von :4. Vorhandene Ordner nicht ueberschreiben.\n'
@@ -158,12 +240,10 @@ def install(target, folder, test=False, editor_only=False):
         if editor_only:
             if set(image.root.children) != {b'EDITOR47', b'STABLE', b'LIESMICH'}:
                 raise ValueError('Unexpected files on transfer disc')
-            load, _, flags, data = folded['stable/!stronged/!run']
-            if (load >> 8 != 0xffffeb or not flags & 1 or
-                    b'RMEnsure UtilityModule 3.70 RMEnsure CallASWI 0.02' not in data or
-                    not folded['stable/!stronged/!runimage'][3]):
-                raise ValueError('Invalid StrongED 4.69f14 fallback')
-            print('PASS: StrongED 4.69f14 in Stable with original loader')
+        if editor_only or editors:
+            check_editor(folded, stable_dir, stable_run, stable=True)
+        if editors:
+            check_zap(folded)
         for name, body in profiles.items():
             load, _, _, data = folded[name.lower()]
             if load >> 8 != 0xffffeb or data != body:
@@ -179,7 +259,8 @@ def install(target, folder, test=False, editor_only=False):
         else:
             os.link(tmpfile, target)
     print('PASS: ADFS 128 MiB /', len(entries), 'objects /',
-          'Editor47 + Stable' if editor_only else '!Boot + !StrongED + !SparkFS')
+          'Editor47 + Stable' if editor_only else
+          '!Boot + StrongED x2 + Zap + SparkFS' if editors else '!Boot + !StrongED + !SparkFS')
     print('Fertig. Diese Datei nach /media/fat/games/RiscPC/ kopieren:')
     print(target.resolve())
     if editor_only:
