@@ -14,7 +14,7 @@ jobs:
         run: |
           for job in 156683514926 156683514323 156683514840; do
             echo "Job $job"
-            if gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > output; then
-              sed -E 's/^[^ ]+Z //' output | grep -Ei '^(error|fitter status|total logic|total block|total ram|slack|clock |timing requirements|missing or negative|PASS: minimum|##\[error|warning \(332[0-9]+\): timing|info.*(successful|unsuccessful))' | tail -65
+            if gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > output; then
+              LC_ALL=C tr -cd '\11\12\40-\176' < output | sed -E 's/^[^ ]+Z [ ]*//' | grep -Ei '^(error|fitter status|total logic|total block|total ram|slack|clock |timing requirements|missing or negative|PASS: minimum|##\[error|warning \(332[0-9]+\): timing|info.*(successful|unsuccessful))' | cut -c1-220 | tail -65
             fi
           done
