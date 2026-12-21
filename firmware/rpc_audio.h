@@ -22,7 +22,10 @@ struct rpc_audio {
     uint32_t bank[1024];
     unsigned generation, hold, credit, changed, captured, irq_late;
     unsigned sfr, scr, reported;
-    unsigned long long armed;
+    unsigned long long armed, stable;
+    unsigned rewrites, revised, probed, forced;
+    unsigned gain, levels[2], clipped, resumed, retry;
+    unsigned prior_irq_late, prior_captured, prior_hz, prior_scr, bank_frames, jumps;
     uint32_t fifo[PCM_FIFO];
     unsigned take, queued, debt, playing, gaps, nonzero;
     unsigned long long last_input;
@@ -53,6 +56,10 @@ static void rpc_audio_start(struct rpc_audio *a, volatile uint32_t *ring,
         .epoch = (s[PCM_CONTROL] + 0x10000u) & 0x1f0000u,
         .delay = PCM_RATE / 20
     };
+    // Only the live output is boosted. The boot chime and diagnostic
+    // left/right tones retain their original reference level.
+    const char *level = getenv("RISCPC_AUDIO_GAIN");
+    a->gain = level && !strcmp(level,"2") ? 2 : level && !strcmp(level,"4") ? 4 : 1;
     rpc_audio_publish(a);
 }
 
@@ -81,6 +88,7 @@ static void rpc_audio_arm(struct rpc_audio *a)
     a->serial = (display.raw[0xb1] & 2) != 0;
     a->source = ((page - RAM) + start) / 4;
     a->remaining = n;
+    a->bank_frames = n;
     if (n && page - RAM < 128*MIB) {
         sd0.frames += n;
     } else {
@@ -92,13 +100,27 @@ static void rpc_audio_arm(struct rpc_audio *a)
         a->previous = 0;
         return;
     }
-    a->armed = a->tick;
+    a->stable = a->armed = a->tick;
+    a->revised = a->probed = 0;
     a->sfr = display.raw[0xb0] & 255;
     a->scr = display.raw[0xb1] & 255;
     unsigned period = (n*PCM_RATE - a->phase + a->hz-1)/a->hz;
     a->hold = period < PCM_RATE/100 ? period : PCM_RATE/100;
     // Compare with the final bank before allowing any samples through.
     memcpy(a->bank,main_ram+a->source,n*sizeof(uint32_t));
+}
+
+// A live bank is at most 4 KiB. Track the most recent observed change
+// without keeping a guest pointer or comparing adjacent banks.
+static void rpc_audio_observe(struct rpc_audio *a)
+{
+    size_t bytes = a->remaining * sizeof(uint32_t);
+    const uint32_t *p = main_ram+a->source;
+    if (memcmp(a->bank,p,bytes)) {
+        memcpy(a->bank,p,bytes);
+        a->stable = a->tick;
+        ++a->revised;
+    }
 }
 
 static int rpc_audio_ready(struct rpc_audio *a, unsigned *due)
@@ -114,7 +136,15 @@ static int rpc_audio_ready(struct rpc_audio *a, unsigned *due)
     if (add > *due) add = *due;
     a->credit += add;
     *due -= add;
-    if (a->credit < a->hold) return 0;
+    if (a->credit < a->hold) {
+        // Establish a reference before the normal deadline. Timely
+        // in-place conversions then cost no extra presentation latency.
+        if (rpc_realtime && !a->probed && a->credit >= a->hold*3/4) {
+            a->probed = 1;
+            rpc_audio_observe(a);
+        }
+        return 0;
+    }
     // Even a full bank of catch-up time can coincide with a guest IRQ.
     // Wait for in-place conversion before copying the bank. Allow
     // one live prebuffer for a busy mixer. Keep the boot limit intact.
@@ -122,13 +152,28 @@ static int rpc_audio_ready(struct rpc_audio *a, unsigned *due)
         if (a->tick - a->armed < (rpc_realtime ? 80000u : 40000u)) return 0;
         ++a->irq_late;
     }
-    size_t bytes = a->remaining*sizeof(uint32_t);
-    const uint32_t *p = main_ram+a->source;
-    ++a->captured;
-    if (memcmp(a->bank,p,bytes)) {
-        ++a->changed;
-        memcpy(a->bank,p,bytes);
+    // The IRQ dispatcher can call a mixer in SVC mode. Guest code may
+    // still be expanding packed sound to stereo when the deadline passes,
+    // especially while catching up after a pause. A second observation
+    // must agree before the snapshot is played. Compare exactly this
+    // bank, never padding or adjacent banks. At most 0.75 ms of quiet,
+    // scaled down for very short transfers, within the 40 ms deadline.
+    rpc_audio_observe(a);
+    if (rpc_realtime) {
+        unsigned settle = a->hold < 144 ? a->hold*10 : 1500;
+        if (a->tick-a->stable < settle) {
+            if (a->tick-a->armed < 80000u) return 0;
+            ++a->forced;
+        }
     }
+    ++a->captured;
+    if (a->revised) ++a->changed;
+    if (a->revised>1) ++a->rewrites;
+    // Large discontinuities are evidence for inspection. Sharp attacks
+    // are valid too, so count them without filtering the guest samples.
+    if (abs((int16_t)a->bank[0] - (int16_t)a->previous) > 16384 ||
+        abs((int16_t)(a->bank[0]>>16) - (int16_t)(a->previous>>16)) > 16384)
+        ++a->jumps;
     a->source = 0;
     a->hold = 0;
     return 1;
@@ -177,11 +222,35 @@ static void rpc_audio_meter(struct rpc_audio *a, uint32_t v)
                a->changed,a->captured,a->irq_late);
 }
 
+// Count *frames* that need saturation, not samples. Read the peaks
+// before gain so the log also shows how much headroom the guest left.
+static inline uint32_t rpc_audio_level(struct rpc_audio *a, uint32_t v)
+{
+    int l = (int16_t)(v >> 16), r = (int16_t)v;
+    unsigned left = abs(l), right = abs(r);
+    if (left > a->levels[0]) a->levels[0] = left;
+    if (right > a->levels[1]) a->levels[1] = right;
+    if (a->gain == 1 || !rpc_realtime || !wimp_init) return v;
+    l *= (int)a->gain;
+    r *= (int)a->gain;
+    if (l > 32767 || l < -32768 || r > 32767 || r < -32768) {
+        ++a->clipped;
+        l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+        r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+    }
+    return ((uint32_t)l<<16) | (uint16_t)r;
+}
+
 static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
 {
     unsigned long long dt = tick - a->tick;
     if (dt < 250) return;
     a->tick = tick;
+    // Long rendering or scheduler stalls advance the FPGA clock without
+    // running the guest mixer. The same bytes across a stall therefore
+    // cannot certify a stable bank. Require fresh observations after it,
+    // keeping the original arm time so the 40 ms deadline still applies.
+    if (rpc_realtime && a->hold && dt >= 4000) a->stable = tick;
     // At 2 MHz each group of 125 ticks produces exactly three frames.
     // A redraw can take longer than 10 ms. Refill up to 20 ms live
     // (960 frames, below the FPGA prefill) or 10 ms during !Boot.
@@ -208,7 +277,7 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
     int active = sd0.initialized && (sd0.control & 0x20);
     if (!active || a->generation != sd0.generation) {
         a->generation = sd0.generation;
-        a->hold = a->credit = a->debt = 0;
+        a->hold = a->credit = a->debt = a->retry = 0;
         a->remaining = a->previous = a->phase = 0;
     }
     if (active) {
@@ -243,8 +312,21 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
     // even if the CPU is late on every refill. The desktop uses 40 ms.
     // Flush finite sounds on disable or if no new bank arrives for 1 s.
     int flush = !active || tick - a->last_input >= 2000000;
-    if (a->queued && (flush || a->queued >= (rpc_realtime ? PCM_LIVE : PCM_BOOT)))
+    // A real underrun has already interrupted playback. Waiting another
+    // full 40 ms compounds the hole, often several times a second when
+    // a demo exceeds the guest CPU budget. Resume after 2 ms of samples
+    // or a short complete bank. Fresh starts still use the full prefill.
+    if (flush || tick-a->last_input > 200000) a->retry = 0;
+    unsigned resume = a->retry && (a->queued >= 2*PCM_FADE ||
+                                   (!a->remaining && a->queued));
+    // Finish the down ramp even if more PCM arrives in under 1 ms.
+    // Switching straight to the first quiet up-ramp sample would click.
+    if (a->queued && !a->fade_out &&
+        (flush || resume || a->queued >= (rpc_realtime ? PCM_LIVE : PCM_BOOT))) {
+        if (resume) ++a->resumed;
+        a->retry = 0;
         a->playing = 1;
+    }
 
     // The FPGA always receives a paced 48 kHz stream. Keep separate
     // counters for missed source deadlines and actual FIFO underruns.
@@ -265,7 +347,10 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
                     ++a->gaps;
                     // Down/up ramps soften the two discontinuities of a
                     // genuine underrun. Never stretch an on-time stream.
-                    if (rpc_realtime) a->fade_out = a->fade_in = PCM_FADE;
+                    if (rpc_realtime) {
+                        a->fade_out = a->fade_in = PCM_FADE;
+                        a->retry = 1;
+                    }
                 }
                 a->playing = 0;
             }
@@ -274,7 +359,7 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
             v = rpc_blend(0,a->last_pcm,--a->fade_out*(PCM_RATE/PCM_FADE));
         a->audible += v != 0;
         if (a->metered < PCM_RATE/10) rpc_audio_meter(a,v);
-        a->ring[a->written++ & (PCM_FRAMES-1)] = v;
+        a->ring[a->written++ & (PCM_FRAMES-1)] = v ? rpc_audio_level(a,v) : 0;
     }
     // Once only trailing silence remains there is no reason to carry
     // startup latency into later sounds. An exactly empty FIFO can still
@@ -288,12 +373,27 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
 static void rpc_audio_stats(struct rpc_audio *a)
 {
     if (rpc_realtime && (a->audible != a->prior_audible ||
-                         a->gaps != a->prior_gaps || a->dropped))
+                         a->gaps != a->prior_gaps || a->dropped || a->rewrites ||
+                         a->forced || a->irq_late != a->prior_irq_late ||
+                         a->prior_hz != sd0.hz || a->prior_scr != display.raw[0xb1]))
         printf("SD0 interval serial16=%u banks=%u signal=%llu missed=%llu "
-               "gaps=%u host_drop=%llu tick_max_us=%llu debt_peak=%u\n",
+               "gaps=%u host_drop=%llu tick_max_us=%llu debt_peak=%u "
+               "source_Hz=%u peak=%u/%u gain=%u clipped=%u "
+               "rewrites=%u/%u forced=%u irq_late=%u resumed=%u "
+               "bank_frames=%u jumps=%u\n",
                !!(display.raw[0xb1] & 2),sd0.swaps-a->prior_swaps,
                a->audible-a->prior_audible,a->stalled-a->prior_stalled,
-               a->gaps-a->prior_gaps,a->dropped,a->tick_max/2,a->debt_max);
+               a->gaps-a->prior_gaps,a->dropped,a->tick_max/2,a->debt_max,
+               sd0.hz,a->levels[0],a->levels[1],a->gain,a->clipped,
+               a->rewrites,a->captured-a->prior_captured,a->forced,
+               a->irq_late-a->prior_irq_late,a->resumed,a->bank_frames,a->jumps);
+    a->prior_hz = sd0.hz;
+    a->prior_scr = display.raw[0xb1];
+    a->jumps = 0;
+    a->levels[0] = a->levels[1] = a->clipped = 0;
+    a->resumed = a->rewrites = a->forced = 0;
+    a->prior_captured = a->captured;
+    a->prior_irq_late = a->irq_late;
     a->prior_audible = a->audible;
     a->prior_stalled = a->stalled;
     a->prior_gaps = a->gaps;

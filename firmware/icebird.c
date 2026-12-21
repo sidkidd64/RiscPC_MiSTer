@@ -36,6 +36,9 @@ static unsigned fpa_traps, fpa_pending, fpa_resume, fpa_mode;
 static int watch_fpa;
 static unsigned swi_entries, swi_pending, first_swi_resume, first_swi_mode;
 static int watch_first_swi;
+#ifdef ICEBIRD_HDMI
+static int rpc_multisync;
+#endif
 static uintptr_t slow[1u << 20];
 uintptr_t *vraddrl = slow, *vwaddrl = slow;
 int mmu, memmode, debugger_hook_active;
@@ -268,6 +271,10 @@ static unsigned byte_stores, last_store_pc;
 // One byte per physical 1 KiB page. Both byte and aligned word stores
 // always touch exactly one page, even through a VRAM mirror.
 static uint8_t vram_dirty[2 * MIB / 1024];
+static struct {
+    unsigned enabled, low, high, bytes;
+    unsigned long long words;
+} pitch_trace = { .low=2*MIB };
 #endif
 static void track_vram(uint32_t a, uint32_t value, unsigned width)
 {
@@ -276,6 +283,12 @@ static void track_vram(uint32_t a, uint32_t value, unsigned width)
     if (width == 4) off &= ~3u;
 #ifdef ICEBIRD_HDMI
     vram_dirty[off >> 10] = 1;
+    if (pitch_trace.enabled) {
+        if (off<pitch_trace.low) pitch_trace.low=off;
+        if (off+width>pitch_trace.high) pitch_trace.high=off+width;
+        pitch_trace.words+=width==4;
+        pitch_trace.bytes+=width==1;
+    }
 #endif
     touched[off >> 3] |= ((1u << width) - 1) << (off & 7);
     ++vram_writes;
@@ -2482,6 +2495,18 @@ int opSWI(uint32_t op)
     // Count direct Wimp attempts (including X forms), never assume success.
     const char *name = NULL;
     unsigned number = (op & 0xffffffu) & ~0x20000u;
+#ifdef ICEBIRD_HDMI
+    // Record mode requests separately from the VIDC mode actually latched.
+    // These are pre-call arguments. Do not follow guest pointers or modify SWIs.
+    if (rpc_multisync && (number==0x3f || (number==0x65 &&
+                                          (arm.reg[0]==0 || arm.reg[0]==3)))) {
+        static unsigned checks, requests;
+        if ((number==0x3f ? checks++ : requests++)<64)
+            printf("Guest %s r0=%08x r1=%08x pc=%08x steps=%llu\n",
+                   number==0x3f ? "OS_CheckModeValid" : "OS_ScreenMode",
+                   arm.reg[0],arm.reg[1],current,steps);
+    }
+#endif
     if (desktop.consumed > RETURN_MAKE || wimp_init) {
         const char *event = NULL;
         if (number == 0x05 && ++desktop.cli == 1) event = "OS_CLI";
@@ -2739,7 +2764,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.49 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.50 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2761,13 +2786,15 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.49 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.50 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no
         // writable guest mappings. Synthetic tests leave the pointer null.
         if (!simulate) { rpc_rom_base=image; rpc_rom_bytes=ROM_WINDOW; }
         if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
+        const char *monitor=getenv("RISCPC_MONITOR");
+        rpc_multisync = monitor && !strcmp(monitor,"1");
         configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);
         printf("Keyboard %s\n",rpc_uk ? "UK (raw)" : "DE (UK ROM)");
         desktop.enabled = 1;

@@ -120,7 +120,7 @@ static double tone_hz(const struct recording *rec)
 // expose cumulative drift that the 280 ms bell regression cannot detect.
 // Nonzero right channel is a witness for single-frame holes in the output.
 enum { SONG_BANKS=480, SONG_MS=5400, SONG_SAMPLES=SONG_MS*48 };
-enum scenario { DIRECT, MASKED, CONVERSION, RENDER, ALL };
+enum scenario { DIRECT, MASKED, CONVERSION, RENDER, ALL, SVC_MIX };
 static void stream(enum scenario which)
 {
     static uint32_t reference[SONG_SAMPLES];
@@ -144,7 +144,7 @@ static void stream(enum scenario which)
         if ((which == RENDER || which == ALL) && t%2000==717 && t>1600 && t<39000)
             t += 15*TICKS_PER_MS - 1;
         if ((sd0.status & IOMD_DMA_STATUS_INTERRUPT) &&
-            (!waiting || t>=waiting)) {
+            (!waiting || t>=waiting) && !(which==SVC_MIX && dst)) {
             assert(!dst);
             if (!waiting && (which == MASKED || which == ALL) &&
                 issued < SONG_BANKS && issued%25==12) {
@@ -171,8 +171,19 @@ static void stream(enum scenario which)
                     memset(dst,0x71,sizeof bank);
                     done+=23*TICKS_PER_MS;
                 }
+                // Keep the mixer busy in Supervisor mode, updating
+                // the live bank backwards as the DMAs are converted.
+                if (which==SVC_MIX && issued<SONG_BANKS && issued%25==22) {
+                    assert(arm.mode==SUPERVISOR);
+                    memset(dst,0x71,sizeof bank);
+                    done+=23*TICKS_PER_MS;
+                }
                 ++issued;
             }
+        }
+        if (dst && which==SVC_MIX && t<done) {
+            unsigned n=(done-t)*BANK_FRAMES/(23*TICKS_PER_MS);
+            memcpy(dst+n,bank+n,(BANK_FRAMES-n)*sizeof(uint32_t));
         }
         if (dst && t>=done) {
             memcpy(dst,bank,sizeof bank);
@@ -190,7 +201,72 @@ static void stream(enum scenario which)
     printf("Series case=%d frames=%u missed=%llu gaps=%u different=%u active=%llu\n",
            which,read,a.stalled,a.gaps,differences,a.audible);
     assert(read==SONG_SAMPLES && issued>SONG_BANKS && a.audible>229900);
-    assert(!differences && !a.gaps && !a.stalled && !a.dropped);
+    assert(!differences && !a.gaps && !a.stalled && !a.dropped && !a.forced);
+    if (which==SVC_MIX) {
+        assert(a.rewrites==19);
+        puts("PASS: delayed SVC conversion, 19 rewritten banks, no leaked samples");
+    }
+}
+
+// Exercise 208-frame DMA banks at the two observed demo rates. Paused
+// HPS time must advance the transport, but no guest stores occur during
+// the pause. Resume the SVC mixer one tick after the stall. The first
+// 48 kHz frame of a corrupted bank will contain the packed staging bytes.
+static void demo_rate(unsigned hz, unsigned divider, int paused)
+{
+    static uint32_t reference[SONG_SAMPLES];
+    uint32_t ring[PCM_FRAMES]={0}, status[PCM_CONTROL+1]={0};
+    struct rpc_audio a;
+    unsigned read=0, issued=0, diff=0, remaining=0, stall=0, pauses=0;
+    uint32_t *dst=NULL, bank[BANK_FRAMES];
+    memset(&sd0,0,sizeof sd0);
+    memset(&bank_dma,0,sizeof bank_dma);
+    bank_dma.mask = IOMD_IRQDMA_SOUND_0;
+    rpc_pcm_live = rpc_realtime = 1;
+    arm.mode = SUPERVISOR;
+    sd0.logs = 36;
+    video_write(0x03400000,0xb0000000|divider);
+    video_write(0x03400000,0xb1000003);
+    assert(sd0.hz==hz);
+    rpc_audio_start(&a,ring,status,0);
+    sound_io(0x190,1,0xb0);
+    for (unsigned t=1;t<=SONG_MS*TICKS_PER_MS;++t) {
+        if (stall) {
+            t+=stall-1;
+            stall=0;
+        } else if (dst) {
+            unsigned next=--remaining*BANK_FRAMES/24;
+            memcpy(dst+next,bank+next,(BANK_FRAMES-next)*sizeof(uint32_t));
+            if (!remaining) dst=NULL;
+        } else if (sd0.status & IOMD_DMA_STATUS_INTERRUPT) {
+            unsigned b=sd0.status&IOMD_DMA_STATUS_BUFFER;
+            unsigned base=0x6000+b*4096;
+            sound_io(0x180+8*b,1,RAM+base);
+            sound_io(0x184+8*b,1,BANK_FRAMES*4-16);
+            for (unsigned i=0;i<BANK_FRAMES;++i) {
+                unsigned pos=issued*BANK_FRAMES+i;
+                bank[i]=((pos*37u&0xffff)<<16)|(1+pos%16384);
+            }
+            if (paused && issued%23==12 && t<SONG_MS*TICKS_PER_MS-2000) {
+                dst=main_ram+base/4;
+                memset(dst,0x71,sizeof bank);
+                remaining=24;
+                stall=(10+5*(pauses++%3))*TICKS_PER_MS;
+            } else memcpy(main_ram+base/4,bank,sizeof bank);
+            ++issued;
+        }
+        rpc_audio_tick(&a,t*(2000ull/TICKS_PER_MS));
+        assert(a.written-read<=PCM_FRAMES && a.written<=SONG_SAMPLES);
+        for (;read<a.written;++read) {
+            uint32_t v=ring[read&(PCM_FRAMES-1)];
+            if (!paused) reference[read]=v;
+            else diff+=v!=reference[read];
+        }
+    }
+    printf("Demo Hz=%u bank=%u pauses=%u changed=%u frames=%u missed=%llu gaps=%u different=%u\n",
+           hz,BANK_FRAMES,pauses,a.changed,read,a.stalled,a.gaps,diff);
+    assert(issued>450 && read==SONG_SAMPLES && (!paused || pauses>16));
+    assert(a.changed==pauses && !diff && !a.stalled && !a.gaps && !a.dropped && !a.forced);
 }
 
 // The guest cannot always keep up. Force an unrecoverable gap, verify
@@ -213,19 +289,68 @@ static void underrun(void)
         assert(abs(left-(24000-(int)i*500))<=1 && abs(left+right)<=1);
     }
     for (unsigned i=49; i<96; ++i) assert(!ring[i]);
-    a.nonzero=a.queued=PCM_LIVE;
-    for (unsigned i=1; i<=PCM_LIVE; ++i) a.fifo[i]=amplitude;
+    // Resume promptly with a single short bank instead of appending
+    // an extra 40 ms hole to the time already lost to a slow mixer.
+    a.nonzero=a.queued=1200;
+    assert(a.queued<PCM_LIVE);
+    for (unsigned i=1; i<=a.queued; ++i) a.fifo[i]=amplitude;
     rpc_audio_tick(&a,6000);
     for (unsigned i=0;i<48;++i) {
         int left=(int16_t)(ring[i+96]>>16), right=(int16_t)ring[i+96];
         assert(abs(left-((int)i+1)*500)<=1 && abs(left+right)<=1);
     }
-    assert(a.gaps==1 && a.playing && ring[143]==amplitude);
+    assert(a.gaps==1 && a.resumed==1 && a.playing && ring[143]==amplitude);
     rpc_audio_tick(&a,66000);
     assert(a.written==144+960 && a.dropped==480 && a.late==1 && a.stalled==0 && a.debt==1104);
     rpc_audio_stats(&a);
     assert(a.gaps==1 && !a.tick_max && !a.dropped && !a.debt_max);
-    puts("PASS: live SD0 gap ramps and host/guest deadline counters");
+    // A replacement bank can arrive while a genuine short underrun
+    // is still fading out. Bound the biggest step across that join.
+    rpc_audio_start(&a,ring,status,0);
+    sound_io(0x190,1,0xb0);
+    a.delay=0;
+    a.playing=a.nonzero=a.queued=1;
+    a.fifo[0]=amplitude;
+    rpc_audio_tick(&a,250);
+    assert(a.fade_out>0 && a.written==6 && a.gaps==1);
+    a.nonzero=a.queued=500;
+    for (unsigned i=1;i<=a.queued;++i) a.fifo[i]=amplitude;
+    for (unsigned t=500;t<=5000;t+=250) rpc_audio_tick(&a,t);
+    assert(a.playing && a.resumed==1 && a.last_pcm==amplitude);
+    for (unsigned i=1;i<a.written;++i)
+        assert(abs((int16_t)(ring[i]>>16)-(int16_t)(ring[i-1]>>16))<=501);
+    puts("PASS: live SD0 short and long gap ramps and host/guest deadline counters");
+}
+
+static void gain_test(void)
+{
+    struct rpc_audio a;
+    uint32_t ring[PCM_FRAMES]={0}, status[PCM_CONTROL+1]={0};
+    uint32_t amplitude=0x1000f000; // +4096, -4096
+    const char *args[] = {"","0","2","4","5","-4","4g"};
+    const unsigned wanted[] = {1,1,2,4,1,1,1};
+    for (unsigned i=0;i<sizeof args/sizeof args[0];++i) {
+        assert(setenv("RISCPC_AUDIO_GAIN",args[i],1)==0);
+        rpc_audio_start(&a,ring,status,0);
+        assert(a.gain==wanted[i]);
+    }
+    assert(setenv("RISCPC_AUDIO_GAIN","4",1)==0);
+    rpc_audio_start(&a,ring,status,0);
+    assert(unsetenv("RISCPC_AUDIO_GAIN")==0);
+    rpc_realtime=0;
+    wimp_init=1;
+    assert(rpc_audio_level(&a,amplitude)==amplitude);
+    rpc_realtime=1;
+    wimp_init=0;
+    assert(rpc_audio_level(&a,amplitude)==amplitude);
+    wimp_init=1;
+    assert(rpc_audio_level(&a,amplitude)==0x4000c000);
+    assert(rpc_audio_level(&a,0xe0001fff)==0x80007ffc);
+    assert(!a.clipped);
+    assert(rpc_audio_level(&a,0x80007fff)==0x80007fff);
+    assert(rpc_audio_level(&a,0x2200efff)==0x7fffbffc);
+    assert(a.levels[0]==32768 && a.levels[1]==32767 && a.clipped==2);
+    puts("PASS: optional stereo gain, saturated peaks and unchanged boot/test level");
 }
 
 int main(void)
@@ -262,8 +387,11 @@ int main(void)
         printf("PASS: SD0 %s reference 440 Hz, measured %.3f Hz at 48000 Hz\n",
                live ? "live" : "boot",hz);
     }
-    for (unsigned i=DIRECT; i<=ALL; ++i) stream(i);
+    for (unsigned i=DIRECT; i<=SVC_MIX; ++i) stream(i);
     puts("PASS: SD0 stereo stream, 480 banks, masked IRQ, slow conversion and host pauses");
+    for (int paused=0;paused<=1;++paused) demo_rate(31250,6,paused);
+    for (int paused=0;paused<=1;++paused) demo_rate(17857,12,paused);
     underrun();
+    gain_test();
     free(main_ram);
 }

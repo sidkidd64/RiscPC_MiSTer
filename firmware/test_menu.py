@@ -47,6 +47,8 @@ int main(int argc,char **argv)
         for (int n=0;n<15000;n++)
             puts("Example of ongoing Live CPU and video stats.");
     }
+    if (getenv("RISCPC_MONITOR") && getenv("RISCPC_STRIDE") && getenv("RISCPC_AUDIO_GAIN"))
+        printf("Profile %s %s %s\n",getenv("RISCPC_MONITOR"),getenv("RISCPC_STRIDE"),getenv("RISCPC_AUDIO_GAIN"));
     puts("Watching");
     fflush(stdout);
     while (!stopped && hdmi_core()) usleep(10000);
@@ -118,8 +120,9 @@ def exercise(src, root):
     assert '9.990 MIPS' in report and '82.1%' in report and '12.120' not in report
     log.unlink()
     print('PASS: last complete desktop window, partial log and missing log')
+    action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.49    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.50    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:
@@ -159,6 +162,22 @@ def exercise(src, root):
         assert not read_load()
         core.write_text('MENU')
         finish()
+        demo=folder/'RiscPC-Demos.log'
+        overscan=folder/'RiscPC-Overscan.log'
+        wait_for(lambda: demo.exists())
+        assert demo.read_bytes()==log.read_bytes()
+        core.write_text('RiscPC')
+        action('Overscan')
+        expect('HD4-46.hdf')
+        assert 'Profile 1 auto 2' in log.read_text() and '[--hd5]' not in log.read_text()
+        action('Stop')
+        finish()
+        wait_for(lambda: overscan.exists())
+        assert overscan.read_bytes()==log.read_bytes()
+        assert 'Demos.hdf' in demo.read_text()
+        assert not list(folder.glob('.rpc-*'))
+        core.write_text('MENU')
+        print('PASS: Overscan with gain and independent copies of both session logs')
         print('PASS: exact load_core, no duplicate, launch from deleted temporary executable, soft stop and core change')
         time.sleep(.04)
         (folder/'Editors.hdf').write_bytes(bytes(3542)+b'Editors   ')
@@ -187,7 +206,7 @@ def exercise(src, root):
     action('Stop')
     finish()
     assert 0<log.stat().st_size<=513*1024 and 500*1024<prev.stat().st_size<=513*1024
-    assert not list(temp.glob('riscpc49.*'))
+    assert not list(temp.glob('riscpc50.*'))
     print('PASS: no writes to non-FIFO targets, bounded logs, temporary files removed')
 
 if __name__ == '__main__':

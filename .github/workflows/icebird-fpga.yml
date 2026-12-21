@@ -1,4 +1,4 @@
-name: RiscPC v0.0.49 Cortex-A9 cache, video modes and live audio
+name: RiscPC v0.0.50 Icebird, ARM block chaining, SD0 and overscan
 on:
   push:
     paths:
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      FITTER_SEED: '3'
+      FITTER_SEED: '4'
       TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
       LIVE_FLAGS: -mcpu=cortex-a9 -marm -O3 -flto -DICEBIRD_HDMI
       RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
@@ -54,15 +54,15 @@ jobs:
           mkdir dist
           (cd build && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > rtl-inputs
           cp -R build dist/source
-          sed -n '/^## v0.0.49 /,/^## v0.0.48 /{ /^## v0.0.48 /!p; }' README.md > dist/START.md
+          sed -n '/^## v0.0.50 /,/^## v0.0.49 /{ /^## v0.0.49 /!p; }' README.md > dist/START.md
           test -s dist/START.md
-          cp fpga/{card.py,test_audio.sv,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
+          cp fpga/{card.py,icebird.hex,test_audio.sv,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/{icebird-fpga,icebird-media}.yml dist/source/
           printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" "$RPCEMU" > dist/source/REVISIONS
           echo "FITTER_SEED=$FITTER_SEED" >> dist/source/REVISIONS
           mkdir -p dist/source/firmware/src
           (cd upstream && cp --parents src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} COPYING ../dist/source/firmware/)
-          cp firmware/{icebird.c,build.sh,hdmi.h,vidc_frame.h,rpc_*.h,test_*.c,test_*.h,test_*.py,adfs*.py,archives.py,bootdisc.py,RiscPC-*.cmd,START-DE.txt,RiscPC.sh} dist/source/firmware/
+          cp firmware/{icebird.c,build.sh,hdmi.h,vidc_frame.h,rpc_*.h,test_demo.sv,test_*.c,test_*.h,test_*.py,adfs*.py,archives.py,bootdisc.py,RiscPC-*.cmd,START-DE.txt,RiscPC.sh} dist/source/firmware/
           cp -R firmware/Scripts dist/source/firmware/
           cp -R tools/editors dist/source/
           cp -R dist/source/firmware desktop
@@ -107,6 +107,7 @@ jobs:
           if qemu-arm -cpu cortex-a9 dist/riscpc-desktop --check-ide dist/Fallback/Blank.hdf dist/Fallback/Blank.hdf; then exit 1; fi
           python3 firmware/test_hdmi.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
           python3 firmware/test_vga.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
+          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 firmware/test_vga.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
           python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
           qemu-arm -cpu cortex-a9 dist/riscpc-desktop --vga-test > build/frame.vga
           test "$(stat -c%s build/frame.vga)" = 308224
@@ -116,7 +117,7 @@ jobs:
       - name: Compare SA-110 state, timer IRQs and delayed sound banks against references
         working-directory: desktop
         run: |
-          for test in test_blocks test_cache test_loop test_diff test_irq test_sd0 test_scan; do
+          for test in test_blocks test_cache test_loop test_chain test_diff test_irq test_sd0 test_scan; do
             arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing \
               -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             qemu-arm -cpu cortex-a9 "./$test"
@@ -139,21 +140,23 @@ jobs:
           vvp ../link_sim
           iverilog -g2012 -Wall -s test_audio -o ../audio_sim rtl/icebird_link.sv ../fpga/test_audio.sv
           vvp ../audio_sim
+          iverilog -g2012 -Wall -s test_demo -o ../demo_sim rtl/icebird_link.sv ../fpga/test_audio.sv ../firmware/test_demo.sv
+          vvp ../demo_sim
           iverilog -g2012 -Wall -s test_vga -o ../vga_sim rtl/icebird_link.sv ../fpga/test_vga.sv
           vvp ../vga_sim
           iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
           vvp ../video_sim
 
-      # v49 updates the HPS only and retains the v48 FPGA design.
+      # The v50 FPGA was synthesized in parallel with the ARM tests.
       # Only accept the pinned artifact and byte-identical synthesis inputs.
       # A manual build, changed design or expired artifact runs Quartus here.
-      - name: Check for matching Cyclone V synthesis from run 50712856017
+      - name: Check for matching Cyclone V synthesis from run 50782300583
         id: rtl
         if: github.event_name == 'push' && github.repository == 'sidkidd64/RiscPC_MiSTer'
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT: '17400904239'
-          DIGEST: '78b8d932915b7236e00933f37b8e96502f152f676ede440e4a3d671027ce984c'
+          ARTIFACT: '17430656230'
+          DIGEST: '9ad5fc61953ae5b5226cf0bf3119bc114e13c51f8a3ca6ed8507d9da8f4cbe42'
         run: |
           if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > synthesis.zip; then
             echo "Design artifact unavailable, compiling locally."
@@ -170,8 +173,8 @@ jobs:
           cp -R synthesis/build/output_files build/
           cp synthesis/dist/RiscPC.rbf build/
           echo 'matched=yes' >> "$GITHUB_OUTPUT"
-          echo "Verified all Quartus inputs against run 50712856017."
-          echo 'Cyclone V run 50712856017, dad04cf1c4edb2a6e8ac8c718ac33cd8a4a4933a' >> dist/source/REVISIONS
+          echo "Verified all Quartus inputs against run 50782300583."
+          echo 'Cyclone V run 50782300583, 425fe3b34274cd80608d9149526f7cdc449256ec' >> dist/source/REVISIONS
 
       - name: Pull Quartus Prime Lite 17.0.2
         if: steps.rtl.outputs.matched != 'yes'
@@ -222,14 +225,14 @@ jobs:
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.49-DE10-Nano
+          name: RiscPC-v0.0.50-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.49-reports
+          name: RiscPC-v0.0.50-reports
           path: |
             compile.log
             build/frame.rgb565

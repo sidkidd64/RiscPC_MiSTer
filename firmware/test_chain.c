@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Differential exercise of short hot successors, including a first-word
+// load guard, alias-modified instructions and ROM-to-RAM remaps.
+#define main firmware_main
+#include "icebird.c"
+#undef main
+
+enum { START_A=0x03800100, START_B=0x02100100, START_C=0x03900300,
+       OTHER_B=0x02200100, RECORDS=0x02800000, WINDOWS=1024 };
+static struct chain_state {
+    uint32_t regs[17], pc, op, store;
+} baseline[WINDOWS];
+
+static void chain_trial(unsigned mode, unsigned scalar)
+{
+    uint32_t *data=main_ram+2*MIB/4;
+    for (unsigned i=0;i<0x20000/4;++i) data[i]=i*0x725ae1d;
+    arm_reset(CPUModel_SA110);
+    updatemode(mode);
+    for (unsigned i=0;i<15;++i) arm.reg[i]=0;
+    arm.reg[1]=0x13271327;
+    arm.reg[5]=RECORDS;
+    arm.reg[6]=RECORDS+0x1fffc;
+    arm.reg[7]=START_B;
+    arm.reg[8]=START_C;
+    arm.reg[9]=START_A;
+    arm.reg[15]=START_A+8;
+    arm.reg[cpsr]|=0x30000000u | (mode&16 ? 0xc0 : 0x0c000000) | mode;
+    rpc_batch.reference=scalar;
+    unsigned before_links=rpc_batch.chains;
+    for (unsigned j=0;j<WINDOWS;++j) {
+        if (!(j%128)) {
+            main_ram[START_C>>20]=((j&128) ? RAM+3*MIB : MIB)|0xc02;
+            cp15_write(0xee080f17,0);
+        }
+        // Rewrite an instruction inside the likely successor via another VA.
+        if (!(j%32)) rpc_write32(OTHER_B+4,0xe2933001+((j>>5)&7));
+        unsigned long long before=steps;
+        if (arm_exec()!=200 || steps!=before+200 || arm.mode!=mode || arm.event)
+            fatal("Chain boundary mode=%x window=%u\n",mode,j);
+        struct chain_state now={.pc=current,.op=last_op,
+            .store=data[((arm.reg[5]-68)&0x1fffc)/4]};
+        memcpy(now.regs,arm.reg,sizeof now.regs);
+        if (scalar) baseline[j]=now;
+        else if (memcmp(&now,baseline+j,sizeof now))
+            fatal("Chain mismatch mode=%x window=%u PC/op expected=%08x/%08x got=%08x/%08x\n",
+                  mode,j,baseline[j].pc,baseline[j].op,current,last_op);
+    }
+    if (arm.reg[4]<10000) fatal("Chain did not advance\n");
+    if (scalar && rpc_batch.chains!=before_links) fatal("Scalar followed native chain\n");
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+    if (!scalar && rpc_batch.chains-before_links<100)
+        fatal("Insufficient native links mode=%x\n",mode);
+#endif
+}
+
+int main(void)
+{
+    const uint32_t a[]={
+        0xe0800001, // ADD r0,r0,r1
+        0xe0222060, // EOR r2,r2,r0,RRX
+        0xe3140001, // TST r4,#1
+        0x0a000000, // BEQ word 5
+        0xe0822001, // ADD r2,r2,r1
+        0xe2844001, // ADD r4,r4,#1
+        0xe1a0f007  // MOV pc,r7
+    }, b[]={
+        0xe5953000, // LDR r3,[r5] across 1 KiB grants
+        0xe2933001, // ADDS r3,r3,#1 (also modified)
+        0xe5853000, // STR r3,[r5]
+        0xe2855044, // ADD r5,r5,#68
+        0xe0055006, // AND r5,r5,r6
+        0xe1a0f008  // MOV pc,r8
+    }, c[]={
+        0xe2522001, // SUBS r2,r2,#1
+        0xe0811003, // ADD r1,r1,r3
+        0xe1a0f009  // MOV pc,r9
+    };
+    image=calloc(1,ROM_WINDOW);
+    main_ram=calloc(1,128*MIB);
+    video=calloc(1,2*MIB);
+    if (!image || !main_ram || !video) fatal("Allocation failed\n");
+    memset(slow,0xff,sizeof slow);
+    arm_init();
+    prog32=debugger_hook_active=1;
+    arm_reset(CPUModel_SA110);
+    rpc_batch.trace=0;
+    cp_count=32;
+    main_ram[START_A>>20]=0xc02;
+    main_ram[START_B>>20]=main_ram[OTHER_B>>20]=(RAM+MIB)|0xc02;
+    main_ram[RECORDS>>20]=(RAM+2*MIB)|0xc02;
+    memcpy(image+0x100/4,a,sizeof a);
+    memcpy(image+(MIB+0x300)/4,c,sizeof c);
+    memcpy(main_ram+(MIB+0x100)/4,b,sizeof b);
+    memcpy(main_ram+(3*MIB+0x300)/4,c,sizeof c);
+    main_ram[(3*MIB+0x300)/4]=0xe2522002; // different physical instruction
+    rpc_rom_base=image;
+    rpc_rom_bytes=ROM_WINDOW;
+    for (unsigned i=0;i<3;++i) translations[i]=6;
+    cp15_write(0xee020f10,RAM);
+    cp15_write(0xee030f10,1);
+    cp15_write(0xee010f10,0x127d);
+    const unsigned modes[]={USER,SUPERVISOR,0x10|USER,0x10|SUPERVISOR};
+    for (unsigned i=0;i<4;++i) {
+        chain_trial(modes[i],1);
+        chain_trial(modes[i],0);
+    }
+    printf("PASS: %u paired dispatch windows, late guards, alias and ROM remaps, chains=%u\n",
+           4*WINDOWS,rpc_batch.chains);
+    free(image); free(main_ram); free(video);
+    return 0;
+}

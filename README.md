@@ -4,6 +4,52 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.50 — Original Icebird artwork, desktop speed, sound and overscan
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Update on DE10-Nano
+
+Save your work, shut down RISC OS and wait for confirmation. Choose F12 → Stop desktop and wait for the process to finish. Back up your writable boot disc. Extract the DE10-Nano package on Windows and copy these files, merging directories and preserving Unix line endings.
+
+| File in the full package | Destination on the SD card |
+| --- | --- |
+| RiscPC.rbf | _Computer/RiscPC.rbf |
+| RiscPC.sh and riscpc-desktop | Root directory |
+| Scripts/RiscPC_*.sh | Scripts/ |
+
+**Replace the FPGA file this time.** Reload the core from the MiSTer main menu. The local card shows V0.0.50 and the original Icebird web artwork. The 320×240 ROM uses indexed colour and doubles each pixel in both directions. The original sprite retains the wordmark, shadow and colour palette.
+
+Keep RISCOS.ROM and your ADFS discs in games/RiscPC/. An existing working installation needs no new image. For a fresh installation see START-DE.txt. The Windows setup programs require the adjacent Setup directory. Supply your own ROM. Leave Source on Auto, USB input and Sound on in the OSD.
+
+### Pick a launch script
+
+| MiSTer Scripts entry | What to test |
+| --- | --- |
+| RiscPC_Start | Standard VGA desktop on writable :4 using HD4-46.hdf if present, otherwise HD4.hdf. Check lowercase input, Caps Lock and its LED. |
+| RiscPC_Demos | Same :4 plus read-only Demos.hdf on :5 at normal volume. Play Blu and the Yelling Jam invitation. |
+| RiscPC_Overscan | Boot disc :4 only. Try Demos.!Rev06_96 and return to VGA. Lower the speaker volume first. This profile selects a multisync monitor, automatic scanline detection and 2× live audio gain. |
+| RiscPC_Result | Read the last complete desktop measurement after stopping and before starting another run. |
+| RiscPC_Editors | Separate writable Editors.hdf on :4. |
+| RiscPC_Burst | Standard boot disc with the older burst CPU for comparison. |
+| RiscPC_Benchmark | CPU workload and checksum comparison without discs. |
+| RiscPC_Wait | Manual core selection within 120 seconds. |
+| RiscPC_Stop | Cancel a pending launch or stop the session after shutting the guest down. |
+
+Start from the MiSTer main menu. If the launcher stays in the menu, select Computer → RiscPC manually within 120 seconds. Loading the core alone shows the local test card. Shut RISC OS down and confirm before F12 → Stop desktop at the end of each run.
+
+### Read the results
+
+Use games/RiscPC/RiscPC.log for the current session. On stop, the two demo launchers also save the final log segment to RiscPC-Demos.log and RiscPC-Overscan.log respectively. Each new session with the same profile replaces its previous copy. Preserve the files before repeating a test.
+
+* **CPU** — Short linked blocks can share an ARM stack frame. The native path still checks guest state, mappings, modified code, events and the instruction budget. Leave the settled 640×480 8bpp desktop running for at least 65 seconds. Compare the last complete 30-second window under the same conditions. The target is 300 million guest instructions per window. Boot and synthetic benchmark peaks measure different workloads.
+* **Keyboard** — The volatile CMOS starts with NoCaps. Guest LED commands remain authoritative. No boot files are edited.
+* **Sound** — The SD0 path checks whether the mixer is still rewriting a bank before copying stereo data. It smooths the edges of gaps. SD0 interval reports peak levels before gain, clipping, late refills, forced snapshots, gaps and output drops. The boot sound keeps its original gain. From a foreground session, use sh /media/fat/RiscPC.sh --overscan to test the same video profile at normal gain. The independent --gain=1, --gain=2 and --gain=4 options control live audio.
+* **Compact video** — At 320×256 in 4 or 16 colours the HPS sends a packed 640×256 plane to the FPGA. The maximum transfer drops from 308224 to 82176 bytes per frame before skipping unchanged data. The Live line reports output=packed. At 16 colours the cursor uses the nearest available pen, as in 640×256. At 256 colours the standard indexed scaler remains active.
+* **Video** — Overscan requests monitor type 1, keeping HDMI at 640×480. If the guest stays in 640×480 or 320×240 indexed colour while drawing wider rows, a bounded scan compares adjacent lines before selecting 768×288 or 384×288. This experimental fallback affects presentation only. Capture HDMI pitch, HDMI VIDC20 and HDMI DMA when reporting a failure. The default VGA profile leaves this inference off.
+
+Synthetic ARM and FPGA tests exercise the data paths. Real demo behaviour and sustained throughput must be checked on the DE10-Nano.
+
 ## v0.0.49 — Faster ARM translation, mode changes and demo audio
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

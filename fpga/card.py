@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build original RiscPC pixel art as a 4-bit FPGA ROM and matching palette."""
+"""Build the RiscPC test card as a tiled FPGA ROM with the Icebird emblem."""
 from pathlib import Path
 from math import isqrt
 
@@ -31,6 +31,8 @@ def poly(c, *vertices):
 
 # Status text uses seven rows, five bits per row.
 font = {
+    'i':'04000404040404', 's':'00000f100e011e', 'c':'00000f1010100f',
+    'm':'00001a15151515', 'e':'00000e111f100e', 'r':'00001619101010',
     'A':'0e11111f111111', 'B':'1e11111e11111e', 'C':'0f10101010100f',
     'D':'1e11111111111e', 'E':'1f10101e10101f', 'F':'1f10101e101010',
     'G':'0f10101311110f', 'H':'1111111f111111', 'I':'1f04040404041f',
@@ -55,7 +57,7 @@ def text(x, y, label, c):
 
 def landscape():
     # Arctic sky, polar sun and a band of reflected light on the water.
-    for y in range(29,135):
+    for y in range(27,135):
         c = 1 if y < 51 else 2 if y < 77 else 3 if y < 98 else 4 if y < 111 else 2
         box(16,y,288,1,c)
     for i in range(74):
@@ -87,33 +89,21 @@ def landscape():
 
 
 def bird():
-    # Swept wings and folded facets of a diving kingfisher.
-    poly(4,(149,83),(131,32),(173,64),(180,80))
-    poly(8,(131,32),(165,66),(172,78),(173,64))
-    poly(1,(86,123),(128,92),(76,78),(124,73),(146,68),(176,70),
-         (189,60),(207,61),(219,71),(251,78),(214,79),(187,99),(145,107))
-    poly(6,(89,119),(136,89),(174,90),(143,103))
-    poly(9,(91,118),(136,89),(157,88),(130,103))
-    poly(4,(80,79),(146,73),(161,92),(134,89))
-    poly(7,(80,79),(146,73),(121,81))
-    poly(10,(136,89),(167,73),(205,69),(210,78),(184,96),(144,104),(113,111))
-    poly(8,(113,111),(154,95),(183,96),(141,104))
-    poly(6,(164,80),(188,61),(205,61),(216,71),(195,72))
-    poly(10,(188,61),(205,61),(214,69),(204,65),(181,67))
-    poly(0,(187,71),(199,67),(213,70),(216,75),(203,75),(194,79))
-    box(201,68,4,4,0)
-    box(202,68,2,2,10)
-    poly(14,(210,70),(220,71),(249,77),(214,75))
-    poly(13,(210,75),(249,77),(214,78))
-    poly(13,(202,78),(210,78),(183,96),(166,98))
-    poly(14,(207,78),(182,91),(166,98),(189,81))
-    poly(1,(170,79),(129,48),(70,29),(96,58),(112,65),(96,64),(119,78),(107,78),(140,91))
-    poly(10,(169,78),(128,49),(71,30),(109,54),(141,74))
-    poly(7,(71,30),(109,54),(154,80),(97,57))
-    poly(5,(97,57),(154,80),(115,68))
-    poly(8,(99,65),(154,80),(122,77))
-    poly(6,(111,79),(155,80),(140,89))
-    poly(4,(128,49),(169,78),(155,80),(141,74))
+    # Pixel data supplied by the Icebird site owner. Left emblem only,
+    # x=2..167, y=0..106 in the 600x108 header. Entry zero is the
+    # original flat background. Keep the shadow and all foreground RGBs.
+    global palette
+    header, *rows = Path(__file__).with_name('icebird.hex').read_text().splitlines()
+    colours = header.split()
+    assert colours[0] == '002830' and len(rows) == 107
+    offset = len(palette)-1
+    palette += tuple(colours[1:])
+    for y, row in enumerate(rows, 28):
+        codes = bytes.fromhex(row)
+        assert len(codes) == 166 and max(codes) < len(colours)
+        for x, code in enumerate(codes, 77):
+            if code:
+                pixels[y][x] = offset + code
 
 
 def badge(x, y):
@@ -175,8 +165,8 @@ for x in (16,300):
 for i in range(3):
     x = 16 + 5*i
     poly(5+i,(x,19),(x+3,12),(x+6,12),(x+3,19))
-text(37,12,'RISCPC / MISTER FPGA',9)
-text(263,12,'V0.0.48',13)
+text(37,12,'RiscPC /miSTer FPGA',9)
+text(263,12,'V0.0.50',13)
 landscape()
 bird()
 badge(79,142)
@@ -189,7 +179,21 @@ text(16,220,'640X480',9)
 text(94,220,'SCRIPTS / RISCPC START',7)
 text(263,220,'F12 OSD',9)
 
-assert len(palette) == 16 and all(max(row) < 16 for row in pixels)
-Path('card.mem').write_text(''.join(f'{v:x}\n' for row in pixels for v in row))
+assert len(palette) <= 128 and all(max(row) < len(palette) for row in pixels)
+# 8 x 4 source pixels per tile, 64 map entries per row in the RTL.
+# A single 32 KiB ROM keeps all original colours within the M10K budget.
+tiles = {}
+mapping = []
+for ty in range(0, H, 4):
+    for tx in range(0, W, 8):
+        tile = bytes(v for row in pixels[ty:ty+4] for v in row[tx:tx+8])
+        code = tiles.setdefault(tile, len(tiles))
+        if code:
+            address = (ty//4 << 6) | (tx//8)
+            mapping.append(f"12'd{address}: tile_at = 10'd{code};\n")
+assert len(tiles) <= 1024
+Path('tiles.vh').write_text(''.join(mapping))
+rom = b''.join(tiles).ljust(32768, bytes(1))
+Path('card.mem').write_text(''.join(f'{v:02x}\n' for v in rom))
 Path('palette.vh').write_text(''.join(
-    f"4'h{i:x}: colour = 24'h{rgb};\n" for i,rgb in enumerate(palette)))
+    f"7'h{i:x}: colour = 24'h{rgb};\n" for i,rgb in enumerate(palette)))

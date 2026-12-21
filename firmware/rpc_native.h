@@ -3,10 +3,10 @@
 // straight-line ARMv4 sequences. The interpreter retains interrupts, timing,
 // exceptions, CP15, peripherals and the complete SA-110 instruction set.
 //
-// Entry uses five AAPCS arguments: r0 = guest reg[], r1 = current executable
-// 1 KiB backing page, r2 = read/write grant tables, r3 = current permission
-// tag suffix, [sp] = remaining instruction budget. r4 = guest R15 (includes
-// PSR in 26-bit mode), r5 = guest CPSR. Only loop blocks use lr as fuel.
+// j_chain passes r0 = guest reg[], r1 = current executable 1 KiB
+// backing page, r2 = read/write grant tables, r3 = current permission
+// tag suffix. r4 = guest R15 (includes PSR in 26-bit mode), r5 = guest CPSR.
+// All bodies preserve r0-r3, lr and the upper 24 bits of r11.
 // All guest register numbers select bounded offsets, never host registers.
 // No guest addresses or words are ever used as host branch targets.
 #if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
@@ -46,7 +46,7 @@ _Static_assert(J_UNIT % 4==0 && 4096%J_UNIT==0 && J_WORDS*4<=4096 &&
 
 struct j_emit {
     uint32_t code[J_WORDS];
-    unsigned at, psr, exits[3*J_MAX], nexit, first, loop;
+    unsigned at, psr, exits[3*J_MAX], nexit;
 };
 static inline void je(struct j_emit *e, uint32_t op)
 {
@@ -268,11 +268,11 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n)
         // device accesses can retire here, and j_address checks every
         // store against this physical code page on each iteration.
         if (!pre && n && delta==-(int32_t)(4*n+4)) {
-            e->loop=1;
-            je(e,0xe35e0000 | (2*(n+1))); // CMP lr,#two complete iterations
-            je(e,0x224ee000 | (n+1));     // SUBHS lr,lr,#block length
+            je(e,0xe6efc07b);              // UXTB r12,r11
+            je(e,0xe35c0000 | (2*(n+1))); // CMP r12,#two complete iterations
+            je(e,0x224bb000 | (n+1));     // SUBHS r11,r11,#block length
             je(e,0x22844004);             // ADDHS r4,r4,#4 (retire branch)
-            je(e,0x2a000000 | ((e->first-e->at-2)&0xffffff)); // BHS body
+            je(e,0x2a000000 | ((0u-e->at-2)&0xffffff)); // BHS body
             end=1; // not taken or budget exhausted: retire once below
         } else if (cond!=14 && n<3) {
             // A short conditional prefix can continue on the fall-through
@@ -291,10 +291,6 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
 {
     struct j_emit e={.psr=cpsr==15?4:5};
-    je(&e,0xe92d47f0); // PUSH {r4-r10,lr}
-    je(&e,0xe590403c); // R15
-    je(&e,0xe5905040); // CPSR
-    e.first=e.at;
     unsigned n=0;
     // At most 64 words per operation (including a 16-register transfer).
     // Stay entirely within the current subpage or return to the decoder.
@@ -310,19 +306,7 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
     if (n<2) { block->heat=128; return; }
     je(&e,0xe3a0c000 | n);
     for (unsigned i=0;i<e.nexit;i++) j_patch(&e,e.exits[i]);
-    j_store(&e,15,4);
-    j_store(&e,16,5);
-    if (e.loop) {
-        // Insert one load just after PUSH. All branch sources and targets
-        // shift together, including guard exits. Nonloops pay no prologue.
-        memmove(e.code+2,e.code+1,(e.at-1)*sizeof(*e.code));
-        e.code[1]=0xe59de020; // LDR lr,[sp,#32]
-        ++e.at;
-        je(&e,0xe59d8020); // LDR r8,[sp,#32]
-        je(&e,0xe048800e); // SUB r8,r8,lr (retired before last iteration)
-        je(&e,0xe18c0408); // ORR r0,r12,r8,LSL #8 (keep prefix and guard)
-    } else je(&e,0xe1a0000c);
-    je(&e,0xe8bd87f0); // POP {r4-r10,pc}
+    je(&e,0xe12fff1e); // BX lr, return to the dispatch loop
     const unsigned units=(e.at*4+J_UNIT-1)/J_UNIT;
     if (!j_pool) {
         if (sysconf(_SC_PAGESIZE)!=4096) goto unavailable;
@@ -367,7 +351,122 @@ unavailable:
     fputs("Native code storage unavailable, continuing with decoded instructions.\n",stderr);
 }
 
-typedef unsigned (*j_fn)(uint32_t *,const uint32_t *,struct mapping *,unsigned,unsigned);
+// One AAPCS frame covers a whole run of linked native bodies. r0-r5 are
+// live across a hit. r11 packs the current slot, number of links traversed
+// and remaining instruction budget (16/8/8 bits respectively). A body can
+// consume at most 100 guest instructions, including its in-block back edges.
+// r12 returns the retired prefix and the guard-exit flag. No C calls here.
+// No MMIO, mapping changes, permission changes or writes to the executing
+// physical page can retire in a native body. Validate the entire target,
+// grant and backing data before every indirect transfer, even on a hit.
+// The sole executable address is a bounded *host* cell in the published
+// code pool. A rejected hint returns to C for the full lookup/decoder.
+_Static_assert(offsetof(struct j_block,immutable)==4 &&
+               offsetof(struct j_block,link)==8 && offsetof(struct j_block,cell)==10 &&
+               offsetof(struct j_block,count)==13 && offsetof(struct j_block,fetch)==14 &&
+               J_UNIT==128 && J_MAX==24 && J_SLOTS==16384 && J_PAGES<=2048,
+               "A32 linked block layout");
+
+static __attribute__((naked,noipa)) uint64_t j_chain(
+    uint32_t *regs, const uint32_t *fetch, struct mapping *rw, unsigned tag,
+    unsigned state, const struct j_block *cache, const uint32_t *pool,
+    const uint32_t *snapshot, unsigned mask, unsigned keybits)
+{
+    __asm__ volatile(
+        "push {r4-r11,lr}\n"
+        "sub sp,sp,#12\n"           // 48-byte frame, AAPCS alignment
+        "ldr r11,[sp,#48]\n"        // slot and budget from C
+        "ldr r4,[r0,#60]\n"
+        "ldr r5,[r0,#64]\n"
+        "mov r6,r11,lsr #16\n"
+        "sub r8,r11,#256\n"         // sentinel for prefix-zero guard on entry
+        "mov r7,#0\n"
+        "str r8,[sp]\n"
+        "str r7,[sp,#4]\n"
+        "1:\n"
+        "ldr r8,[sp,#52]\n"
+        "ldr r9,[sp,#56]\n"
+        "add r7,r8,r6,lsl #4\n"
+        "ldrh r8,[r7,#10]\n"        // published cell
+        "add r8,r9,r8,lsl #7\n"
+        "blx r8\n"                 // internal body ABI, BX lr on return
+        "cmp r12,#128\n"
+        "bhs 6f\n"
+        "ldr r8,[sp,#52]\n"
+        "mov r7,r11,lsr #16\n"
+        "sub r11,r11,r12\n"         // subtract final prefix
+        "add r7,r8,r7,lsl #4\n"
+        "ldrh r6,[r7,#8]\n"         // hint is a slot index, never a pointer
+        "ldr lr,[sp,#64]\n"
+        "sub r7,r4,#8\n"
+        "add r9,r8,r6,lsl #4\n"
+        "ldr r10,[r9]\n"
+        "and r7,r7,lr\n"
+        "ldr lr,[sp,#68]\n"
+        "orr r7,r7,lr\n"            // masked PC | 2 | PSR mode
+        "cmp r7,r10\n"
+        "bne 8f\n"
+        "ldrb r8,[r9,#13]\n"        // count is zero on eviction
+        "ldrb r10,[r9,#14]\n"
+        "uxtb lr,r11\n"
+        "cmp r8,#2\n"
+        "cmphs lr,r8\n"            // remaining >= count >= 2
+        "blo 8f\n"
+        "sub r1,r2,#2048\n"         // fetch table precedes read grants
+        "add r1,r1,r10,lsl #3\n"
+        "mov lr,r7,lsr #10\n"
+        "ldr r10,[r1]\n"
+        "orr lr,r3,lr,lsl #10\n"
+        "cmp lr,r10\n"
+        "bne 8f\n"
+        "ldr r1,[r1,#4]\n"          // target's code page, also store guard
+        "ldr r10,[r9,#4]\n"
+        "ubfx r7,r7,#2,#8\n"
+        "add lr,r1,r7,lsl #2\n"     // exact live source
+        "cmp r10,#0\n"
+        "beq 2f\n"
+        "cmp r10,lr\n"             // immutable ROM identity
+        "bne 8f\n"
+        "b 4f\n"
+        "2:\n"                     // mutable page: verify all n words
+        "ldr r10,[sp,#60]\n"
+        "add r7,r6,r6,lsl #1\n"
+        "add r10,r10,r7,lsl #5\n"  // snapshot + slot * 96
+        "3:\n"
+        "ldr r7,[lr],#4\n"
+        "ldr r9,[r10],#4\n"
+        "cmp r7,r9\n"
+        "bne 8f\n"
+        "subs r8,r8,#1\n"
+        "bne 3b\n"
+        "4:\n"
+        "str r11,[sp]\n"            // preserve previous block for a
+        "str r12,[sp,#4]\n"         // guard on the next first instruction
+        "add r11,r11,#256\n"
+        "bfi r11,r6,#16,#16\n"
+        "b 1b\n"
+        "6:\n"
+        "beq 7f\n"                 // guard after a non-empty prefix
+        "add r11,r11,#128\n"
+        "sub r11,r11,r12\n"
+        "b 8f\n"
+        "7:\n"
+        "ldr r7,[sp]\n"
+        "eor r8,r7,r11\n"
+        "tst r8,#255\n"            // unchanged budget: no completed lap
+        "ldreq r12,[sp,#4]\n"
+        "addeq r11,r7,#256\n"
+        "orreq r12,r12,#128\n"
+        "8:\n"
+        "str r4,[r0,#60]\n"
+        "str r5,[r0,#64]\n"
+        "mov r0,r11\n"
+        "mov r1,r12\n"
+        "add sp,sp,#12\n"
+        "pop {r4-r11,pc}\n"
+    );
+}
+
 static inline struct j_block *j_lookup(uint32_t key,uint32_t pc)
 {
     unsigned h=((pc>>2) ^ (pc>>13) ^ (pc>>21)) & (J_SETS-1);
@@ -418,9 +517,20 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
             ++rpc_batch.modified;
             break;
         }
-        j_fn run=(j_fn)(j_pool + b->cell*(J_UNIT/4));
-        unsigned ret=run(arm.reg,m->base,mappings[1],suffix,rpc_batch.boundary-cycle);
-        unsigned prefix=ret&127, done=prefix+(ret>>8);
+        unsigned budget=rpc_batch.boundary-cycle;
+        uint64_t result=j_chain(arm.reg,m->base,mappings[1],suffix,
+                                (slot<<16)|budget,j_cache,j_pool,
+                                j_snapshot[0],mask,2|psr_bit);
+        unsigned state=(unsigned)result, ret=(unsigned)(result>>32);
+        unsigned done=budget-(state&255), prefix=ret&127, hops=(state>>8)&255;
+        if (hops) {
+            rpc_batch.links+=hops;
+            rpc_batch.chains+=hops;
+            b=j_cache+(state>>16);
+            pc=b->key&~3u;
+            src=mappings[0][b->fetch].base+((pc>>2)&255);
+            n=b->count;
+        }
         if (done) {
             // A guard at prefix zero leaves the prior branch as last op.
             unsigned index=(prefix ? prefix : n)-1;

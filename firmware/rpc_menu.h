@@ -3,6 +3,7 @@
 // A private FIFO and advisory lock reach only this supervisor.
 // The HPS still checks /tmp/CORENAME, the DDR range and the FPGA heartbeat.
 #include <errno.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -29,13 +30,46 @@ static int rpc_menu_log(int bench)
     struct stat st;
     if (!lstat(path,&st) && (!S_ISREG(st.st_mode) || st.st_nlink != 1)) return -1;
     if (!bench && rename(path, RPC_MENU_PREV) && errno != ENOENT) return -1;
-    int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_CREAT | O_NOFOLLOW, 0600);
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_CREAT | O_NOFOLLOW, 0600);
     if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
         ftruncate(fd, 0)) {
         if (fd >= 0) close(fd);
         return -1;
     }
     return fd;
+}
+
+// Retain the final log segment of each demo profile even after rebooting
+// into the normal desktop. Publish only after a full copy was flushed.
+static int rpc_session_copy(int logfd, const char *path)
+{
+    char name[] = RPC_MENU_DIR ".rpc-XXXXXX";
+    struct stat st;
+    if (!lstat(path,&st) && (!S_ISREG(st.st_mode) || st.st_nlink!=1)) return -1;
+    int fd = mkstemp(name);
+    if (fd < 0) return -1;
+    char data[4096];
+    off_t pos = 0;
+    int ok = 0;
+    while (pos < 513*1024) {
+        ssize_t got = pread(logfd,data,sizeof data,pos);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) break;
+        if (!got) { ok=1; break; }
+        for (ssize_t off=0; off<got;) {
+            ssize_t n=write(fd,data+off,got-off);
+            if (n<0 && errno==EINTR) continue;
+            if (n<=0) goto finish;
+            off+=n;
+        }
+        pos+=got;
+    }
+finish:
+    if (fsync(fd)) ok=0;
+    if (close(fd)) ok=0;
+    if (ok && !rename(name,path)) return 0;
+    unlink(name);
+    return -1;
 }
 
 // One child at a time. Re-exec the running image, even if RiscPC.sh has
@@ -200,7 +234,16 @@ static int rpc_menu(int argc, char **argv)
             close(lock); // hdmi_open takes the normal hardware lock
             argv[1] = burst_cpu ? "--burst" : argv[0];
             int rc = rpc_menu_child(ctl,&logfd,burst_cpu ? argv : argv+1,0);
-            if (logfd >= 0) { dprintf(logfd,"HPS exit=%d\n",rc); fsync(logfd); }
+            if (logfd >= 0) {
+                dprintf(logfd,"HPS exit=%d\n",rc);
+                const char *monitor=getenv("RISCPC_MONITOR");
+                const char *snapshot = monitor && !strcmp(monitor,"1") ?
+                    RPC_MENU_DIR "RiscPC-Overscan.log" :
+                    argc==7 ? RPC_MENU_DIR "RiscPC-Demos.log" : NULL;
+                if (snapshot && rpc_session_copy(logfd,snapshot))
+                    dprintf(logfd,"Profile log copy failed. Keep RiscPC.log.\n");
+                fsync(logfd);
+            }
             _exit(rc);
         }
     }

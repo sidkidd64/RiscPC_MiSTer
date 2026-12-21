@@ -31,6 +31,8 @@ struct hdmi_port {
     uint32_t seq, keys, mouse, releases, lost;
     unsigned long long bytes, check_ms;
     unsigned detached;
+    unsigned pitch, votes;
+    unsigned long long probe_ms, pitch_log_ms;
     uint32_t direct;
     struct cursor_view pointer;
     uint8_t pending[VGA_WORDS / 256]; // one bit per DDR bank per KiB
@@ -79,7 +81,7 @@ static volatile uint32_t *hdmi_map(int fd, unsigned base, size_t bytes)
 
 static int hdmi_open(struct hdmi_port *p)
 {
-    if (!hdmi_core()) fatal("Load Computer -> RiscPC v0.0.48 first (check /tmp/CORENAME)\n");
+    if (!hdmi_core()) fatal("Load Computer -> RiscPC v0.0.50 first (check /tmp/CORENAME)\n");
     FILE *f = fopen("/proc/iomem","r");
     if (!f || !hdmi_check_ram(f)) fatal("Cannot verify the MiSTer DDR window. No writes.\n");
     fclose(f);
@@ -336,6 +338,161 @@ static void hdmi_selftest(void)
     puts("PASS: both DDR banks, unchanged frame, partial update and VGA ticket wrap");
 }
 
+// Feed the FPGA's existing 640x256 four-bit plane directly. One byte
+// holds the two identical horizontal pixels. The FPGA stretches the
+// 256 rows to 480, avoiding a 307200-byte host expansion per refresh.
+static unsigned vidc_packed320(uint32_t out[20544], struct cursor_view pointer)
+{
+    unsigned format=(display.raw[0xe0]>>5)&7;
+    if ((format!=1 && format!=2) || !(video_ctrl&0x20) || display.bounds!=15 ||
+        (display.raw[0x84]&0x3ffe)-(display.raw[0x83]&0x3ffe)!=320 ||
+        (display.raw[0x94]&0x1fff)-(display.raw[0x93]&0x1fff)!=256) return 0;
+    unsigned bpp=1u<<format, stride=40*bpp;
+    uint32_t init=video_addr[3]&0x1fffffffu, start=video_addr[2], end=vidc_end(init);
+    if (vidc_dram(init) ? !vidc_dram_valid(stride*256,init,start,end) :
+                          !vidc_dma_valid(stride*256,init,start,end)) return 0;
+
+    static uint32_t two[256];
+    static uint16_t four[256];
+    if (!four[255]) {
+        for (unsigned v=0;v<256;++v) {
+            four[v]=17*((v&15) | ((v>>4)<<8));
+            for (unsigned i=0;i<4;i++) two[v]|=(17*((v>>(2*i))&3))<<(8*i);
+        }
+    }
+    uint8_t scratch[160];
+    for (unsigned y=0;y<256;++y) {
+        const uint8_t *s=vidc_row(init+y*stride,start,end,stride,scratch);
+        uint32_t *d=out+y*80;
+        if (bpp==2) {
+            for (unsigned i=0;i<80;i++) d[i]=two[s[i]];
+        } else {
+            for (unsigned i=0;i<80;i++) d[i]=four[s[2*i]] | ((uint32_t)four[s[2*i+1]]<<16);
+        }
+    }
+    uint32_t *palette=out+20480;
+    memset(palette,0,256);
+    for (unsigned i=0;i<(1u<<bpp);i++) palette[i]=vidc_rgb(display.palette[i]);
+    if (pointer.shape) {
+        // The hardware cursor is independent of the image plane. Use
+        // spare pens at 2bpp and the closest active colour at 4bpp.
+        unsigned map[4]={0,13,14,15};
+        for (unsigned i=1;i<=3;i++) {
+            uint32_t colour=vidc_rgb(display.raw[0x40+i*16]);
+            if (bpp==2) palette[map[i]]=colour;
+            else map[i]=vidc_nearest(palette,16,colour);
+        }
+        for (int y=0;y<256;y++) {
+            int line=y-pointer.y;
+            if (line<0 || line>=pointer.height) continue;
+            const uint8_t *row=pointer.shape+8*line;
+            for (unsigned x=0;x<32;x++) {
+                unsigned dx=pointer.x+x;
+                unsigned pen=(row[x/4]>>(2*(x&3)))&3;
+                if (pen && dx<320) ((uint8_t *)out)[y*320+dx]=17*map[pen];
+            }
+        }
+    }
+    return bpp;
+}
+
+// Some overscan programs draw a 768-byte raster while a VGA monitor
+// profile leaves the OS in mode 28. Only the opt-in launcher may infer
+// a different layout. Never alter guest registers, palette or memory.
+static unsigned hdmi_pitch(struct hdmi_port *p,unsigned long long now)
+{
+    unsigned width=(display.raw[0x84]&0x3ffe)-(display.raw[0x83]&0x3ffe);
+    unsigned height=(display.raw[0x94]&0x1fff)-(display.raw[0x93]&0x1fff);
+    unsigned init=video_addr[3]&0x1fffffffu, start=video_addr[2], end=vidc_end(init);
+    unsigned pitch=width==640 ? 768 : 384, bytes=pitch*288;
+    int valid=rpc_realtime && display.bounds==15 && (video_ctrl&0x20) &&
+              ((display.raw[0xe0]>>5)&7)==3 &&
+              ((width==640 && height==480) || (width==320 && height==240)) &&
+              vidc_dma_valid(bytes,init,start,end);
+    if (!valid || (p->pitch && pitch!=p->pitch)) {
+        p->pitch=p->votes=0;
+        p->probe_ms=0;
+    }
+    if (now<p->probe_ms) return p->pitch;
+    p->probe_ms=now+250;
+    unsigned match=0, normal=0, duplicate=0, repeat=0, detail=0;
+    unsigned distinct=0, pairs=0, copies=0;
+    if (valid) {
+        // Count only discriminatory index pairs. A solid fill or a
+        // repeated stipple common to both strides gives no evidence.
+        // Respect both the DMA ring and the physical VRAM mirror.
+        const uint8_t *v=(const uint8_t *)video;
+        // Additional evidence when two pages of the same overscan
+        // image occupy the VGA scan. Check only a bounded prefix already
+        // visible in the original ring. Ignore flat and periodic fills.
+        if (width==640 && vidc_dma_valid(width*height,init,start,end)) {
+            unsigned char colours[256]={0};
+            for (unsigned i=0;i+17<width*height-bytes;i+=67) {
+                unsigned a=init+i, b=a+width, c=a+bytes;
+                if (a>=end) a=start+(a-end);
+                if (b>=end) b=start+(b-end);
+                if (c>=end) c=start+(c-end);
+                unsigned x=v[a&(2*MIB-1)];
+                if (x==v[b&(2*MIB-1)]) continue;
+                detail++;
+                unsigned equal=x==v[c&(2*MIB-1)];
+                repeat+=equal;
+                // Adjacent rows in a gradient need not share indices.
+                // A second, identical page of textured data is separate
+                // evidence. Require unequal horizontal neighbours and
+                // eight distinct colours to reject simple stipple.
+                a=init+i+17;
+                c=a+bytes;
+                if (a>=end) a=start+(a-end);
+                if (c>=end) c=start+(c-end);
+                unsigned other=v[a&(2*MIB-1)];
+                if (x==other) continue;
+                pairs++;
+                if (equal && other==v[c&(2*MIB-1)]) {
+                    copies++;
+                    if (!colours[x]) { colours[x]=1; distinct++; }
+                }
+            }
+        }
+        for (unsigned i=0;i<bytes-pitch;i+=97) {
+            unsigned a=init+i, b=a+width, c=a+pitch;
+            if (a>=end) a=start+(a-end);
+            if (b>=end) b=start+(b-end);
+            if (c>=end) c=start+(c-end);
+            unsigned x=v[a&(2*MIB-1)], y=v[b&(2*MIB-1)], z=v[c&(2*MIB-1)];
+            normal+=x==y && x!=z;
+            match+=x==z && x!=y;
+            duplicate+=x==y && x==z;
+        }
+    }
+    unsigned previous=p->pitch;
+    int twins=pairs>=48 && distinct>=8 && copies*5>=pairs*4 && repeat*4>=detail*3;
+    int rows=match>=48 && (match>2*normal ||
+                           (detail>=48 && repeat*4>=detail*3 && match>normal));
+    if (!p->pitch) {
+        if (twins || rows) {
+            if (++p->votes>=2) p->pitch=pitch;
+        } else p->votes=0;
+    } else if (!twins && normal>=24 && normal>match) {
+        p->pitch=p->votes=0;
+    }
+    // Report once per two seconds and immediately on a layout change.
+    if (now>=p->pitch_log_ms || previous!=p->pitch) {
+        printf("HDMI pitch raster=%ux%u bpp=%u scan=%ux%u agree=%u/%u same=%u repeat=%u/%u "
+               "pairs=%u/%u colours=%u INIT=%08x START=%08x END=%08x DATA=%08x W32=%llu W8=%u "
+               "min_pa=%08x max_pa=%08x pc=%08x\n",
+               width,height,1u<<((display.raw[0xe0]>>5)&7),p->pitch?p->pitch:width,
+               p->pitch?288:height,match,normal,duplicate,repeat,detail,copies,pairs,distinct,video_addr[3],start,
+               video_addr[1],display.raw[0xf0],pitch_trace.words,pitch_trace.bytes,
+               pitch_trace.high ? VRAM+pitch_trace.low : 0,
+               pitch_trace.high ? VRAM+pitch_trace.high-1 : 0,last_store_pc);
+        pitch_trace.words=pitch_trace.bytes=pitch_trace.high=0;
+        pitch_trace.low=2*MIB;
+        p->pitch_log_ms=now+2000;
+    }
+    return p->pitch;
+}
+
 // Only present between interpreter batches. A stalled or absent display must
 // never change the emulated timers, inject an IRQ or consume guest memory.
 static void hdmi_update(struct hdmi_port *p, unsigned long long now)
@@ -370,13 +527,21 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     unsigned length = c.shape ? (unsigned)c.height*8 : 0;
     // RAM-backed display writes do not participate in the VRAM dirty map.
     uint32_t init = video_addr[3] & 0x1fffffffu;
-    if (!p->bpp || vidc_dram(init) || stores != vram_writes || writes != display.writes ||
+    unsigned old_pitch=p->pitch, pitch=pitch_trace.enabled ? hdmi_pitch(p,now) : 0;
+    if (old_pitch!=pitch ||
+        !p->bpp || vidc_dram(init) || stores != vram_writes || writes != display.writes ||
         saved_ctrl != video_ctrl || saved_addr != cursor.addr ||
         memcmp(video_addr,dma,sizeof dma) || length > sizeof shape ||
         (length && memcmp(shape,c.shape,length))) {
-        unsigned bpp = hdmi_vga(p,frame,c), transport = VGA_MODE, scaled = 0;
+        unsigned bpp, transport = VGA_MODE, scaled = 0;
+        if (pitch) {
+            p->direct=0;
+            bpp=vidc_raster(frame,pitch);
+            scaled=bpp!=0;
+        } else bpp=hdmi_vga(p,frame,c);
         if (!bpp) {
             bpp = vidc_frame(frame);
+            if (!bpp) bpp=vidc_packed320(frame,c);
             if (bpp) transport = IB_MODE;
             else {
                 bpp = vidc_scaled(frame);
@@ -385,6 +550,7 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
         }
         unsigned width = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
         unsigned height = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
+        if (pitch && bpp) { width=pitch; height=288; }
         if (!bpp) {
             // After the first valid frame, continue sending a black field
             // while blanked. The FPGA gates audio and input on live tickets.
@@ -419,7 +585,8 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
                    bpp != p->bpp || scaled != p->scaled || saved_ctrl != video_ctrl ||
                    vidc_dram(init) != vidc_dram(dma[3] & 0x1fffffffu)) {
             printf("HDMI VIDC20 %ux%u %ubpp steps=%llu output=%s\n",
-                   width,height,bpp,steps,scaled ? "scaled-640x480" : "native");
+                   width,height,bpp,steps,transport==IB_MODE && width==320 ? "packed-640x256" :
+                   scaled ? "scaled-640x480" : "native");
             printf("HDMI DMA %s stride=%u transfer=%u CTRL=%08x DATA=%08x "
                    "VIDCR=%02x INIT=%08x START=%08x END=%08x wrap=%u\n",
                    vidc_dram(init) ? "DRAM" : "VRAM",width*bpp/8,vidc_transfer(init),
@@ -486,6 +653,9 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
 static int hdmi_run(int simulate, int chart)
 {
     struct hdmi_port port = {0};
+    const char *stride=getenv("RISCPC_STRIDE");
+    pitch_trace.enabled=!simulate && !chart && stride && !strcmp(stride,"auto");
+    if (pitch_trace.enabled) puts("HDMI pitch overscan probe active");
     static uint32_t mailbox[IB_HEADER+1], buffers[2][VGA_WORDS];
     int lock = -1;
     signal(SIGINT,hdmi_interrupt);
@@ -519,7 +689,7 @@ static int hdmi_run(int simulate, int chart)
     }
     if (!simulate) port.seq = port.status[RPC_HEAD];
     struct rpc_window window = {0};
-    unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0;
+    unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
     while (!hdmi_stop) {
@@ -586,7 +756,7 @@ static int hdmi_run(int simulate, int chart)
             if (!port.acknowledgements || (mailbox[IB_HEADER] >> 24) != 0x44 ||
                 port.acknowledgements != 4 || port.scaled ||
                 !wimp_init || !wimp_poll || !wimp_idle || desktop.started ||
-                bus.ram[0xc5] != 12 || bus.ram[0x14] != 28 || bus.ram[0xf9] != 10 ||
+                bus.ram[0xc5] != (rpc_multisync ? 4 : 12) || bus.ram[0x14] != 28 || bus.ram[0xf9] != 10 ||
                 bus.ram[0x3f] != (uint8_t)sum || port.bpp != 8 || port.height != 480)
                 fatal("Synthetic VGA boot mismatch\n");
             for (unsigned i = 0; i < 640*480; ++i)
@@ -611,15 +781,17 @@ static int hdmi_run(int simulate, int chart)
             double ms = (double)(now-then);
             rpc_audio_stats(&pcm);
             if (rpc_batch.blocks)
-                printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u\n",
+                printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u\n",
                        rpc_batch.blocks-prior_blocks,rpc_batch.evictions-prior_evictions,
                        rpc_batch.modified-prior_modified,rpc_batch.guards-prior_guards,
-                       rpc_batch.links-prior_links);
+                       rpc_batch.links-prior_links,
+                       rpc_batch.chains-prior_chains);
             prior_blocks=rpc_batch.blocks;
             prior_evictions=rpc_batch.evictions;
             prior_modified=rpc_batch.modified;
             prior_guards=rpc_batch.guards;
             prior_links=rpc_batch.links;
+            prior_chains=rpc_batch.chains;
             printf("Live steps=%llu pc=%08x MIPS=%.2f ACK_fps=%.2f frames=%llu "
                    "Wimp Initialise=%u Poll=%u PollIdle=%u errors=%u "
                    "clock=%s T0_Hz=%.1f flyback_Hz=%.1f DDR_KiB_s=%.1f "
@@ -633,7 +805,8 @@ static int hdmi_run(int simulate, int chart)
                    rpc_realtime ? "live" : "boot", (clocks[0].expiries-prior_t0)*1000.0/ms,
                    (frame_edges-prior_edges)*1000.0/ms,(port.bytes-prior_bytes)*1000.0/(1024*ms),
                    port.keys,port.mouse,port.releases,port.lost,port.width,port.height,port.bpp,
-                   !port.bpp ? "blank" : port.scaled ? "scaled" : "native",
+                   !port.bpp ? "blank" : port.transport==IB_MODE && port.width==320 ? "packed" :
+                   port.scaled ? "scaled" : "native",
                    rpc_uk ? "UK" : "DE",rpc_key_leds(),
                    (unsigned long long)rpc_ide.reads,(unsigned long long)rpc_ide.writes,
                    (unsigned long long)rpc_ide.errors,sd0.hz,pcm.audible,pcm.stalled,pcm.late,pcm.queued,pcm.gaps,

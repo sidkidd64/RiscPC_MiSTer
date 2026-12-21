@@ -277,13 +277,20 @@ static const uint8_t *vidc_row(uint32_t addr, uint32_t start, uint32_t end,
 // Alternate RISC OS modes use the existing 640x480 indexed transport.
 // Return the guest depth. Sample both planes at the same pixel centres,
 // leaving the guest mode, palette, cursor coordinates and VRAM untouched.
-static int vidc_scaled(uint32_t out[77056])
+static int vidc_raster(uint32_t out[77056],unsigned pitch)
 {
     unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
     unsigned w = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
     unsigned h = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
     if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || format > 5 ||
         w < 128 || w > 2048 || h < 96 || h > 2048) return 0;
+    unsigned pointer_w=w, pointer_h=h;
+    if (pitch) {
+        if (format!=3 || !((pitch==768 && w==640 && h==480) ||
+                          (pitch==384 && w==320 && h==240))) return 0;
+        w=pitch;
+        h=288;
+    }
     unsigned bpp = 1u << format, stride = w*bpp/8;
     uint32_t init = video_addr[3] & 0x1fffffffu;
     uint32_t start = video_addr[2], end = vidc_end(init);
@@ -359,7 +366,7 @@ static int vidc_scaled(uint32_t out[77056])
                 dst[x] = r[v[0]] | g[v[1]] | b[v[2]];
             }
         }
-        if (p.shape && sy >= p.y && sy - p.y < p.height) {
+        if (!pitch && p.shape && sy >= p.y && sy - p.y < p.height) {
             const uint8_t *shape = p.shape + 8*(sy - p.y);
             for (unsigned x = 0; x < 640; ++x) {
                 unsigned dx = sx[x] - p.x;
@@ -369,7 +376,27 @@ static int vidc_scaled(uint32_t out[77056])
             }
         }
     }
+    // Keep the independent pointer in the coordinate space programmed
+    // by the guest. The override applies only to the image plane.
+    if (pitch && p.shape) {
+        for (unsigned y=0;y<480;y++) {
+            int line=(int)(((2*y+1)*pointer_h)/960)-p.y;
+            if (line<0 || line>=p.height) continue;
+            const uint8_t *shape=p.shape+8*line;
+            for (unsigned x=0;x<640;x++) {
+                unsigned dx=((2*x+1)*pointer_w)/1280-p.x;
+                if (dx>=32) continue;
+                unsigned idx=(shape[dx/4]>>(2*(dx&3)))&3;
+                if (idx) ((uint8_t *)out)[640*y+x]=pens[idx];
+            }
+        }
+    }
     return bpp;
+}
+static int vidc_scaled(uint32_t out[77056])
+{
+    return vidc_raster(out,0);
+
 }
 
 static int vidc_scaled_selftest(uint32_t out[77056])

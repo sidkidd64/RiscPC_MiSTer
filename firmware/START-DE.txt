@@ -1,4 +1,4 @@
-RiscPC v0.0.49 für den MiSTer DE10-Nano
+RiscPC v0.0.50 für den MiSTer DE10-Nano
 Icebird Edition
 
 UPDATE UND START OHNE SSH
@@ -11,13 +11,13 @@ UPDATE UND START OHNE SSH
 2. Nur die folgenden Dateien aus diesem Paket auf die SD-Karte kopieren.
    Auf Windows ist /media/fat/ das Hauptverzeichnis der MiSTer-Karte.
 
-   RiscPC.rbf             nach /media/fat/_Computer/ (ab v0.0.48 gleich)
+   RiscPC.rbf             nach /media/fat/_Computer/
    RiscPC.sh              nach /media/fat/
    riscpc-desktop         nach /media/fat/
    Scripts/RiscPC_*.sh    nach /media/fat/Scripts/
 
-   Ab v0.0.48 kann die RiscPC.rbf auf der Karte bleiben. In RiscPC.log
-   steht nach dem Start die neue Programmversion v0.0.49.
+   Diesmal auch RiscPC.rbf ersetzen und den Core neu laden. Die neue
+   Startkarte zeigt den Eisvogel mit Schriftzug und V0.0.50.
    Die Scripts mit dem bestehenden Ordner zusammenführen. Namen und
    Zeilenenden beibehalten. ROM und Platten unter games/RiscPC lassen.
    Vorhandene Installationen ab 0.0.46 brauchen kein neues Image.
@@ -37,8 +37,8 @@ UPDATE UND START OHNE SSH
    selbst auswählen. Bei der ersten Nutzung die MiSTer-Rückfrage für
    Scripts prüfen. Es gibt keine Änderung an der Startkonfiguration.
 
-   Die Testkarte zeigt V0.0.48. Im F12-Menü Source auf Auto, USB input
-   und Sound auf On stellen, dann das Menü schließen. Der Core allein
+   Im F12-Menü Source auf Auto, USB input und Sound auf On stellen,
+   dann das Menü schließen. Der Core allein
    zeigt nur die Testkarte. Beim Start mit Script sollte RISC OS 3.70
    mit !Boot in 640 × 480 und 256 Farben erscheinen.
 
@@ -54,6 +54,9 @@ RiscPC_Start    Bootplatte :4 beschreibbar. Vorrang hat HD4-46.hdf,
                 ansonsten HD4.hdf. Das eigene ROM heißt RISCOS.ROM.
 RiscPC_Demos    Wie Start plus Demos.hdf als schreibgeschützte :5.
                 Eine Kopie des eigenen ADFS-Images verwenden.
+RiscPC_Overscan Nur :4, Multisync, automatische Zeilenbreite und
+                doppelte Lautstärke nach dem Desktopstart. Lautsprecher
+                vorher leiser stellen. Für Demos.!Rev06_96 auf :4.
 RiscPC_Editors  Nur Editors.hdf als beschreibbare :4 mit eigener !Boot.
                 Die beiden normalen Bootplatten werden nicht verwendet.
 RiscPC_Result   Letzte abgeschlossene 30-Sekunden-Messung anzeigen.
@@ -70,6 +73,16 @@ ACK_fps misst die Bestätigungen der Bildausgabe. RPC46 ist die Kennung
 des kompatiblen Protokolls. Falls der Start scheitert, bitte das Ende
 von RiscPC.log sichern, bevor ein weiterer Start das Log verschiebt.
 
+Bei RiscPC_Demos und RiscPC_Overscan bleibt nach dem Stoppen zusätzlich
+der letzte Logabschnitt unter RiscPC-Demos.log bzw. RiscPC-Overscan.log
+erhalten. Er wird beim nächsten Lauf desselben Profils ersetzt.
+
+TASTATUR
+
+Der virtuelle CMOS-Speicher startet mit NoCaps. In !Edit prüfen, ob
+Kleinbuchstaben erscheinen und Caps Lock samt LED umschaltet.
+Das echte ROM und die Einstellungen auf der Platte bleiben unverändert.
+
 TEMPO UND DEMOS TESTEN
 
 Mit RiscPC_Start starten. Nach !Boot den Desktop mindestens 65 Sekunden
@@ -84,15 +97,22 @@ zurück. Auch ein Vollbildprogramm in 640 × 480 mit 256 Farben zählt mit.
 JIT interval zeigt neu übersetzte, verdrängte und veränderte Codeblöcke,
 Ausstiege bei Speicherprüfungen und Treffer bei Folgesprüngen.
 
-Auf der Bootplatte Demos.!Rev06_96 starten und den Rückweg zum Desktop
-testen. Bei Bildfehlern Foto, HDMI VIDC20, HDMI DMA und gegebenenfalls
-HDMI blank sichern. Die skalierte Ausgabe verarbeitet auch Bilddaten im
-Hauptspeicher. 16- und 32-Bit-Modi werden auf 256 Farben abgebildet.
+Für Coders Revenge das neue Script RiscPC_Overscan wählen. Auf der
+Bootplatte Demos.!Rev06_96 öffnen. Überschrift, Text und die Rückkehr
+zum Desktop prüfen. Der Gast bekommt einen Multisync-Monitor gemeldet.
+Wenn ein breites Bild im VGA-Modus steckt, prüft das Script zusätzlich
+die Zeilenbreite. Der Core gibt weiter 640 × 480 über HDMI aus.
+Bei Fehlern bitte ein Foto und RiscPC-Overscan.log sichern. Wichtig
+sind HDMI pitch, HDMI VIDC20, HDMI DMA und die Modusabfragen.
 
-Für Blu und Yelling Jam auf der zweiten Platte RiscPC_Demos nutzen.
-Die 16-Bit-Tonausgabe puffert im laufenden Betrieb 40 ms. Bei Knacken
-SD0 interval mit den benachbarten Live-Zeilen sichern. missed, gaps und
-host_drop zeigen verpasste Samples, Pufferlücken und verworfene Frames.
+Für Blu und Yelling Jam auf der zweiten Platte RiscPC_Demos starten.
+Bei 320 × 256 mit 4 oder 16 Farben steht in der Live-Zeile output=packed.
+Dabei übernimmt der FPGA die vertikale Skalierung. Bei 16 Farben nutzt
+der Mauszeiger die nächstliegende Palettenfarbe.
+Bei Knacken RiscPC-Demos.log sichern. SD0 interval zeigt mit peak und
+clipped den Pegel vor Verstärkung und die Zahl begrenzter Stereo-Frames.
+rewrites und forced helfen beim Prüfen des Mischers. gaps und host_drop
+zeigen Lücken und verworfene Frames. Der Startton bleibt unverändert.
 
 OPTIONAL AUF WINDOWS X64
 
@@ -120,3 +140,8 @@ Desktop im Vordergrund. Nach dem Herunterfahren mit Strg+C beenden.
    sh /media/fat/RiscPC.sh --burst
    sh /media/fat/RiscPC.sh --editors
    sh /media/fat/RiscPC.sh Demos.hdf
+   sh /media/fat/RiscPC.sh --overscan
+   sh /media/fat/RiscPC.sh --overscan --gain=2
+
+--overscan allein behält den normalen Pegel. --gain=1, --gain=2 oder
+--gain=4 wählen die Verstärkung unabhängig vom Bildmodus.

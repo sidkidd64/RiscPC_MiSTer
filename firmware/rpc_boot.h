@@ -16,14 +16,18 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     int direct = !mono && module_title(0x0faf2c,"WindowManager") &&
                           module_title(0x10e63c,"Desktop");
     bus.ram[0x12] = 2;                     // 194 MouseStep
-    bus.ram[0xc5] = mono ? 0 : (3 << 2);  // 133 VGA, separate sync
+    // Allow Mode 36 (768x288) and Mode 28 (640x480) on the same
+    // guest monitor. The HDMI link always keeps the original timings.
+    bus.ram[0xc5] = mono ? 0 : ((rpc_multisync ? 1 : 3) << 2);
     bus.ram[0xf9] = direct ? 10 : 0;      // 185 Language
     bus.ram[0x13] &= ~0x10;                // 195 use numbered mode
     bus.ram[0x14] = mono ? 0 : 28;        // 196 Mode and WimpMode
     // RISC OS 3 PRM, CMOS allocation. IDE is optional and its count
     // must match the selected drives before ADFS probes the controller.
     bus.ram[0x45] = drives ? 8 : 0;        // 5 filing system, 8 = ADFS
-    bus.ram[0x4b] = (bus.ram[0x4b] & ~7) | (drives ? 4 : 0);
+    // PRM vol. 5a, ch. 104, CMOS 11. Bits 3..5 = 010 for *Configure
+    // NoCaps, bits 0..2 select the ADFS drive. Leave live locks to RISC OS.
+    bus.ram[0x4b] = (bus.ram[0x4b] & 0xc0) | (2u << 3) | (drives ? 4 : 0);
     bus.ram[0xc7] = (bus.ram[0xc7] & 63) | (drives << 6);
     bus.ram[0x50] = 2 | ((drives && !noboot) ? 16 : 0); // Loud, Boot
     bus.ram[0xc4] = 0x20;                 // 132 serial 16-bit DAC
@@ -35,9 +39,9 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     for (unsigned i = 16; i < 256; ++i)
         if (i != 0x3f) sum += bus.ram[i];
     bus.ram[0x3f] = (uint8_t)sum;
-    printf("CMOS mode=%u monitor=%u language=%u checksum=%02x startup=%s\n",
+    printf("CMOS mode=%u monitor=%u language=%u checksum=%02x startup=%s NoCaps=%d\n",
            bus.ram[0x14],bus.ram[0xc5] >> 2,bus.ram[0xf9],bus.ram[0x3f],
-           direct ? "Desktop" : "prompt");
+           direct ? "Desktop" : "prompt", (bus.ram[0x4b]&0x38)==0x10);
     printf("CMOS IDEDiscs=%u ADFS=%s Boot=%s Sound=16bit Loud BellVoice=%u Volume=%u\n",
            drives, drives ? ":4" : "off", (bus.ram[0x50]&16) ? "on" : "off",
            1u+(bus.ram[0xd4]&15), (bus.ram[0xd4]>>4)&7u);
@@ -86,17 +90,24 @@ static void boot_selftest(void)
     if (!vga_prompt()) fatal("VGA prompt missing\n");
     base[3*640 + 16] = 0;
     if (vga_prompt()) fatal("Unexpected VGA prompt match\n");
+    bus.ram[0x4b] = 0x28; // discard stale Caps and ShCaps in CMOS
     configure_machine(0,2,0);
     if (bus.ram[0xc4] != 0x20 || bus.ram[0xd4] != 0xc0)
         fatal("Expected 16-bit DAC and bell voice 1 at volume 4\n");
-    if (bus.ram[0x3f] != 171 || bus.ram[0xc7] != 128 || bus.ram[0x4b] != 4 ||
+    if (bus.ram[0x3f] != 187 || bus.ram[0xc7] != 128 || bus.ram[0x4b] != 0x14 ||
         bus.ram[0x45] != 8 || bus.ram[0x50] != 18) fatal("Dual IDE CMOS failed\n");
+    rpc_multisync = 1;
+    configure_machine(0,1,0);
+    if (bus.ram[0xc5] != 6 || bus.ram[0x14] != 28 || bus.ram[0x4b] != 0x14 ||
+        bus.ram[0x3f] != 115 || bus.ram[0x50] != 18)
+        fatal("Multisync !Boot and NoCaps failed\n");
+    rpc_multisync = 0;
     configure_machine(0,1,1);
-    if (bus.ram[0x3f] != 91 || bus.ram[0xc7] != 64 || bus.ram[0x50] != 2)
+    if (bus.ram[0x3f] != 107 || bus.ram[0x4b] != 0x14 || bus.ram[0xc7] != 64 || bus.ram[0x50] != 2)
         fatal("ADFS without !Boot failed\n");
     configure_machine(0,0,0);
-    if (bus.ram[0x3f] != 13 || bus.ram[0xf9]) fatal("CMOS fallback failed\n");
+    if (bus.ram[0x3f] != 29 || bus.ram[0x4b] != 0x10 || bus.ram[0xf9]) fatal("CMOS fallback failed\n");
     configure_machine(1,0,0);
-    if (bus.ram[0x3f] != 229 || bus.ram[0x14]) fatal("Mono fallback failed\n");
-    puts("PASS: CMOS, dual IDE, !Boot, 16-bit sound, bell voice 1, Mode 28 and VGA Supervisor detection");
+    if (bus.ram[0x3f] != 245 || bus.ram[0x4b] != 0x10 || bus.ram[0x14]) fatal("Mono fallback failed\n");
+    puts("PASS: CMOS, dual IDE, !Boot, 16-bit sound, bell voice 1, Mode 28, VGA Supervisor detection and NoCaps");
 }

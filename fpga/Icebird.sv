@@ -63,7 +63,7 @@ localparam CONF_STR = {
     "-;",
     "T[0],Restart Sweep;",
     "v,0;",
-    "V,v0.0.48"
+    "V,v0.0.50"
 };
 
 wire clk_sys;

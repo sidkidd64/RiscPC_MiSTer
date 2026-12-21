@@ -10,7 +10,7 @@ struct rpc_batch {
     unsigned trace, boundary;
     unsigned reference, accelerated; // rolling count for the 2 s live interval
     unsigned old_burst, no_native, translated, blocks;
-    unsigned evictions, modified, guards, links;
+    unsigned evictions, modified, guards, links, chains;
     // Contiguous stores share one base register on the HPS.
     unsigned done, fetch_pc, fetch_op;
 };

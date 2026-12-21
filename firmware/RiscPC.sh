@@ -22,6 +22,8 @@ for opt do
             if [ -n "$cpu" ]; then echo "Select one CPU mode." >&2; exit 1; fi
             cpu=$opt ;;
         --uk) uk=--uk ;;
+        --overscan) export RISCPC_MONITOR=1 RISCPC_STRIDE=auto ;;
+        --gain=1|--gain=2|--gain=4) export RISCPC_AUDIO_GAIN="${opt#*=}" ;;
         --no-boot) noboot=--no-boot ;;
         --editors) editors=yes; hd4=$dir/Editors.hdf ;;
         --menu-start|--menu-wait|--menu-burst) menu=$opt ;;
@@ -46,8 +48,8 @@ if [ -n "$editors" ] && { [ ! -f "$hd4" ] || [ -L "$hd4" ] ||
    [ "$(dd if="$hd4" bs=1 skip=3542 count=10 2>/dev/null)" != 'Editors   ' ]; }; then
     echo "Expected Editors.hdf in games/RiscPC." >&2; exit 1
 fi
-tmp=$(mktemp -d /tmp/riscpc49.XXXXXX)
-bin="$tmp/riscpc49"
+tmp=$(mktemp -d /tmp/riscpc50.XXXXXX)
+bin="$tmp/riscpc50"
 trap 'rm -f "$bin"; rmdir "$tmp"' EXIT
 cp /media/fat/riscpc-desktop "$bin"
 chmod +x "$bin"

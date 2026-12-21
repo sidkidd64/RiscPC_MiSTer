@@ -270,6 +270,7 @@ static int rpc_key_expect(const uint8_t *bytes, unsigned count)
 
 static int rpc_layout_test(void)
 {
+    static const uint8_t caps[] = {0x58,0xf0,0x58};
     static const uint8_t yz[] = {0x1a,0xf0,0x1a,0x35,0xf0,0x35};
     static const uint8_t at[] = {0x12,0x52,0xf0,0x52,0xf0,0x12};
     static const uint8_t slash[] = {0x59,0xf0,0x59,0x4a,0xf0,0x4a,0x59,0xf0,0x59};
@@ -298,8 +299,17 @@ static int rpc_layout_test(void)
     if (rpc_key_leds()) return 1;
     rpc_key_command(4);
     if (rpc_key_leds() != 1) return 1;
+    rpc_key_command(0xed);
+    rpc_key_command(2); // Num on, Caps off
+    rpc_input_event(0x01000258); rpc_input_event(0x01000058);
+    if (!rpc_key_expect(caps,sizeof caps) || rpc_key_leds() != 2) return 1;
+    rpc_key_command(0xed); rpc_key_command(6); // only guest feedback toggles Caps
+    if (rpc_key_leds() != 3) return 1;
     rpc_input_event(0x01000254); rpc_input_event(0x01000054);
     if (!rpc_key_expect(upper_ue,sizeof upper_ue)) return 1;
+    rpc_key_command(0xed); rpc_key_command(2);
+    rpc_input_event(0x01000252); rpc_input_event(0x01000052);
+    if (!rpc_key_expect(ae,sizeof ae) || rpc_key_leds() != 2) return 1;
     rpc_key_command(0xed); rpc_key_command(3);
     if (rpc_key_leds() != 6) return 1;
     rpc_key_command(0xff);
