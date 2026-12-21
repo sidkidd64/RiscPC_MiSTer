@@ -117,18 +117,18 @@ jobs:
           (cd desktop && arm-linux-gnueabihf-gcc -std=gnu11 -mcpu=cortex-a9 -O3 -flto -Wall -Werror -fno-strict-aliasing -DICEBIRD_HDMI -Ilive -Isrc -static test_sd0.c arm.o common.o -lm -o test_sd0)
           qemu-arm -cpu cortex-a9 desktop/test_sd0
           mkdir audio
-          cp dist/riscpc-desktop audio/riscpc-desktop-46a
-          cp firmware/RiscPC-46a.sh audio/
-          sh -n audio/RiscPC-46a.sh
-          cp docs/SD0-46a.md audio/START.md
+          cp dist/riscpc-desktop audio/riscpc-desktop-46b
+          cp firmware/RiscPC-46b.sh audio/
+          sh -n audio/RiscPC-46b.sh
+          cp docs/SD0-46b.md audio/START.md
           cp -R dist/source/firmware audio/source
-          cp firmware/{test_sd0.c,RiscPC-46a.sh} dist/source/{REVISIONS,icebird-fpga.yml} audio/source/
-          (cd audio && sha256sum RiscPC-46a.sh riscpc-desktop-46a | tee SHA256SUMS)
+          cp firmware/{test_sd0.c,RiscPC-46b.sh} dist/source/{REVISIONS,icebird-fpga.yml} audio/source/
+          (cd audio && sha256sum RiscPC-46b.sh riscpc-desktop-46b | tee SHA256SUMS)
       - name: Upload the standalone v0.0.46 audio test
         if: env.SD0_TEST == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.46a-SD0
+          name: RiscPC-v0.0.46b-SD0
           path: audio/
           if-no-files-found: error
 

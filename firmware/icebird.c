@@ -2676,7 +2676,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.46a / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.46b / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2698,7 +2698,7 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.46a / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.46b / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     if (!self) {
         if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
         configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);

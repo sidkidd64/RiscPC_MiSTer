@@ -38,9 +38,15 @@ static void record(struct recording *rec, int live, int dirty)
     rpc_pcm_live = 1;
     rpc_realtime = live;
     arm.mode = SUPERVISOR;
-    sd0.hz = 20833;
     sd0.logs = 36;
-    display.raw[0xb1] = 3;
+    // RISC OS 16-bit sound. Check both CD and VIDC clock selections,
+    // including the normal 48 microsecond sample period for the bell.
+    video_write(0x03400000,0xb1000002);
+    video_write(0x03400000,0xb0000002);
+    assert(sd0.hz == 44100);
+    video_write(0x03400000,0xb000000a);
+    video_write(0x03400000,0xb1000003);
+    assert(sd0.hz == 20833);
     rpc_audio_start(&a,ring,status,0);
     sound_io(0x190,1,0xb0);
     for (unsigned t = 1; t <= DURATION_MS*TICKS_PER_MS; ++t) {
@@ -92,6 +98,23 @@ static void record(struct recording *rec, int live, int dirty)
     assert(read == FRAMES && issued > NOTES && a.late == 0);
 }
 
+// Estimate the output frequency from rising crossings in the middle of
+// the reference tone. The independent measurement rate is the FPGA's
+// 25.2 MHz clock divided by 525. Ignore attack and release.
+static double tone_hz(const struct recording *rec)
+{
+    unsigned count = 0;
+    double first = 0, last = 0;
+    for (unsigned i=rec->first+480; i+480 < rec->last; ++i) {
+        int x = (int16_t)rec->samples[i-1], y = (int16_t)rec->samples[i];
+        if (x >= 0 || y < 0) continue;
+        last = i-1 - (double)x/(y-x);
+        if (!count++) first = last;
+    }
+    assert(count > 2);
+    return (count-1)*(25200000.0/525)/(last-first);
+}
+
 int main(void)
 {
     static struct recording golden, delayed;
@@ -121,6 +144,10 @@ int main(void)
         assert(golden.swaps == delayed.swaps && !golden.gaps && !delayed.gaps);
         assert(!different && !delayed.mismono);
         assert(golden.last-golden.first+1 == 13421 && golden.swaps == 80);
+        double hz = tone_hz(&delayed);
+        assert(fabs(hz-440.0) < 0.05);
+        printf("PASS: SD0 %s reference 440 Hz, measured %.3f Hz at 48000 Hz\n",
+               live ? "live" : "boot",hz);
     }
     free(main_ram);
 }

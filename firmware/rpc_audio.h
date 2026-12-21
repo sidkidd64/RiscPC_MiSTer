@@ -18,6 +18,7 @@ struct rpc_audio {
     // the snapshot, even if a large bank takes many ticks to play.
     uint32_t bank[1024];
     unsigned generation, hold, credit, changed, captured, irq_late;
+    unsigned sfr, scr, reported;
     unsigned long long armed;
     uint32_t fifo[PCM_FIFO];
     unsigned take, queued, debt, playing, gaps, nonzero;
@@ -85,6 +86,8 @@ static void rpc_audio_arm(struct rpc_audio *a)
         return;
     }
     a->armed = a->tick;
+    a->sfr = display.raw[0xb0] & 255;
+    a->scr = display.raw[0xb1] & 255;
     unsigned period = (n*PCM_RATE - a->phase + a->hz-1)/a->hz;
     a->hold = period < PCM_RATE/100 ? period : PCM_RATE/100;
     // Compare with the final bank before allowing any samples through.
@@ -199,6 +202,11 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
             if (a->credit) --a->credit;
             else --n;
             uint32_t v = rpc_audio_sample(a);
+            if (v && !a->reported && rpc_pcm_live) {
+                a->reported = 1;
+                printf("SD0 first signal SCR=%02x SFR=%02x serial16=%u source_Hz=%u output_Hz=%u\n",
+                       a->scr,a->sfr,a->serial,a->hz,PCM_RATE);
+            }
             // Do not fill the prebuffer with idle silence before a note.
             if (!v && !a->queued && !a->playing) continue;
             a->fifo[(a->take+a->queued++) & (PCM_FIFO-1)] = v;
