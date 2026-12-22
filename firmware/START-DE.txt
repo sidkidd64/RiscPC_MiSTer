@@ -1,4 +1,4 @@
-RiscPC v0.0.53 für den MiSTer DE10-Nano
+RiscPC v0.0.54 für den MiSTer DE10-Nano
 Icebird Edition
 
 UPDATE UND START OHNE SSH
@@ -18,7 +18,7 @@ UPDATE UND START OHNE SSH
 
    Die FPGA-Datei aus v0.0.50 kann bleiben. Beim kleinen Update
    entfallen RiscPC.rbf und Setup. Auf der Startkarte steht weiterhin
-   V0.0.50. Im aktuellen RiscPC.log meldet sich der ARM-Teil als v0.0.53.
+   V0.0.50. Im aktuellen RiscPC.log meldet sich der ARM-Teil als v0.0.54.
    Die Scripts mit dem bestehenden Ordner zusammenführen. Namen und
    Zeilenenden beibehalten. ROM und Platten unter games/RiscPC lassen.
    Vorhandene Installationen ab 0.0.46 brauchen kein neues Image.
@@ -49,6 +49,36 @@ UPDATE UND START OHNE SSH
    Scripts → RiscPC_Stop. Bei laufendem Desktop ersetzt kein Stop-Befehl
    das Herunterfahren in RISC OS.
 
+NEUE TESTPROFILE IN SCRIPTS
+
+Vor dem Wechsel die laufende Sitzung wie in Schritt 5 beenden.
+Alle Profile laden dieselbe RiscPC.rbf. Die Auswahl gilt für einen Start.
+
+RiscPC_RAMtest  Prüft zweimal 256 MiB RAM und 2 MiB VRAM ohne ROM
+                und Festplatten. Ergebnis unter games/RiscPC/RAMtest.log.
+RiscPC_600      ARM610 mit 128 MiB. Optional games/RiscPC/RISCOS600.ROM.
+RiscPC_700      ARM710 mit 128 MiB. Optional games/RiscPC/RISCOS700.ROM.
+RiscPC_256      StrongARM mit 256 MiB und games/RiscPC/RISCOS256.ROM.
+
+Wichtig für 600, 700 und 256
+Beide Platten bleiben unverändert. Änderungen an :4 landen nur im RAM.
+Bei 8 MiB geänderten Sektoren führen weitere neue Sektoren zu IDE-Fehlern.
+Beim Beenden gehen diese Änderungen verloren. Nichts Wichtiges speichern.
+Die neuen Profile behalten 2 MiB VRAM und 16-Bit-Ton. Nach dem Beenden
+steht eine Kopie des letzten Logabschnitts in games/RiscPC/RiscPC-600.log,
+RiscPC-700.log oder RiscPC-256.log.
+
+600 und 700 nutzen ohne eigenes ROM das bisherige RISCOS.ROM. Sie testen
+ARMv3 im Referenzinterpreter. Start und Bildaufbau können länger dauern.
+Originale Taktung und komplette Modellunterschiede sind noch offen.
+
+Für RISC OS 3.70 bei 128 MiB bleiben. Für zwei 128-MiB-SIMMs ein passendes
+RiscPC-ROM ab 4.39 verwenden. Umbenennen des 3.70-ROMs hilft nicht.
+Die bekannte englische 3.70-Variante wird bei 256 MiB abgewiesen.
+Andere ROMs sind ungetestet. Beide 256-MiB-Tests verlangen zu Beginn
+mindestens 320 MiB verfügbaren Linux-Speicher. Zurück zum normalen
+StrongARM mit 128 MiB und beschreibbarer :4 geht es mit RiscPC_Start.
+
 STARTVARIANTEN IM MENÜ SCRIPTS
 
 RiscPC_Start    Bootplatte :4 beschreibbar. Vorrang hat HD4-46.hdf,
@@ -60,7 +90,10 @@ RiscPC_Overscan Nur :4, Multisync, automatische Zeilenbreite und
                 vorher leiser stellen. Für Demos.!Rev06_96 auf :4.
 RiscPC_Editors  Nur Editors.hdf als beschreibbare :4 mit eigener !Boot.
                 Die beiden normalen Bootplatten werden nicht verwendet.
-RiscPC_Result   Letzte abgeschlossene 30-Sekunden-Messung anzeigen.
+RiscPC_Result   Zeigt das letzte volle 30-Sekunden-Fenster und nach
+                drei ruhigen Fenstern deren Mittelwert. Dafür nach
+                !Boot zwei Minuten ohne Eingaben warten. Fenster mit
+                Wimp_Poll oder Wimp_PollIdle fallen aus dem Mittel heraus.
 RiscPC_Burst    Normale Bootplatte, CPU-Pfad aus 0.0.47 zum Vergleich.
 RiscPC_Wait     Wie Start mit manueller Core-Auswahl innerhalb von 120 s.
 RiscPC_Stop     Wartenden Start abbrechen oder Menüprozess beenden.
@@ -86,7 +119,7 @@ Das echte ROM und die Einstellungen auf der Platte bleiben unverändert.
 
 TEMPO UND DEMOS TESTEN
 
-Mit RiscPC_Start starten. Nach !Boot den Desktop am besten 90 Sekunden
+Mit RiscPC_Start starten. Nach !Boot den Desktop am besten 120 Sekunden
 in 640 × 480 mit 256 Farben stehen lassen. Herunterfahren und wie oben
 beenden. Vor dem nächsten Start unter Scripts → RiscPC_Result die letzte
 volle Messung ablesen. Ein zweiter Lauf mit bewegten Fenstern zeigt die

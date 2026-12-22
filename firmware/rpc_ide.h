@@ -54,9 +54,24 @@ static void ide_reset(void)
     ide_interrupt(0);
 }
 
+// Experimental CPU and memory profiles share the user's discs. Keep
+// up to 8 MiB of changed :4 sectors in memory. An open-addressed index
+// bounds this cost independently of the size of the image.
+#define IDE_TEMP_MAX 16384u
+struct ide_shadow { uint32_t lba; uint8_t *data; };
+static struct ide_shadow *ide_shadow;
+static unsigned ide_dirty;
+static int ide_trial_test;
+static int ide_trial_mode(void)
+{
+    const char *cpu=getenv("RISCPC_CPU"), *ram=getenv("RISCPC_RAM_MB");
+    return ide_trial_test || (cpu && strcmp(cpu,"SA110")) ||
+                             (ram && strcmp(ram,"128"));
+}
+
 static int ide_flush(void)
 {
-    if (!rpc_ide.drives || !rpc_ide.writes) return 0;
+    if (ide_shadow || !rpc_ide.drives || !rpc_ide.writes) return 0;
     int rc;
     do rc = fdatasync(rpc_ide.dev[0].fd); while (rc && errno == EINTR);
     if (rc) perror("IDE :4 flush");
@@ -66,6 +81,13 @@ static int ide_flush(void)
 static int rpc_ide_close(void)
 {
     int rc = ide_flush();
+    if (ide_shadow) {
+        printf("Trial disc discarded %u temporary sectors\n",ide_dirty);
+        for (unsigned i=0;i<2*IDE_TEMP_MAX;i++) free(ide_shadow[i].data);
+        free(ide_shadow);
+        ide_shadow=NULL;
+        ide_dirty=0;
+    }
     while (rpc_ide.drives) {
         if (close(rpc_ide.dev[--rpc_ide.drives].fd)) {
             perror("IDE close");
@@ -141,10 +163,14 @@ static int rpc_ide_open(const char *boot, const char *demos)
     }
     memset(&rpc_ide, 0, sizeof rpc_ide);
     const char *paths[2] = {boot,demos};
+    if (boot && ide_trial_mode()) {
+        ide_shadow=calloc(2*IDE_TEMP_MAX,sizeof *ide_shadow);
+        if (!ide_shadow) { perror("Temporary disc"); return -1; }
+    }
     for (unsigned i = 0; i < 2 && paths[i]; ++i) {
         struct ide_device *d = rpc_ide.dev+i;
         struct stat st;
-        int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (i ? O_RDONLY : O_RDWR);
+        int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | ((i || ide_shadow) ? O_RDONLY : O_RDWR);
         d->fd = open(paths[i], flags);
         if (d->fd == -1) goto failed;
         ++rpc_ide.drives;
@@ -158,7 +184,7 @@ static int rpc_ide_open(const char *boot, const char *demos)
             goto cleanup;
         }
         printf("IDE :%u %s sectors=%u SPT=%u heads=%u offset=%u %s\n",
-               i+4, i ? "read-only" : "read/write", d->sectors, d->spt, d->heads,
+               i+4, i ? "read-only" : (ide_shadow ? "temporary writes only" : "read/write"), d->sectors, d->spt, d->heads,
                d->skip*512, paths[i]);
         continue;
 failed:
@@ -254,7 +280,27 @@ static int ide_sector(struct ide_device *d, int writing)
         ide_error(d, IDE_ABORT);
         return -1;
     }
-    if (ide_block_io(d->fd, rpc_ide.block, d->skip+rpc_ide.lba, writing)) {
+    struct ide_shadow *slot=NULL;
+    if (ide_shadow && !rpc_ide.unit) {
+        unsigned mask=2*IDE_TEMP_MAX-1, i=(rpc_ide.lba*2654435761u)&mask;
+        while (ide_shadow[i].data && ide_shadow[i].lba != rpc_ide.lba)
+            i=(i+1)&mask;
+        slot=&ide_shadow[i];
+    }
+    if (slot && writing) {
+        if (!slot->data) {
+            if (ide_dirty >= IDE_TEMP_MAX || !(slot->data=malloc(512))) {
+                fprintf(stderr,"Trial disc overlay full. Restart the trial.\n");
+                ide_error(d, IDE_ABORT);
+                return -1;
+            }
+            slot->lba=rpc_ide.lba;
+            ++ide_dirty;
+        }
+        memcpy(slot->data,rpc_ide.block,512);
+    } else if (slot && slot->data) {
+        memcpy(rpc_ide.block,slot->data,512);
+    } else if (ide_block_io(d->fd, rpc_ide.block, d->skip+rpc_ide.lba, writing)) {
         perror(writing ? "IDE write" : "IDE read");
         ide_error(d, IDE_UNC);
         return -1;

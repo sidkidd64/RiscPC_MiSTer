@@ -248,7 +248,7 @@ static unsigned j_reg(struct j_emit *e,unsigned guest,unsigned read,unsigned *bu
     *busy|=1u<<slot;
     return slot;
 }
-static void j_commit(struct j_emit *e)
+static void j_commit(struct j_emit *e,unsigned replace_pc)
 {
     if (!e->pending) return;
     for (unsigned h=6;h<=9;++h) j_spill(e,h);
@@ -259,13 +259,22 @@ static void j_commit(struct j_emit *e)
         je(e,0xe1a0000c | (e->psr<<12));
         e->flags=0;
     }
-    je(e,0xe2844000 | e->pending); // one ADD r4,r4,#delta for the whole run
+    if (!replace_pc) je(e,0xe2844000 | e->pending); // one ADD for the whole run
     e->forwarded=e->owner[8];
     memset(e->owner,0,sizeof e->owner);
     e->pending=0;
 }
 static int j_alu(struct j_emit *e,uint32_t opcode)
 {
+    // The usual subroutine return does not need a register allocation
+    // followed by a MOV to r8. Keep both +4 steps, including the precise
+    // order of 26-bit wrapping relative to PSR insertion.
+    if ((opcode&0xfffffff0)==0xe1a0f000 && RM!=15) {
+        if (e->forwarded!=RM+1) j_load(e,8,RM);
+        j_pc(e);
+        je(e,0xe2844004);
+        return 1;
+    }
     unsigned group=(opcode>>25)&7, op=(opcode>>21)&15;
     unsigned s=(opcode>>20)&1, cond=opcode>>28, test=op>=8 && op<=11;
     unsigned unary=op==13 || op==15;
@@ -433,10 +442,17 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc)
         // Fold the pipelined PC correction into the signed displacement.
         // An 8-bit immediate rotated right 30 encodes +/-255 words.
         int32_t delta=((int32_t)(opcode<<8)>>6)+4;
-        unsigned words=(unsigned)(delta<0 ? -delta : delta)>>2;
+        unsigned loop=!pre && n && pc+delta+4==e->path[0];
+        unsigned split=!loop && cond!=14 && (n<12 || (!pre && (opcode&0xffffff)<4));
         // A known displacement within a 64 MiB segment leaves all the
         // embedded PSR bits alone. Only wrapping 26-bit branches need BFI.
         unsigned wrap=e->psr==4 && ((pc+8)^(pc+8+delta))>>26;
+        // A taken branch with a private exit can include retirement in
+        // the displacement. Keep the two additions separate when the
+        // first one needs a 26-bit mask or both paths share the exit.
+        unsigned folded=!wrap && (cond==14 || split);
+        if (folded) delta+=4;
+        unsigned words=(unsigned)(delta<0 ? -delta : delta)>>2;
         unsigned dest=wrap ? 8 : 4;
         if (words<256) {
             je(e,(delta<0 ? 0xe2440f00:0xe2840f00) | (dest<<12) | words);
@@ -453,17 +469,17 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc)
         // Repeat only an exact B/Bcc to instruction zero. No CP15 or
         // device accesses can retire here, and j_address checks every
         // store against this physical code page on each iteration.
-        if (!pre && n && pc+delta+4==e->path[0]) {
+        if (loop) {
             je(e,0xe6efc07b);              // UXTB r12,r11
             je(e,0xe35c0000 | (2*(n+1))); // CMP r12,#two complete iterations
             je(e,0x224bb000 | (n+1));     // SUBHS r11,r11,#block length
-            je(e,0x22844004);             // ADDHS r4,r4,#4 (retire branch)
+            if (!folded) je(e,0x22844004); // ADDHS r4,r4,#4 (retire branch)
             je(e,0x2a000000 | ((0u-e->at-2)&0xffffff)); // BHS body
             end=1; // not taken or budget exhausted: retire once below
-        } else if (cond!=14 && (n<12 || (!pre && (opcode&0xffffff)<4))) {
+        } else if (split) {
             // A short conditional prefix can continue on the fall-through
             // path. A taken branch leaves with the exact retired count.
-            je(e,0xe2844004);
+            if (!folded) je(e,0xe2844004);
             unsigned to=n+2+(opcode&0xffffff);
             if (!pre && (opcode&0xffffff)<4 && to<J_MAX) {
                 e->targets|=1u<<to;
@@ -472,6 +488,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc)
             je(e,0xe3a0c000 | (n+1));
             j_leave(e,14);
         } else end=1;
+        if (cond==14 && folded) return end;
     } else return -1;
     if (cond!=14) j_patch(e,skip);
     je(e,0xe2844004); // advance pipelined guest PC
@@ -495,7 +512,13 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
         unsigned alu=group==1 || (!group && (opcode&0x90)!=0x90);
         // PC reads and 26-bit carry into status must observe every step.
         if (!alu || RD==15 || RN==15 || (!group && RM==15) ||
-            (e.targets&(1u<<n)) || offset>=254) j_commit(&e);
+            (e.targets&(1u<<n)) || offset>=254) {
+            // An unconditional MOV pc,Rm replaces the entire address
+            // before any exit. At the top of the grant an increment
+            // could carry into the 26-bit status and must still run.
+            unsigned replace=offset<254 && (opcode&0xfffffff0)==0xe1a0f000 && RM!=15;
+            j_commit(&e,replace);
+        }
         unsigned at=e.at;
         e.path[n]=cursor;
         e.starts[n]=at;
@@ -538,7 +561,7 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
     // neighbours. Do not spend a cache entry on an arbitrary prefix.
     if (!n || (n==1 && ((src[0]>>25)&7)!=5 &&
                (src[0]&0xfffffff0)!=0xe1a0f000)) { block->heat=128; return; }
-    j_commit(&e);
+    j_commit(&e,0);
     je(&e,0xe3a0c000 | n);
     for (unsigned i=0;i<e.nexit;i++) j_patch(&e,e.exits[i]);
     je(&e,0xe12fff1e); // BX lr, return to the dispatch loop
@@ -626,17 +649,19 @@ unavailable:
 // physical page can retire in a native body. Validate the entire target,
 // grant and backing data before every indirect transfer, even on a hit.
 // The sole executable address is a bounded *host* cell in the published
-// code pool. A rejected hint returns to C for the full lookup/decoder.
+// code pool. On two hint misses, check the exact four-way set in place.
+// An absent, cold or revoked destination still returns to C.
 _Static_assert(offsetof(struct j_block,trusted)==4 &&
                offsetof(struct j_block,link)==8 && offsetof(struct j_block,cell)==10 &&
                offsetof(struct j_block,count)==12 && offsetof(struct j_block,fetch)==13 &&
                offsetof(struct j_block,other)==14 &&
-               J_UNIT==128 && J_MAX==24 && J_SLOTS==16384 && J_TRACE==0x8000 && J_PAGES<=2048,
+               J_UNIT==128 && J_MAX==24 && J_SETS==4096 && J_WAYS==4 &&
+               J_TRACE==0x8000 && J_PAGES<=2048,
                "A32 linked block layout");
 
 static __attribute__((naked,noipa)) uint64_t j_chain(
     uint32_t *regs, const uint32_t *fetch, struct mapping *rw, unsigned tag,
-    unsigned state, const struct j_block *cache, const uint32_t *pool,
+    unsigned state, struct j_block *cache, const uint32_t *pool,
     const uint32_t *snapshot, unsigned keymask, unsigned bias)
 {
     __asm__ volatile(
@@ -712,7 +737,43 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "ldr r8,[r9]\n"
         "cmp r7,r8\n"
         "beq 9b\n"
-        "b 8f\n"
+        // A shared return or dispatch table often has more than two
+        // targets. Reuse j_lookup's four-way hash without leaving this
+        // frame. Bits 0 and 1 of the key do not enter the hash. An IRQ
+        // with a masked 26-bit PC must still resume through the C path.
+        "tst r7,#2\n"
+        "beq 8f\n"
+        "mov r6,r7,lsr #2\n"
+        "eor r6,r6,r7,lsr #13\n"
+        "ldr r9,[sp,#52]\n"
+        "eor r6,r6,r7,lsr #21\n"
+        "ubfx r6,r6,#0,#12\n"
+        "add r9,r9,r6,lsl #6\n"
+        "ldr r8,[r9]\n"
+        "cmp r7,r8\n"
+        "beq 13f\n"
+        ".rept 2\n"
+        "ldr r8,[r9,#16]!\n"
+        "cmp r7,r8\n"
+        "beq 13f\n"
+        ".endr\n"
+        "ldr r8,[r9,#16]!\n"
+        "cmp r7,r8\n"
+        "bne 8f\n"
+        "13:\n"
+        // Rotate the predecessor's hints exactly as the C lookup would,
+        // preserving the trace bit. Both hints are host cache indices.
+        // Rejoin before count, budget, grant and backing validation.
+        "ldr r6,[sp,#52]\n"
+        "ldrh r8,[r10,#14]\n"
+        "ldrh lr,[r10,#8]\n"
+        "sub r6,r9,r6\n"
+        "bfi r8,lr,#0,#15\n"
+        "mov r6,r6,lsr #4\n"
+        "strh r8,[r10,#14]\n"
+        "strh r6,[r10,#8]\n"
+        "uxtb lr,r11\n"
+        "b 9b\n"
         "2:\n"
         "cmp r10,#0\n"             // nonzero mismatch = remapped page
         "bne 8f\n"
@@ -776,11 +837,17 @@ static inline struct j_block *j_lookup(uint32_t key,uint32_t pc)
     for (unsigned i=0;i<J_WAYS;i++)
         if (set[i].key==key) return set+i;
 
-    // Prefer a free or untranslated entry over evicting native code.
+    // Prefer empty or deferred entries. Give warming entries the same
+    // round-robin protection as published ones: otherwise several new
+    // targets cycling through a formerly hot set continually replace the
+    // same cold way and none ever reaches the translation threshold.
     unsigned victim=j_hand[h];
     for (unsigned i=0;i<J_WAYS;i++) {
         unsigned way=(i+victim)&(J_WAYS-1);
-        if (!set[way].count) { victim=way; break; }
+        if (!set[way].count && (!set[way].key || set[way].heat>=J_HEAT)) {
+            victim=way;
+            break;
+        }
     }
     j_hand[h]=(victim+1)&(J_WAYS-1);
     struct j_block *b=set+victim;

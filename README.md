@@ -2,7 +2,39 @@
 
 Built for the Demoscene.
 
-Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
+Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
+
+## v0.0.54 — Cold-start CPU profiles and a second 128 MiB memory bank
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Update and start
+
+Shut down RISC OS and wait for confirmation before choosing **F12 → Stop desktop**. Back up your files. For an existing v0.0.50–53 installation, copy `riscpc-desktop`, `RiscPC.sh` and the contents of `Scripts/` from the package to the corresponding locations on the MiSTer SD card. Keep your RiscPC.rbf, ROM and ADFS images. The FPGA protocol and the v0.0.50 title card are unchanged. A new installation also needs `_Computer/RiscPC.rbf`, a user-supplied Risc PC ROM and a boot image. See START-DE.txt for setup.
+
+Choose a single script in the MiSTer Scripts menu after stopping the previous session. All models use the same FPGA. The CPU and RAM selection applies to one run.
+
+| Script | Processor | RAM + VRAM | ROM in games/RiscPC | Disc changes |
+| --- | --- | --- | --- | --- |
+| RiscPC_Start | StrongARM SA-110 | 128 + 2 MiB | RISCOS.ROM | Saved to :4 |
+| RiscPC_600 | ARM610 | 128 + 2 MiB | RISCOS600.ROM if present, otherwise RISCOS.ROM | Discarded |
+| RiscPC_700 | ARM710 | 128 + 2 MiB | RISCOS700.ROM if present, otherwise RISCOS.ROM | Discarded |
+| RiscPC_256 | StrongARM SA-110 | 256 + 2 MiB | RISCOS256.ROM required | Discarded |
+| RiscPC_RAMtest | Physical address test on the HPS | 256 + 2 MiB | None | No discs opened |
+
+**The three experimental boot profiles discard all guest writes when stopped.** They open both images read-only. Up to 8 MiB of modified :4 sectors can be read back during the session. Further new sectors give an IDE error. The optional :5 stays write protected. The last session logs are copied to RiscPC-600.log, RiscPC-700.log or RiscPC-256.log. Ordinary Start, Overscan and Demos keep their existing behaviour.
+
+ARM610 and ARM710 use RPCEmu's ARMv3 reference path, processor IDs, reset modes and CP15 behaviour. Board timing and the 16-bit audio path remain shared. These are experimental CPU profiles. Booting an actual ROM, period-correct speeds and full board fidelity require further hardware tests. Model selection currently lives in Scripts. A later OSD selector should change profiles on reset only.
+
+For two 128 MiB SIMMs see the [Risc PC RAM compatibility notes](https://www.riscos.com/shop/products/121/index.php). Keep RISC OS 3.70 on 128 MiB. The 256 MiB trial needs a compatible Risc PC ROM such as 4.39. It refuses the known English 3.70 module layout. Other ROMs are unverified. Both 256 MiB paths require at least 320 MiB MemAvailable at preflight. RiscPC_RAMtest verifies both banks and VRAM with complementary patterns and saves RAMtest.log. It cannot certify OS compatibility.
+
+For SSH, use `sh /media/fat/RiscPC.sh --model=600`, `--model=700`, `--model=StrongARM`, `--ram=128` or `--ram=256`. The 256 MiB trial is for StrongARM. Use `--ram-test` alone. Stop the previous session first.
+
+### Performance and verification
+
+On SA-110, a native branch that misses both hints can consult the four-way block set before returning to C. Warm-up entries survive competing targets, and some returns and branches need fewer host instructions. Run RiscPC_Start and leave the 640×480 256-colour desktop idle for two minutes after boot. Stop cleanly, then choose RiscPC_Result before starting another session. The three-window mean uses actual step counts and elapsed time from consecutive 30-second samples with no input and zero Poll delta. Synthetic benchmarks and HDMI acknowledgements measure different work.
+
+CI checks all three decoders, 26/32-bit transitions, upper-bank code and table aliases, SD0, video, cursor and VRAM, as well as temporary and persistent disc writes. Pushes may reuse the verified v0.0.53 FPGA build if the design and generated inputs match. A manual workflow run compiles the FPGA from scratch.
 
 ## v0.0.53 — Live VIDC20 mode changes and faster StrongARM execution
 

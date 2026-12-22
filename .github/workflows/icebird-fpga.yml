@@ -1,4 +1,4 @@
-name: RiscPC v0.0.53 Icebird, VIDC20 mode switching and SA-110 dispatch
+name: RiscPC v0.0.54 Icebird, CPU profiles and 256 MiB trial
 on:
   push:
     paths:
@@ -54,7 +54,7 @@ jobs:
           mkdir dist
           (cd build && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > rtl-inputs
           cp -R build dist/source
-          sed -n '/^## v0.0.53 /,/^## v0.0.52 /{ /^## v0.0.52 /!p; }' README.md > dist/START.md
+          sed -n '/^## v0.0.54 /,/^## v0.0.53 /{ /^## v0.0.53 /!p; }' README.md > dist/START.md
           test -s dist/START.md
           cp fpga/{card.py,icebird.hex,test_audio.sv,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/{icebird-fpga,icebird-media}.yml dist/source/
@@ -100,6 +100,11 @@ jobs:
         run: |
           qemu-arm -cpu cortex-a9 dist/riscpc-desktop --selftest
           qemu-arm -cpu cortex-a9 dist/riscpc-desktop --reference --selftest
+          for model in ARM610 ARM710; do
+            RISCPC_CPU=$model qemu-arm -cpu cortex-a9 dist/riscpc-desktop --selftest
+          done
+          qemu-arm -cpu cortex-a9 dist/riscpc-desktop --ram-test
+          python3 -B firmware/test_profiles.py qemu-arm -cpu cortex-a9 dist/riscpc-desktop
           cp dist/Fallback/Blank.hdf demo.hdf
           sha256sum dist/Fallback/Blank.hdf demo.hdf > before.sha
           qemu-arm -cpu cortex-a9 dist/riscpc-desktop --check-ide dist/Fallback/Blank.hdf demo.hdf
@@ -117,7 +122,7 @@ jobs:
       - name: Compare SA-110 state, timer IRQs and delayed sound banks against references
         working-directory: desktop
         run: |
-          for test in test_blocks test_cache test_loop test_chain test_diff test_irq test_sd0 test_scan test_mix test_watch test_banks test_stm; do
+          for test in test_blocks test_cache test_loop test_chain test_diff test_irq test_sd0 test_scan test_mix test_watch test_banks test_stm test_models test_ram; do
             arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing \
               -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             qemu-arm -cpu cortex-a9 "./$test"
@@ -147,34 +152,43 @@ jobs:
           iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
           vvp ../video_sim
 
-      # The v50 FPGA was synthesized in parallel with the ARM tests.
-      # Only accept the pinned artifact and byte-identical synthesis inputs.
-      # A manual build, changed design or expired artifact runs Quartus here.
-      - name: Check for matching Cyclone V synthesis from run 50782300583
+      # The full v53 build contains the exact pre-Quartus input tree.
+      # Only reuse on a push if every design input and both artifacts match.
+      # Manual builds and missing inputs always run the full compiler below.
+      - name: Verify unchanged Cyclone V design from run 50962452808
         id: rtl
         if: github.event_name == 'push' && github.repository == 'sidkidd64/RiscPC_MiSTer'
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT: '17430656230'
-          DIGEST: '9ad5fc61953ae5b5226cf0bf3119bc114e13c51f8a3ca6ed8507d9da8f4cbe42'
+          PRIOR_RTL: '78f052131673c8517e2535c85fa6ae3f20f62310'
+          PRIOR_REV: '3e2978463e7251a624aba892535063a06aa65358'
+          CORE_ZIP: '936e0cd61bce9bf356546ce31017f030c24ecbdf5661dae1a251dea402d9ba56'
+          REPORT_ZIP: 'b294d95851e8ead28c8da328e2aed62dccaa0e246fd85c1c960b15fc373d4e0d'
         run: |
-          if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > synthesis.zip; then
-            echo "Design artifact unavailable, compiling locally."
+          if [ "$(git rev-parse HEAD:fpga)" != "$PRIOR_RTL" ]; then exit 0; fi
+          api="repos/$GITHUB_REPOSITORY/actions/artifacts"
+          if ! gh api "$api/17508621155/zip" > core.zip ||
+             ! gh api "$api/17508081877/zip" > reports.zip; then
+            echo "Previous build unavailable. Running Quartus."
             exit 0
           fi
-          echo "$DIGEST  synthesis.zip" | sha256sum -c -
-          unzip -q synthesis.zip -d synthesis
-          if [ "$(git rev-parse HEAD:fpga)" != "$(cat synthesis/dist/RTL)" ] ||
-             ! cmp -s rtl-inputs synthesis/dist/INPUTS; then
-            echo "Design inputs changed, compiling locally."
+          echo "$CORE_ZIP  core.zip" | sha256sum -c -
+          echo "$REPORT_ZIP  reports.zip" | sha256sum -c -
+          unzip -q core.zip 'source/*' RiscPC.rbf -d prior
+          unzip -q reports.zip 'build/output_files/*' compile.log -d prior
+          printf '%s\n' "$PRIOR_REV" "$TEMPLATE" "$QUARTUS" "$RPCEMU" "FITTER_SEED=$FITTER_SEED" > expected
+          if ! cmp -s prior/source/REVISIONS expected ||
+             ! (cd prior/source && sha256sum --strict --quiet -c ../../rtl-inputs); then
+            echo "Design inputs changed. Running Quartus."
             exit 0
           fi
-          cp synthesis/compile.log .
-          cp -R synthesis/build/output_files build/
-          cp synthesis/dist/RiscPC.rbf build/
+          echo '418c68b1498d3633125bd14f2d0ae0bc9602ca008d9d1d3c9c1f27fbc4a67679  prior/RiscPC.rbf' | sha256sum -c -
+          cp prior/compile.log .
+          cp -R prior/build/output_files build/
+          cp prior/RiscPC.rbf build/
           echo 'matched=yes' >> "$GITHUB_OUTPUT"
-          echo "Verified all Quartus inputs against run 50782300583."
-          echo 'Cyclone V run 50782300583, 425fe3b34274cd80608d9149526f7cdc449256ec' >> dist/source/REVISIONS
+          echo "Verified all Quartus inputs against run 50962452808."
+          echo "Cyclone V run 50962452808, $PRIOR_REV" >> dist/source/REVISIONS
 
       - name: Pull Quartus Prime Lite 17.0.2
         if: steps.rtl.outputs.matched != 'yes'
@@ -225,14 +239,14 @@ jobs:
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.53-DE10-Nano
+          name: RiscPC-v0.0.54-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.53-reports
+          name: RiscPC-v0.0.54-reports
           path: |
             compile.log
             build/frame.rgb565

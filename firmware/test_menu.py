@@ -41,7 +41,10 @@ int main(int argc,char **argv)
         printf("PASS: synthetic MIPS=%d\n",argc);
         return 0;
     }
+    if (!strcmp(argv[1],"--ram-test")) { puts("RAM tested"); return 0; }
+    if (!strcmp(argv[1],"--check-profile")) return access(argv[2],R_OK)!=0;
     if (!hdmi_core()) return 2;
+    printf("Machine %s/%s\n",getenv("RISCPC_CPU"),getenv("RISCPC_RAM_MB"));
     signal(SIGTERM,handle);
     if (!access("/tmp/large",F_OK)) {
         for (int n=0;n<15000;n++)
@@ -96,11 +99,13 @@ def exercise(src, root):
     def finish():
         wait_for(lambda: log.exists() and 'HPS exit=0' in log.read_text())
         assert 'Disk flushed' in log.read_text()
-    def expect(leaf, demo=''):
+    def expect(leaf, demo='', rom='RISCOS.ROM'):
         wait_for(lambda: log.exists() and 'Watching' in log.read_text())
         drives = '[--hd4]['+str(folder/leaf)+']'
         if demo: drives+='[--hd5]['+str(folder/demo)+']'
-        assert drives+'['+str(folder/'RISCOS.ROM')+']' in log.read_text(),log.read_text()[-300:]
+        assert drives+'['+str(folder/rom)+']' in log.read_text(),log.read_text()[-300:]
+    action('RAMtest')
+    assert 'RAM tested' in (folder/'RAMtest.log').read_text()
     action('Start',fail=True)
     action('Editors',fail=True)
     (folder/'HD4.hdf').touch()
@@ -141,7 +146,7 @@ def exercise(src, root):
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.53    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.54    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:
@@ -168,6 +173,26 @@ def exercise(src, root):
         action('Stop')
         finish()
         assert 'Kein aktiver' in action('Stop')
+        assert 'Machine SA110/128' in log.read_text()
+        action('256',fail=True)
+        for args in [('--model=600','--decoded'), ('--model=700','--ram=256'),
+                     ('--ram=128','--ram=256'), ('--ram=192',), ('--model=bad',)]:
+            action('',*args,fail=True)
+        for script,profile,rom in [('600','ARM610/128','RISCOS.ROM'),
+                                   ('700','ARM710/128','RISCOS700.ROM'),
+                                   ('600','ARM610/128','RISCOS600.ROM'),
+                                   ('256','SA110/256','RISCOS256.ROM'),
+                                   ('Start','SA110/128','RISCOS.ROM')]:
+            (folder/rom).write_bytes(b'No ROM')
+            action(script)
+            expect('HD4.hdf',rom=rom)
+            assert 'Machine '+profile in log.read_text()
+            action('Stop')
+            finish()
+            if script!='Start':
+                snap=folder/f'RiscPC-{script}.log'
+                wait_for(lambda: snap.exists() and snap.read_bytes()==log.read_bytes())
+        print('PASS: ARM610/710 and SA110 profiles, RAM test, ROM selection and safe defaults')
         action('Burst')
         expect('HD4.hdf')
         assert '[--burst][--hd4]' in log.read_text()

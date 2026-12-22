@@ -33,7 +33,7 @@ static unsigned vidc_nearest(const uint32_t *palette, unsigned count, uint32_t c
 // in the comparison. VIDINIT bit 30 is not part of the address.
 static int vidc_dram(uint32_t init)
 {
-    return init - RAM < 128*MIB;
+    return init - RAM < rpc_ram_bytes;
 }
 
 static unsigned vidc_transfer(uint32_t init)

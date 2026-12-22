@@ -25,6 +25,10 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
     arm.reg[8]=START_C;
     arm.reg[9]=START_A;
     arm.reg[10]=START_A+0x100*alternate;
+    if (alternate==3) {
+        arm.reg[10]=START_A-0x100;
+        arm.reg[11]=arm.reg[10]+0x40;
+    }
     arm.reg[15]=arm.reg[10]+8;
     arm.reg[cpsr]|=0x30000000u | (mode&16 ? 0xc0 : 0x0c000000) | mode;
     rpc_batch.reference=scalar;
@@ -52,8 +56,9 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
     if (arm.reg[4]<10000) fatal("Chain did not advance\n");
     if (scalar && rpc_batch.chains!=before_links) fatal("Scalar followed native chain\n");
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
-    if (!scalar && rpc_batch.chains-before_links<(alternate==2 ? 24000u : 100u))
-        fatal("Insufficient native links mode=%x\n",mode);
+    unsigned minimum=alternate==3 ? 70000u : alternate==2 ? 24000u : 100u;
+    if (!scalar && rpc_batch.chains-before_links<minimum)
+        fatal("Insufficient native links mode=%x variant=%u links=%u\n",mode,alternate,rpc_batch.chains-before_links);
 #endif
 }
 
@@ -111,6 +116,19 @@ int main(void)
     main_ram[START_A>>20]=0xc02;
     main_ram[START_B>>20]=main_ram[OTHER_B>>20]=(RAM+MIB)|0xc02;
     main_ram[RECORDS>>20]=(RAM+2*MIB)|0xc02;
+    // One indirect dispatch, four return targets in different 1 KiB
+    // grants but the very same four-way set. Two successor hints cannot
+    // predict this cycle. Check exact state against scalar every window
+    // and require both legs to stay in the native chain after warm-up.
+    image[0]=0xe2844001; // ADD r4,r4,#1
+    image[1]=0xe204c003; // AND r12,r4,#3
+    image[2]=0xe79bf10c; // LDR pc,[r11,r12,LSL #2]
+    for (unsigned i=0;i<4;i++) {
+        unsigned off=0x1a80+0x4008*i;
+        image[0x40/4+i]=START_A-0x100+off;
+        image[off/4]=0xe2800001+i; // ADD r0,r0,#(i+1)
+        image[off/4+1]=0xe1a0f00a; // MOV pc,r10
+    }
     memcpy(image+0x100/4,a,sizeof a);
     memcpy(image+0x200/4,forked,sizeof forked);
     // Same predicates with indirect returns. The direct variant can now
@@ -133,15 +151,15 @@ int main(void)
     rpc_input_reset();
     rpc_realtime=rpc_pcm_live=1;
     for (unsigned i=0;i<4;++i)
-        for (unsigned j=0;j<3;++j) {
+        for (unsigned j=0;j<4;++j) {
             chain_trial(modes[i],1,j);
             chain_trial(modes[i],0,j);
         }
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
     if (!rpc_batch.quiet) fatal("No 200-instruction windows\n");
 #endif
-    printf("PASS: %u paired dispatch windows, alternating successors, late guards, alias and ROM remaps, chains=%u quiet=%u\n",
-           12*WINDOWS,rpc_batch.chains,rpc_batch.quiet);
+    printf("PASS: %u paired dispatch windows, alternating and four-way successors, late guards, alias and ROM remaps, chains=%u quiet=%u\n",
+           16*WINDOWS,rpc_batch.chains,rpc_batch.quiet);
     free(image); free(main_ram); free(video);
     return 0;
 }

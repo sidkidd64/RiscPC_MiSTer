@@ -163,7 +163,10 @@ static int rpc_menu(int argc, char **argv)
     if ((bench || stop) ? argc != 2 :
         ((!manual && !burst_cpu && strcmp(argv[1],"--menu-start")) || (argc != 5 && argc != 7) ||
         strcmp(argv[2],"--hd4") || (argc == 7 && strcmp(argv[4],"--hd5")) ||
-        strcmp(argv[argc-1],RPC_MENU_DIR "RISCOS.ROM"))) return 1;
+        (strcmp(argv[argc-1],RPC_MENU_DIR "RISCOS.ROM") &&
+         strcmp(argv[argc-1],RPC_MENU_DIR "RISCOS600.ROM") &&
+         strcmp(argv[argc-1],RPC_MENU_DIR "RISCOS700.ROM") &&
+         strcmp(argv[argc-1],RPC_MENU_DIR "RISCOS256.ROM")))) return 1;
     // A caller can start with stdin closed. Keep control, lock and log
     // descriptors outside 0..2 when detaching from the terminal.
     for (int i=0; i<3; ++i)
@@ -237,7 +240,12 @@ static int rpc_menu(int argc, char **argv)
             if (logfd >= 0) {
                 dprintf(logfd,"HPS exit=%d\n",rc);
                 const char *monitor=getenv("RISCPC_MONITOR");
-                const char *snapshot = monitor && !strcmp(monitor,"1") ?
+                const char *cpu=getenv("RISCPC_CPU"), *ram=getenv("RISCPC_RAM_MB");
+                const char *snapshot =
+                    cpu && !strcmp(cpu,"ARM610") ? RPC_MENU_DIR "RiscPC-600.log" :
+                    cpu && !strcmp(cpu,"ARM710") ? RPC_MENU_DIR "RiscPC-700.log" :
+                    ram && !strcmp(ram,"256") ? RPC_MENU_DIR "RiscPC-256.log" :
+                    monitor && !strcmp(monitor,"1") ?
                     RPC_MENU_DIR "RiscPC-Overscan.log" :
                     argc==7 ? RPC_MENU_DIR "RiscPC-Demos.log" : NULL;
                 if (snapshot && rpc_session_copy(logfd,snapshot))

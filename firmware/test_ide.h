@@ -34,6 +34,9 @@ static int rpc_ide_test(void)
 #define IDE_GET(r) mem_read8(base + 4*(r))
     bank_b.mask |= IOMD_IRQB_IDE;
     IDE_CHECK(!rpc_ide_open(boot, demos) && rpc_ide_count() == 2);
+    int trial=ide_trial_mode();
+    IDE_CHECK(!!ide_shadow==trial);
+    IDE_CHECK((fcntl(rpc_ide.dev[0].fd,F_GETFL)&O_ACCMODE)==(trial ? O_RDONLY : O_RDWR));
     IDE_CHECK(rpc_ide.dev[1].skip == 1);
     mem_write8(alt, 4);
     IDE_CHECK(IDE_GET(7) == 0x80);
@@ -92,7 +95,18 @@ static int rpc_ide_test(void)
     mem_write32(base,0x4567); // reset during an incomplete write
     mem_write8(alt,4);
     mem_write8(alt,0);
-    IDE_CHECK(!rpc_ide_close());
+    if (trial) {
+        // Read after controller reset, then verify discarding on close.
+        IDE_CHECK(ide_dirty==2);
+        IDE_PUT(6,0xe0);
+        IDE_PUT(2,1);
+        IDE_PUT(3,15);
+        IDE_PUT(7,0x20);
+        rpc_ide_tick();
+        IDE_CHECK(IDE_GET(7)==0x48);
+        for (unsigned i=0;i<256;++i) IDE_CHECK(mem_read32(base+0x1000)==0x5000+i);
+    }
+    IDE_CHECK(!rpc_ide_close() && !ide_shadow && !ide_dirty);
     IDE_CHECK(!rpc_ide_open(boot, NULL) && rpc_ide_count() == 1);
     IDE_PUT(6,0xb0);
     IDE_CHECK(!IDE_GET(7) && !IDE_GET(2) && !IDE_GET(3));
@@ -105,7 +119,7 @@ static int rpc_ide_test(void)
         IDE_CHECK((bank_b.status & 2) && IDE_GET(7) == 0x48);
         for (unsigned i = 0; i < 256; ++i) {
             unsigned want = sec ? 0x100 + (i & 127)*0x202 : 0x5000+i;
-            IDE_CHECK(mem_read32(base+0x1000) == want);
+            IDE_CHECK(mem_read32(base+0x1000) == (trial ? 0 : want));
         }
     }
     IDE_CHECK(rpc_ide.reads == 2 && IDE_GET(7) == 0x40 && !IDE_GET(2));
@@ -119,6 +133,7 @@ cleanup:
     if (unlink(boot) && !line) line = __LINE__;
     if (unlink(demos) && !line) line = __LINE__;
     if (line) fprintf(stderr, "IDE self-test failed at %u\n", line);
+    else if (ide_trial_mode()) puts("PASS: temporary :4 readback, reset, discard and read-only files");
     else puts("PASS: IDE :4/:5, 16-bit PIO, CHS/LBA, IRQ, persistence, offset and read-only");
     return line ? -1 : 0;
 #undef IDE_CHECK

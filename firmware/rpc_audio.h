@@ -89,7 +89,7 @@ static void rpc_audio_arm(struct rpc_audio *a)
     a->source = ((page - RAM) + start) / 4;
     a->remaining = n;
     a->bank_frames = n;
-    if (n && page - RAM < 128*MIB) {
+    if (n && page - RAM < rpc_ram_bytes) {
         sd0.frames += n;
     } else {
         ++sd0.skipped;
@@ -531,11 +531,11 @@ static void rpc_audio_selftest(void)
     sd0.hz = 24000;
     display.raw[0xb1] = 2;
     sound_io(0x190,1,0xb0);
-    sound_io(0x180,1,RAM + 128*MIB - 16);
+    sound_io(0x180,1,RAM + rpc_ram_bytes - 16);
     sound_io(0x184,1,0xff0);
-    sound_io(0x188,1,RAM + 128*MIB);
+    sound_io(0x188,1,RAM + rpc_ram_bytes);
     sound_io(0x18c,1,0);
-    for (int i = 0; i < 4; ++i) main_ram[128*MIB/4 - 4+i] = 0x80007ffe;
+    for (int i = 0; i < 4; ++i) main_ram[rpc_ram_bytes/4 - 4+i] = 0x80007ffe;
     rpc_audio_tick(&a,3500);
     if (ring[72] || a.queued != 7 || a.fifo[0] != 0xc0003fff || a.fifo[6] != 0x80007ffe ||
         a.written != 84 || a.stalled || a.audible || sd0.swaps != saved.swaps+1 ||

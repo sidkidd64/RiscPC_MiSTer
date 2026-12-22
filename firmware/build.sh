@@ -32,7 +32,7 @@ fi
 # Privilege changes, translation-table writes and CP15 invalidate pccache.
 # getpccache(PC) either stops with the exact PC or returns its live word.
 if [ "$live" = 1 ]; then
-    # The live target is always an ARMv4 SA-110. Keep the upstream
+    # ARM610/710 use upstream ARMv3 instruction dispatch. Keep the upstream
     # condition table for all predicates except AL (always). The inline
     # hook knows the exact batch size, so fail closed on an upstream change.
     grep -Fq 'for (linecyc = 0; linecyc < 200; linecyc++)' src/arm.c
@@ -46,11 +46,12 @@ if [ "$live" = 1 ]; then
         -e '/if (debugger_hook_active) {/,/}/d' \
         -e '/inscount += 200;/a\    rpc_batch_end();' \
         -e 's/if (flaglookup/if ((opcode >> 28) == 14u || flaglookup/' \
-        -e 's/if (arm.arch_v4) {/if (1) {/' \
+        -e 's/if (arm.arch_v4) {/if (__builtin_expect(arm.arch_v4, 1)) {/' \
         -e 's/mem_read/rpc_read/g; s/mem_write/rpc_write/g' \
         -e 's/PC >> 12/PC >> 10/g' \
         -e 's/pccache2 = getpccache(PC);/pccache2 = rpc_fetch_page(PC);/' \
         -e 's/opcode = pccache2\[PC >> 2\];/opcode = pccache2[(PC >> 2) \& 255u];/' src/arm.c > fetch.c
+    grep -Fq 'if (__builtin_expect(arm.arch_v4, 1)) {' fetch.c
     test "$(grep -c '^rpc_psr:' fetch.c)" = 1
     test "$(grep -Fc 'rpc_swap_banks(om,m)' fetch.c)" = 1
     grep -Fq 'rpc_instruction(PC, opcode, linecyc);' fetch.c

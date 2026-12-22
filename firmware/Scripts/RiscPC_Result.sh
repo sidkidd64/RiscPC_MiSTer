@@ -1,14 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.53. Read the current log without launching a core.
+# RiscPC v0.0.54. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
     /^Desktop window / {
-        mips = native = fps = input = ms = steps = screen = ""
+        polls = mips = native = fps = input = ms = steps = screen = ""
         for (i=3; i<=NF; i++) {
             split($i, pair, "=")
             if (pair[1]=="ms") ms=pair[2]
+            if (pair[1]=="polls") polls=pair[2]
             if (pair[1]=="steps") steps=pair[2]
             if (pair[1]=="screen") screen=pair[2]
             if (pair[1]=="MIPS") mips=pair[2]
@@ -24,6 +25,21 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             line = "CPU " mips " MIPS\n" verdict "\nNativ " native "\nHDMI ACK/s " fps "\nEingaben " input
             # The last window often includes the mouse gesture to shut down.
             # Keep the last two full samples without input in this log.
+            # For a repeatable comparison exclude the busy startup sample.
+            if (input+0 == 0 && polls == "0") {
+                j = found % 3
+                total += steps - instructions[j]
+                elapsed += ms - duration[j]
+                instructions[j] = steps
+                duration[j] = ms
+                found++
+            } else {
+                # Preserve the last completed group across shutdown input.
+                found = total = elapsed = 0
+                for (j=0; j<3; j++) instructions[j] = duration[j] = 0
+            }
+            if (found >= 3)
+                mean = sprintf("%.3f MIPS", total / elapsed / 1000)
             if (input+0 == 0) {
                 older = quiet
                 quiet = mips " MIPS  " verdict
@@ -34,6 +50,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         print "RiscPC 640x480 256 Farben"
         if (line) {print "Letztes volles 30s-Fenster"; print line}
         else print "Noch keine 30s-Messung."
+        if (mean) print "3 ruhige Fenster im Mittel " mean
         if (quiet) {
             print "Ohne Eingaben (neueste zuerst)"
             print quiet

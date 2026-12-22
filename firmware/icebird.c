@@ -17,6 +17,22 @@
 #define RAM 0x10000000u
 #define VRAM 0x02000000u
 static uint32_t *image, *main_ram, *video;
+// Two 128 MiB SIMMs exhaust the 29-bit physical address space above RAM.
+// Select once at cold boot, before exposing any host pointers to the guest.
+#define RPC_RAM_MAX (256u * MIB)
+#ifdef ICEBIRD_HDMI
+static unsigned rpc_ram_bytes = 128u * MIB;
+static int rpc_select_ram(const char *setting)
+{
+    if (main_ram) return 0;
+    if (!setting || !strcmp(setting,"128")) rpc_ram_bytes = 128u * MIB;
+    else if (!strcmp(setting,"256")) rpc_ram_bytes = RPC_RAM_MAX;
+    else return 0;
+    return 1;
+}
+#else
+#define rpc_ram_bytes (128u * MIB)
+#endif
 static unsigned long long gap_reads;
 #ifdef ICEBIRD_HDMI
 #include "rpc_cpu.h"
@@ -86,7 +102,7 @@ static struct cursor_view cursor_view(void)
     if (v.height <= 1) return v;
     unsigned size = 8u * v.height;
     uint32_t a = cursor.addr;
-    if (a - RAM <= 128*MIB - size)
+    if (a - RAM <= rpc_ram_bytes - size)
         v.shape = (const uint8_t *)main_ram + (a - RAM);
     else if (a - VRAM < 16*MIB) {
         unsigned offset = (a - VRAM) & (2*MIB - 1);
@@ -337,8 +353,8 @@ struct mapping mappings[3][RPC_GRANTS];
 // Physical addresses are only needed on the slow path. Keep each
 // interpreter entry to a tag and a pointer (8 bytes on Cortex-A9).
 static uint32_t mapped_pa[3][RPC_GRANTS];
-static uint8_t table_used[130 * MIB / 1024];
-static struct rpc_watch *watched[128 * MIB / 1024];
+static uint8_t table_used[(RPC_RAM_MAX + 2*MIB) / 1024];
+static struct rpc_watch *watched[RPC_RAM_MAX / 1024];
 static int watch_ram;
 
 static void revoke_writes(uint32_t pa)
@@ -353,7 +369,7 @@ static void revoke_writes(uint32_t pa)
 void rpc_watch_code(struct rpc_watch *w,const uint32_t *base,const uint32_t **trusted)
 {
     uintptr_t offset=(uintptr_t)base-(uintptr_t)main_ram;
-    if (!watch_ram || offset>=128*MIB || (offset&1023)) return;
+    if (!watch_ram || offset>=rpc_ram_bytes || (offset&1023)) return;
     unsigned page=offset>>10;
     if (table_used[page]) return;
     struct rpc_watch **head=watched+page;
@@ -376,7 +392,7 @@ static void invalidate_mappings(void)
 // Only writable, physically backed pages. All eight VRAM aliases share a tag.
 static unsigned backing_page(uint32_t pa)
 {
-    return (pa >= RAM ? pa - RAM : 128*MIB + (pa & (2*MIB-1))) >> 10;
+    return (pa >= RAM ? pa - RAM : RPC_RAM_MAX + (pa & (2*MIB-1))) >> 10;
 }
 
 // A successful write grant already proves access for this privilege. The
@@ -538,7 +554,7 @@ void rpclog(const char *fmt, ...)
 static uint32_t *word(uint32_t a, int writing)
 {
     if (a < ROM_WINDOW && !writing) return image + a / 4;
-    if (a - RAM < 128 * MIB) return main_ram + (a - RAM) / 4;
+    if (a - RAM < rpc_ram_bytes) return main_ram + (a - RAM) / 4;
     // The 2 MiB VRAM is repeated across a 16 MiB aperture.
     if (a - VRAM < 16 * MIB) {
         return video + ((a - VRAM) & (2 * MIB - 1)) / 4;
@@ -1001,7 +1017,7 @@ static void sound_tick(void)
     int period = frames ? (int)(frames * 2000000u / sd0.hz) : 4000;
     sd0.count += period;
     if (sd0.count < -4000) sd0.count = -4000;
-    if (frames && page - RAM < 128*MIB) sd0.frames += frames;
+    if (frames && page - RAM < rpc_ram_bytes) sd0.frames += frames;
     else ++sd0.skipped;
     sd0.status |= IOMD_DMA_STATUS_INTERRUPT | IOMD_DMA_STATUS_OVERRUN;
     sd0.status ^= IOMD_DMA_STATUS_BUFFER;
@@ -1771,11 +1787,11 @@ static uint32_t board_input(void)
     return value;
 }
 
-// 128 MiB SIMM0 occupies both 64 MiB banks. SIMM1 is absent.
+// Both 64 MiB banks of an absent SIMM1 must respond to ROM sizing probes.
 // Match RPCEmu's different fallback values for byte and word reads.
 static int empty_simm(uint32_t a, int writing, unsigned width)
 {
-    if (a < 0x18000000u || a >= 0x20000000u) return 0;
+    if (a < RAM + rpc_ram_bytes || a >= RAM + RPC_RAM_MAX) return 0;
     unsigned long long *count = writing ? &empty_writes : &empty_reads;
     if ((*count)++ < 4)
         printf("SIMM1 empty %c%u addr=%08x pc=%08x\n",
@@ -1792,16 +1808,16 @@ static unsigned translations[3];
 enum { PEEK = 3 };
 static int plain_memory(uint32_t pa)
 {
-    return pa < ROM_WINDOW || pa - RAM < 128*MIB || pa - VRAM < 16*MIB;
+    return pa < ROM_WINDOW || pa - RAM < rpc_ram_bytes || pa - VRAM < 16*MIB;
 }
 
 static uint32_t descriptor(uint32_t pa, unsigned kind)
 {
     pa &= 0x1fffffffu;
     if (kind == PEEK && !plain_memory(pa)) return 0;
-    if (pa >= 0x18000000u) return 0;
+    if (pa >= RAM + rpc_ram_bytes) return 0;
 #ifdef ICEBIRD_HDMI
-    if (kind != PEEK && (pa - RAM < 128*MIB || pa - VRAM < 16*MIB)) {
+    if (kind != PEEK && (pa - RAM < rpc_ram_bytes || pa - VRAM < 16*MIB)) {
         unsigned page = backing_page(pa);
         if (!table_used[page]) {
             table_used[page] = 1;
@@ -2317,7 +2333,7 @@ const uint32_t *getpccache(uint32_t a)
     return ptr;
 #else
     uint32_t pa = physical(a, 0);
-    if (pa >= ROM_WINDOW && !(pa - RAM < 128 * MIB) && !(pa - VRAM < 16 * MIB))
+    if (pa >= ROM_WINDOW && !(pa - RAM < rpc_ram_bytes) && !(pa - VRAM < 16 * MIB))
         stop("fetch outside memory", pa);
     return word(pa, 0);
 #endif
@@ -2330,6 +2346,9 @@ void mem_set_privilege(int priv)
 #endif
     memmode = priv;
 }
+#ifdef ICEBIRD_HDMI
+#include "rpc_models.h"
+#endif
 static unsigned cp_count;
 
 static unsigned cp_reg(uint32_t op)
@@ -2340,7 +2359,13 @@ static unsigned cp_reg(uint32_t op)
 uint32_t cp15_read(uint32_t op)
 {
     unsigned reg = cp_reg(op);
-    if ((op & 0x00e000ef) || reg > 6 || reg == 4)
+#ifdef ICEBIRD_HDMI
+    // Older ARM code may specify a nonzero CRm even for control reads.
+    uint32_t mask = rpc_profile->cpu == CPUModel_SA110 ? 0x00e000ef : 0x00e000e0;
+#else
+    uint32_t mask = 0x00e000ef;
+#endif
+    if ((op & mask) || reg > 6 || reg == 4)
         stop("CP15 read", op);
     if (cp_count++ < 32)
         printf("CP15 R c%u value=%08x pc=%08x\n", reg, sysreg[reg], current);
@@ -2355,6 +2380,16 @@ void cp15_write(uint32_t op, uint32_t value)
                reg, value, current, crm, opc2);
     if (op & 0x00e00000) stop("CP15 opcode", op);
 #ifdef ICEBIRD_HDMI
+    if (rpc_profile->cpu != CPUModel_SA110) {
+        // ARMv3 MCR c5/c6 flush or purge the TLB, leaving the readable
+        // fault status and address intact. Purge conservatively flushes all.
+        if (reg == 5 || reg == 6) {
+            invalidate_mappings();
+            return;
+        }
+        if (reg == 8 || reg == 15) stop("ARMv3 CP15 write", op);
+        crm = 0;
+    }
     // c7 cache maintenance cannot alter a translation. The fetch
     // pointer is still dropped below, its backing data is always live.
     if (reg == 1 || reg == 2 || reg == 3 || reg == 8)
@@ -2373,11 +2408,18 @@ void cp15_write(uint32_t op, uint32_t value)
         int trace_enable = (value & 1) && mmu_logs++ < 16;
         if (trace_enable)
             fprintf(stderr, "CP15 TTBR=%08x DACR=%08x\n", sysreg[2], sysreg[3]);
-        // Keep the SA-110 reset bits and little-endian, unaligned access model.
+        // Little-endian, unaligned access. Only the SA-110 has a
+        // separate instruction-cache bit and requires both 32-bit bits.
+#ifdef ICEBIRD_HDMI
+        if (rpc_profile->cpu != CPUModel_SA110) {
+            if (value & ~0x37du) stop("unsupported ARMv3 CP15 control", value);
+        } else
+#endif
         if ((value & 0x70) != 0x70 || (value & ~0x137du))
             stop("unsupported CP15 control", value);
         sysreg[1] = value;
-        prog32 = 1;
+        prog32 = !!(value & 0x10);
+        if (!prog32 && ARM_MODE_32(arm.mode)) updatemode(arm.mode & 15);
         mmu = value & 1;
         if (trace_enable) printf("MMU enabled pc=%08x control=%08x\n", current, value);
         return;
@@ -2793,6 +2835,7 @@ static void load_rom(const char *path)
 #include "rpc_upgrade.h"
 #include "rpc_speed.h"
 #include "rpc_menu.h"
+#include "rpc_ramtest.h"
 #include "test_mmu.h"
 #include "test_ide.h"
 #endif
@@ -2817,7 +2860,16 @@ int main(int argc, char **argv)
         argv[1] = argv[0];
         ++argv; --argc;
     }
-    if (argc == 2 && !strcmp(argv[1], "--benchmark")) return rpc_benchmark();
+    if (rpc_select_cpu(getenv("RISCPC_CPU"))) return 1;
+    if (argc==2 && !strcmp(argv[1],"--ram-test")) return rpc_ram_test();
+    if (argc==3 && !strcmp(argv[1],"--check-profile")) return rpc_profile_check(argv[2]);
+    if (argc == 2 && !strcmp(argv[1], "--benchmark")) {
+        if (rpc_profile->cpu != CPUModel_SA110) {
+            fputs("The SA-110 benchmark requires RISCPC_CPU=SA110\n",stderr);
+            return 1;
+        }
+        return rpc_benchmark();
+    }
 #endif
     int self = argc == 2 && !strcmp(argv[1], "--selftest");
 #ifdef ICEBIRD_HDMI
@@ -2849,9 +2901,14 @@ int main(int argc, char **argv)
             (!hd4 && (hd5 || noboot)) || (hd4 && !hd4[0]) || (hd5 && !hd5[0])) {
             fprintf(stderr, "Usage: %s [--reference|--burst|--decoded] [--uk] [--mono] [--hd4 writable.hdf "
                     "[--hd5 readonly.hdf] [--no-boot]] ROM | --selftest | --colours | "
-                    "--sound-test | --benchmark | --check-ide HD4 [HD5] | --upgrade-ide OLD NEW\n", argv[0]);
+                    "--sound-test | --benchmark | --ram-test | --check-ide HD4 [HD5] | --upgrade-ide OLD NEW\n", argv[0]);
             return 1;
         }
+        if (!rpc_select_ram(getenv("RISCPC_RAM_MB"))) {
+            fprintf(stderr, "RISCPC_RAM_MB must be 128 or 256\n");
+            return 1;
+        }
+        if (rpc_ram_bytes==RPC_RAM_MAX && !rpc_room_for_256()) return 1;
         argv += arg-1;
         argc = 2;
     }
@@ -2867,7 +2924,7 @@ int main(int argc, char **argv)
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     image = calloc(1, ROM_WINDOW);
-    main_ram = calloc(1, 128*MIB);
+    main_ram = calloc(1, rpc_ram_bytes);
     video = calloc(1, 2*MIB);
     if (!image || !main_ram || !video) fatal("Allocation failed\n");
 #ifdef ICEBIRD_HDMI
@@ -2875,7 +2932,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.53 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.54 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2892,12 +2949,20 @@ int main(int argc, char **argv)
     if (self) memcpy(image, test, sizeof test);
     else load_rom(argv[1]);
     memcpy((char *)image + ROMSIZE, image, ROMSIZE);
+#ifdef ICEBIRD_HDMI
+    if (!self && rpc_check_rom()) return 1;
+#endif
     arm_init();
+#ifdef ICEBIRD_HDMI
+    rpc_reset_cpu();
+#else
     prog32 = 1;
     arm_reset(CPUModel_SA110);
+#endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.53 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    printf("RiscPC v0.0.54 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+           rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no
@@ -2961,11 +3026,11 @@ int main(int argc, char **argv)
         }
     }
     if (!self) stop("instruction limit", PC);
-    if (steps != 200 || PC != 36 || !arm.arch_v4 || main_ram[0] != 42 ||
-        video[0] != 42 || arm.reg[4] != 42 || arm.reg[5] != 0x4401a102)
+    if (steps != 200 || PC != 36 || arm.arch_v4 != (sysreg[0] == 0x4401a102) ||
+        main_ram[0] != 42 || video[0] != 42 || arm.reg[4] != 42 || arm.reg[5] != sysreg[0])
         fatal("Self-test failed: steps=%llu pc=%08x r4=%08x r5=%08x\n",
               steps, PC, arm.reg[4], arm.reg[5]);
-    puts("PASS: 200 instructions, RAM -> VRAM = 42, CP15 ID = 4401a102");
+    printf("PASS: 200 instructions, RAM -> VRAM = 42, CP15 ID = %08x\n",arm.reg[5]);
 #ifdef ICEBIRD_HDMI
     if (vidc_frame_selftest()) fatal("VIDC20 self-test failed\n");
     puts("PASS: VIDC20 640x256, palette, 1/2/4 bpp and cursor clipping");
@@ -2975,7 +3040,10 @@ int main(int argc, char **argv)
     rpc_clock_selftest();
     hdmi_selftest();
     if (rpc_ide_test()) fatal("IDE self-test failed\n");
-    mmu_selftest();
+    ide_trial_test=1;
+    if (rpc_ide_test()) fatal("Temporary IDE self-test failed\n");
+    ide_trial_test=0;
+    if (arm.arch_v4) mmu_selftest(); // includes SA-110-only STM fast path
 #endif
     free(image); free(main_ram); free(video);
     return 0;
