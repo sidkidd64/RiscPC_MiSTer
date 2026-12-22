@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.55. Read the current log without launching a core.
+# RiscPC v0.0.56. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -28,8 +28,8 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (ms ~ /^[0-9]+$/ && ms+0 >= 30000 && steps ~ /^[0-9]+$/ &&
             screen == "640x480/8" && mips ~ /^[0-9]+[.][0-9]+$/ &&
             native ~ /^[0-9]+[.][0-9]+%$/ && fps ~ /^[0-9]+[.][0-9]+$/ && input ~ /^[0-9]+$/) {
-            # Use the actual counts. A sub-threshold rate can round to 10.000.
-            verdict = (steps+0 >= 10000*ms ? "10 MIPS erreicht" : "Unter 10 MIPS")
+            # Use the actual counts. A sub-threshold rate can round to 15.000.
+            verdict = (steps+0 >= 15000*ms ? "15 MIPS erreicht" : "Unter 15 MIPS")
             line = "CPU " mips " MIPS\n" verdict "\nNativ " native "\nHDMI ACK/s " fps "\nEingaben " input
             # The last window often includes the mouse gesture to shut down.
             # Keep the last two full samples without input in this log.
@@ -48,7 +48,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             }
             if (found >= 3) {
                 mean = sprintf("%.3f MIPS", total / elapsed / 1000)
-                goal = (total >= 10000*elapsed ? "10 MIPS erreicht" : "Unter 10 MIPS")
+                goal = (total >= 15000*elapsed ? "15 MIPS erreicht" : "Unter 15 MIPS")
             }
             if (input+0 == 0) {
                 older = quiet

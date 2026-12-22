@@ -4,6 +4,28 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.56 — StrongARM memory, arithmetic and FPA exceptions
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Install and measure
+
+Shut down RISC OS, wait for confirmation and choose **F12 → Stop desktop**. Back up the current files. For an existing installation from v0.0.50 onwards, copy `riscpc-desktop`, `RiscPC.sh` and the supplied `Scripts/` contents to their existing locations. Keep the FPGA core, ROM, discs and separate transfer scripts. The FPGA title card can still show v0.0.50. The HPS startup banner and result script identify v0.0.56.
+
+For a comparable run, use **Scripts → RiscPC_Start**, SA-110, 128 MiB plus 2 MiB VRAM, the same boot disc and 640×480 in 256 colours. Leave the desktop untouched for at least two minutes after !Boot settles. Shut down and stop as above, then open **Scripts → RiscPC_Result**. The target is 15 MIPS. The last three consecutive complete 30-second samples with zero input and zero Poll delta must average at least 15,000 guest instructions per millisecond, using the totals before rounding. Save `games/RiscPC/RiscPC.log` before restarting. A synthetic benchmark cannot establish the desktop rate.
+
+For ZeroG, use the normal launcher for the disc containing the demo. If you have the separate Pouët transfer disc, use its RiscPC_Pouet script and open **Demos → 2026 → ZeroG → !ZeroG** on drive `:5`. Record elapsed time, the sections with stutter and the log. Older standalone diagnostics run their own CPU binary.
+
+### What changed
+
+* The A32 dispatcher reads the successor descriptor in one transfer and returns a distinct signal when a validated block would exceed the remaining instruction budget. It still checks the fetch permission, backing and code identity.
+* Adjacent byte and word transfers can share a checked 1 KiB region. A pair of post-increment stores can also share the check across a short, independent arithmetic sequence. Stores to code aliases and transfers spanning regions take the existing fallback.
+* Loaded values and multiply results can feed the next operation in the register cache. The emitter handles signed and unsigned 64-bit products and accumulations. Unconditional branches can absorb preceding PC increments.
+* Separate user and privileged translation caches retain their own access permissions. Table changes invalidate both banks. A code watch revokes direct writes through either bank.
+* The frequent FPA and SWI exception paths use faster register bank transitions, live vector loads and status restores. Guest software still handles floating-point arithmetic. The audio and video paths, timer rates and ARM610/710 profiles are unchanged.
+
+The ARM tests compare the new paths with the reference interpreter. They cover changing exception vectors, flags, 26/32-bit returns, RGB555 filtering, stereo mixing, code aliases and page boundaries without a RISC OS ROM or demo data.
+
 ## v0.0.55 — StrongARM desktop recompiler
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

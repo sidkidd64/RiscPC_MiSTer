@@ -209,6 +209,7 @@ cmp:
         MULTI((opcode & (1u<<23)) ? 0 : cell->arg,1,nr); \
         WRITEBACK(); \
         each(READ) \
+        if (opcode & (1u<<22)) { d = p[(nr)-1]; goto loaded_psr; } \
         r15 = ((p[(nr)-1] + 4) & mask) | (r15 & ~mask); \
         JUMP()
     POP(2,FIRST);
@@ -258,11 +259,29 @@ guest_call:
     // vector stub rarely justifies a second native dispatch lookup.
     lastpc=pc; last=opcode; r15+=4;
     if (++cycle==limit) goto stop;
+    // RISC OS often vectors through LDR pc,[pc,#imm]. Both the stub
+    // and its literal are writable by the guest. Read both live with
+    // separate fetch/read permissions in the exception mode. Never
+    // cross the instruction budget, even for this one-word vector.
+    pc = (r15 - 8) & mask;
+    if (pc <= 8 && ARM_MODE_32(arm.mode)) {
+        const struct mapping *m = rpc_entry(pc,0);
+        if (m->tag == rpc_tag(pc)) {
+            opcode = m->base[pc>>2];
+            if ((opcode & 0xfffff003u) == 0xe59ff000u &&
+                (p = rpc_scalar(pc+8+(opcode&4095),1))) {
+                r15 = (*p + 4) & mask;
+                JUMP();
+            }
+        }
+    }
     goto page;
 restore_psr:
+    d = arm.reg[RM];
+loaded_psr:
     arm.reg[15] = r15;
     rpc_instruction(pc,opcode,cycle);
-    arm_write_r15(opcode,arm.reg[RM]);
+    if (!rpc_leave_exception(d)) arm_write_r15(opcode,d);
     mask = arm.r15_mask;
     r15 = arm.reg[15];
     JUMP();
@@ -463,12 +482,10 @@ decode: {
         }
         break;
     case 4:
-        if ((opcode & 0x00508000) == 0x00508000 && RN!=15) {
-            cell->arg = arm_ldm_stm_offset(opcode)*((opcode&(1u<<23))?1u:-1u);
-            handler = &&multi; // LDM including PC with PSR restore
-            break;
-        }
-        if (!(opcode & (1u<<22))) {
+        // An LDM^ list ending in PC loads current-bank registers first,
+        // like POP, then restores PSR. Never use POP for a user-bank list.
+        if (!(opcode & (1u<<22)) ||
+            ((opcode & 0x00508000) == 0x00508000 && RN!=15)) {
             cell->arg = arm_ldm_stm_offset(opcode)*((opcode&(1u<<23))?1u:-1u);
             handler = &&multi;
             unsigned load = (opcode >> 20) & 1, regs = opcode & 65535;

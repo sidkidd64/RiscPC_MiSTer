@@ -15,10 +15,11 @@ static void compare(unsigned i, int ref)
 {
     struct sample now={.cpu=arm, .privilege=memmode, .flags=cpsr,
          .cache=pccache,.traps=fpa_traps,.pc=current,.op=last_op};
-    // A native return can fetch through a grant while the scalar cache
-    // still names the vector page or is invalid due to a privilege change.
+    // A live grant can bypass the scalar cache in either direction.
+    // The two pages are the vector at 0 and the caller at 0x400.
     if (fpa_traps) {
-        CHECK(pccache==UINT32_MAX || pccache==(PC>>10) || (pccache==0 && memmode));
+        CHECK(pccache==UINT32_MAX || pccache==(PC>>10) ||
+              (memmode && (pccache==0 || (pccache==1 && ARM_MODE_32(arm.mode)))));
         now.cache=PC>>10;
     }
     memcpy(now.usr,usrregs,sizeof now.usr);
@@ -83,6 +84,37 @@ static void status_loop(unsigned mode,int ref)
     }
     if (!ref) CHECK(rpc_batch.accelerated-before>12000);
 }
+// With a seven-instruction loop a 200-step slice ends at every phase,
+// including directly after the trap and immediately after its vector.
+// Alternate the live literal and the stub in place without invalidation.
+static void vectors(unsigned mode,int ref,int swi)
+{
+    rpc_batch.reference=ref;
+    arm_reset(CPUModel_SA110);
+    updatemode(mode);
+    arm.reg[15]=0x408 | (mode&16 ? 0 : (0xac000000 | mode));
+    arm.reg[16]=0xa00000c0 | mode;
+    fpa_traps=swi_entries=12;
+    fpa_pending=swi_pending=watch_fpa=watch_first_swi=rpc_batch.trace=0;
+    image[256]=swi ? 0xef02001d : 0xee504110;
+    image[257]=0xe2800001; // ADD r0,r0,#1
+    image[258]=0xe1a02002; // MOV r2,r2
+    image[259]=0xeafffffb; // B 0x400
+    image[128]=0xe2811001; // ADD r1,r1,#1
+    image[129]=image[131]=0xe1b0f00e; // MOVS pc,lr
+    image[130]=0xe2811002; // ADD r1,r1,#2
+    const unsigned slot=swi ? 2 : 1;
+    const unsigned long long before=steps;
+    for (unsigned i=0;i<63;i++) {
+        image[slot]=(i&2) ? 0xe59ff390 : 0xe59ff39c;
+        image[slot+2+0x390/4]=(i&1) ? 0x200 : 0x208;
+        image[slot+2+0x39c/4]=(i&1) ? 0x208 : 0x200;
+        CHECK(arm_exec()==200 && steps==before+200*(i+1));
+        compare(i,ref);
+    }
+    CHECK(arm.mode==mode && PC==0x400 && arm.reg[0]==1800);
+    CHECK((swi ? swi_entries : fpa_traps)==1812);
+}
 int main(void)
 {
     image=calloc(1,ROM_WINDOW);
@@ -115,6 +147,11 @@ int main(void)
             traps(modes[i],0,2560);
         }
     }
+    for (unsigned i=0;i<4;i++) for (int swi=0;swi<=1;swi++) {
+        vectors(modes[i],1,swi);
+        vectors(modes[i],0,swi);
+    }
+    puts("PASS: 7200 FPA and 7200 SWI entries with changing vectors at all slice boundaries");
     // Alternate 26-bit IRQ and SVC banks. In 32-bit mode TEQP can
     // restore SPSR. The register and immediate encodings share no cell.
     image[256]=0xe10f1000; // MRS r1,CPSR

@@ -62,7 +62,7 @@ struct mapping {
 // selects a candidate. The tag always checks the full VA and privilege.
 // The A32 emitter uses the same data hash, mask and row pitch.
 enum { RPC_GRANTS = 256 };
-extern struct mapping mappings[3][RPC_GRANTS];
+extern struct mapping (*mappings)[RPC_GRANTS];
 enum { RPC_TRACKED = 4 }; // writes to VRAM, active page tables or watched code
 
 static inline struct mapping *rpc_entry(uint32_t va, unsigned kind)

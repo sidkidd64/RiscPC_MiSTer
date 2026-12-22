@@ -123,31 +123,31 @@ def exercise(src, root):
     log.write_text(sample.replace('9.990','12.120') + sample + 'Desktop window ms=40000 steps=12')
     report = action('Result')
     assert '9.990 MIPS' in report and '82.1%' in report and '12.120' not in report
-    assert 'Unter 10 MIPS' in report
-    for ms,steps,passed in [(30000,299999999,False), (30000,300000000,True),
-                            (30001,300000000,False), (30001,300010000,True)]:
-        window=sample.replace('9.990','10.000').replace('30001',str(ms)).replace('299709990',str(steps))
+    assert 'Unter 15 MIPS' in report
+    for ms,steps,passed in [(30000,449999999,False), (30000,450000000,True),
+                            (30001,450000000,False), (30001,450015000,True)]:
+        window=sample.replace('9.990','15.000').replace('30001',str(ms)).replace('299709990',str(steps))
         log.write_text(window + sample.replace('30001','29999') + sample.replace('299709990','?')
                        + sample.replace('640x480/8','320x256/8') + sample[:-6])
         report=action('Result')
-        assert '10.000 MIPS' in report and ('10 MIPS erreicht' in report)==passed
-        assert ('Unter 10 MIPS' in report)!=passed
+        assert '15.000 MIPS' in report and ('15 MIPS erreicht' in report)==passed
+        assert ('Unter 15 MIPS' in report)!=passed
     print('PASS: desktop goal from guest instructions and elapsed time before rounding')
     silent = sample.replace('input=7','input=0')
     log.write_text(silent.replace('9.990','8.204') + silent +
-                   silent.replace('9.990','10.200').replace('299709990','306010200') +
+                   silent.replace('9.990','15.200').replace('299709990','456015200') +
                    sample.replace('9.990','7.040'))
     report=action('Result')
     assert '8.204' not in report and 'Ohne Eingaben' in report
-    assert report.index('7.040') < report.index('10.200') < report.index('9.990')
-    assert '10.200 MIPS  10 MIPS erreicht' in report and '9.990 MIPS  Unter 10 MIPS' in report
+    assert report.index('7.040') < report.index('15.200') < report.index('9.990')
+    assert '15.200 MIPS  15 MIPS erreicht' in report and '9.990 MIPS  Unter 15 MIPS' in report
     print('PASS: last two input-free samples survive shutdown activity')
-    header='RiscPC v0.0.55 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI\n'
-    idle=silent.replace('polls=4','polls=0').replace('9.990','10.000').replace('299709990','300010000')
-    for delta,goal in [(-1,'Unter 10 MIPS'),(0,'10 MIPS erreicht')]:
-        log.write_text(header + 2*idle + idle.replace('300010000',str(300010000+delta)) + sample)
+    header='RiscPC v0.0.56 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI\n'
+    idle=silent.replace('polls=4','polls=0').replace('9.990','15.000').replace('299709990','450015000')
+    for delta,goal in [(-1,'Unter 15 MIPS'),(0,'15 MIPS erreicht')]:
+        log.write_text(header + 2*idle + idle.replace('450015000',str(450015000+delta)) + sample)
         report=action('Result')
-        assert 'v0.0.55 SA-110 128 MiB' in report and 'im Mittel 10.000 MIPS' in report
+        assert 'v0.0.56 SA-110 128 MiB' in report and 'im Mittel 15.000 MIPS' in report
         assert 'Desktop-Ziel  '+goal in report
     for gap in [header,silent,sample]:
         log.write_text(header+2*idle+gap+idle)
@@ -157,7 +157,7 @@ def exercise(src, root):
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.55    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.56    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:

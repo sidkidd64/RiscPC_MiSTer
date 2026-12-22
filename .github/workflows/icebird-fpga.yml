@@ -1,4 +1,4 @@
-name: RiscPC v0.0.55 Icebird, StrongARM desktop recompiler
+name: RiscPC v0.0.56 Icebird, SA-110 memory, arithmetic and FPA traps
 on:
   push:
     paths:
@@ -54,7 +54,7 @@ jobs:
           mkdir dist
           (cd build && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > rtl-inputs
           cp -R build dist/source
-          sed -n '/^## v0.0.55 /,/^## v0.0.54 /{ /^## v0.0.54 /!p; }' README.md > dist/START.md
+          sed -n '/^## v0.0.56 /,/^## v0.0.55 /{ /^## v0.0.55 /!p; }' README.md > dist/START.md
           test -s dist/START.md
           cp fpga/{card.py,icebird.hex,test_audio.sv,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/{icebird-fpga,icebird-media}.yml dist/source/
@@ -122,7 +122,7 @@ jobs:
       - name: Compare SA-110 state, timer IRQs and delayed sound banks against references
         working-directory: desktop
         run: |
-          for test in test_blocks test_cache test_loop test_chain test_diff test_irq test_sd0 test_scan test_mix test_watch test_banks test_stm test_models test_ram test_dispatch test_leaf; do
+          for test in test_blocks test_cache test_loop test_chain test_diff test_irq test_sd0 test_scan test_mix test_watch test_banks test_stm test_models test_ram test_dispatch test_leaf test_filter test_product; do
             arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing \
               -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             qemu-arm -cpu cortex-a9 "./$test"
@@ -240,14 +240,14 @@ jobs:
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.55-DE10-Nano
+          name: RiscPC-v0.0.56-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.55-reports
+          name: RiscPC-v0.0.56-reports
           path: |
             compile.log
             build/frame.rgb565

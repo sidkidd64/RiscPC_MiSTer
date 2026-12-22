@@ -349,19 +349,24 @@ static unsigned long long ram_zero32;
 // ARM small pages can assign a different AP to every 1 KiB quarter.
 // Tag successful translations by access type and privilege. Cache a pointer
 // into the current backing store, never an opcode or a device register.
-struct mapping mappings[3][RPC_GRANTS] __attribute__((aligned(8)));
+// User and privileged handlers frequently touch the very same VA.
+// Keep their successful translations in separate banks. Neither a
+// permission change nor a code watch may leave a stale grant in either.
+static struct mapping grants[2][3][RPC_GRANTS] __attribute__((aligned(8)));
+struct mapping (*mappings)[RPC_GRANTS] = grants[0];
 // Physical addresses are only needed on the slow path. Keep each
 // interpreter entry to a tag and a pointer (8 bytes on Cortex-A9).
-static uint32_t mapped_pa[3][RPC_GRANTS];
+static uint32_t mapped_pa[2][3][RPC_GRANTS];
 static uint8_t table_used[(RPC_RAM_MAX + 2*MIB) / 1024];
 static struct rpc_watch *watched[RPC_RAM_MAX / 1024];
 static int watch_ram;
 
 static void revoke_writes(uint32_t pa)
 {
-    for (unsigned i=0;i<RPC_GRANTS;i++)
-        if (mapped_pa[2][i]==(pa&~1023u))
-            mappings[2][i].tag |= RPC_TRACKED;
+    for (unsigned bank=0;bank<2;bank++)
+        for (unsigned i=0;i<RPC_GRANTS;i++)
+            if (mapped_pa[bank][2][i]==(pa&~1023u))
+                grants[bank][2][i].tag |= RPC_TRACKED;
 }
 
 // Arm only after loading a guest. Synthetic setups which modify RAM from
@@ -386,7 +391,7 @@ void rpc_watch_code(struct rpc_watch *w,const uint32_t *base,const uint32_t **tr
 static void invalidate_mappings(void)
 {
     pccache = UINT32_MAX;
-    memset(mappings, 0, sizeof mappings);
+    memset(grants, 0, sizeof grants);
 }
 
 // Only writable, physically backed pages. All eight VRAM aliases share a tag.
@@ -403,7 +408,7 @@ static inline uint32_t rpc_vram_grant(uint32_t addr)
 {
     struct mapping *m=rpc_entry(addr,2);
     if (m->tag!=(rpc_tag(addr)|RPC_TRACKED) || rpc_batch.reference) return 0;
-    uint32_t pa=mapped_pa[2][m-mappings[2]];
+    uint32_t pa=mapped_pa[memmode][2][m-mappings[2]];
     if (pa-VRAM>=16*MIB || table_used[backing_page(pa)]) return 0;
     return pa|(addr&1023);
 }
@@ -1885,7 +1890,7 @@ static uint32_t physical(uint32_t va, unsigned kind)
 static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
 {
     struct mapping *m = rpc_entry(va, kind);
-    uint32_t *saved = &mapped_pa[kind][m - mappings[kind]];
+    uint32_t *saved = &mapped_pa[memmode][kind][m - mappings[kind]];
     uint32_t tag = rpc_tag(va);
     if ((m->tag & ~RPC_TRACKED) != tag) {
         uint32_t addr = physical(va, kind);
@@ -2342,7 +2347,10 @@ void mem_set_privilege(int priv)
 {
 #ifdef ICEBIRD_HDMI
     priv = !!priv; // privilege occupies exactly bit zero in each MMU tag
-    if (priv != memmode) pccache = UINT32_MAX;
+    if (priv != memmode) {
+        pccache = UINT32_MAX;
+        mappings = grants[priv];
+    }
 #endif
     memmode = priv;
 }
@@ -2936,7 +2944,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.55 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.56 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2965,7 +2973,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.55 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.56 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

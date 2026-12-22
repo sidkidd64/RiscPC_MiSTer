@@ -61,8 +61,9 @@ static const uint32_t hazards[] = {
     0xeaffffe7  // B word 0
 };
 
-static unsigned mix_trial(unsigned mode, unsigned stress, unsigned reference)
+static unsigned mix_trial(unsigned mode, unsigned variant, unsigned reference)
 {
+    unsigned stress=variant==1;
     uint32_t base=(mode&16) ? 0x82100000u : 0x02100000u;
     uint32_t *out=main_ram+(MIB+SINK)/4;
     for (unsigned i=0;i<2*FRAMES;i++) out[i]=0x1234567u*(i+3);
@@ -78,7 +79,7 @@ static unsigned mix_trial(unsigned mode, unsigned stress, unsigned reference)
     arm.reg[5]=arm.reg[12]=base+SINK;
     arm.reg[9]=FRAMES;
     arm.reg[10]=base+SOURCE;
-    arm.reg[15]=base+8+stress*128;
+    arm.reg[15]=base+8+variant*128;
     arm.reg[cpsr]|=0x30000000u | (mode&16 ? 0xc0 : 0x0c000000) | mode;
     rpc_batch.reference=reference;
     unsigned native=rpc_batch.translated, guards=rpc_batch.guards;
@@ -88,7 +89,7 @@ static unsigned mix_trial(unsigned mode, unsigned stress, unsigned reference)
             for (unsigned k=0;k<4;k++) rpc_entry(base+SOURCE-2048+1024*k,1)->tag=0;
         unsigned long long before=steps;
         if (arm_exec()!=200 || steps!=before+200 || arm.mode!=mode || arm.event)
-            fatal("Mixer boundary mode=%x stress=%u slice=%u\n",mode,stress,j);
+            fatal("Mixer boundary mode=%x variant=%u slice=%u\n",mode,variant,j);
         struct mix_state *want=expected_mix+j;
         if (reference) {
             want->pc=current;
@@ -98,8 +99,8 @@ static unsigned mix_trial(unsigned mode, unsigned stress, unsigned reference)
         } else if (current!=want->pc || last_op!=want->op ||
                    memcmp(want->regs,arm.reg,sizeof want->regs) ||
                    memcmp(want->output,out,sizeof want->output))
-            fatal("Mixer mismatch mode=%x stress=%u slice=%u pc=%08x expected=%08x\n",
-                  mode,stress,j,current,want->pc);
+            fatal("Mixer mismatch mode=%x variant=%u slice=%u pc=%08x expected=%08x\n",
+                  mode,variant,j,current,want->pc);
     }
     if (!stress && arm.reg[11]!=SLICES*200/(FRAMES*10+4)) fatal("Mixer did not advance\n");
     native=rpc_batch.translated-native;
@@ -107,7 +108,7 @@ static unsigned mix_trial(unsigned mode, unsigned stress, unsigned reference)
     if (reference && native) fatal("Scalar reference translated\n");
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
     if (!reference && ((!stress && native<SLICES*190) || (stress && (!native || !guards))))
-        fatal("Mixer coverage mode=%x stress=%u native=%u guards=%u\n",mode,stress,native,guards);
+        fatal("Mixer coverage mode=%x variant=%u native=%u guards=%u\n",mode,variant,native,guards);
 #endif
     return native;
 }
@@ -129,6 +130,18 @@ int main(void)
     uint32_t *ram=main_ram+MIB/4;
     memcpy(ram,stereo,sizeof stereo);
     memcpy(ram+128/4,hazards,sizeof hazards);
+    // Same channel arithmetic, but each pair of output stores now
+    // encloses an MLA and a phase update or a flag-setting subtract.
+    uint32_t *split=ram+256/4;
+    memcpy(split,stereo,sizeof stereo);
+    split[5]=stereo[7];   // STR left
+    split[6]=stereo[5];   // MLA right
+    split[7]=stereo[6];   // ADD phase
+    split[14]=stereo[15]; // ADD phase
+    split[15]=stereo[16]; // STR left
+    split[16]=stereo[14]; // MLA right
+    split[17]=stereo[18]; // SUBS count
+    split[18]=stereo[17]; // STR right
     for (unsigned i=0;i<1024;i++) ram[(SOURCE-2048)/4+i]=0x80007fffu*(i+1);
     for (unsigned i=0;i<3;i++) translations[i]=6;
     cp15_write(0xee020f10,RAM);
@@ -139,13 +152,13 @@ int main(void)
     const unsigned modes[]={USER,SUPERVISOR,0x10|USER,0x10|SUPERVISOR};
     unsigned native=0;
     for (unsigned i=0;i<4;i++)
-        for (unsigned stress=0;stress<2;stress++) {
-            mix_trial(modes[i],stress,1);
-            unsigned count=mix_trial(modes[i],stress,0);
-            if (!stress) native+=count;
+        for (unsigned variant=0;variant<3;variant++) {
+            mix_trial(modes[i],variant,1);
+            unsigned count=mix_trial(modes[i],variant,0);
+            if (variant!=1) native+=count;
         }
     printf("PASS: %u paired slices, signed stereo, unaligned pairs and read misses, stereo native=%u/%u\n",
-           8*SLICES,native,4*SLICES*200);
+           12*SLICES,native,8*SLICES*200);
     free(image); free(main_ram); free(video);
     return 0;
 }

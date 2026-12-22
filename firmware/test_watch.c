@@ -108,6 +108,13 @@ int main(void)
     watch_ram=1;
     rpc_write32(CODE,42); rpc_write32(ALIAS+4,43);
     CHECK(rpc_scalar(CODE,2) && rpc_scalar(ALIAS,2));
+    mem_set_privilege(0);
+    CHECK(!rpc_scalar(CODE,2) && !rpc_scalar(ALIAS,2));
+    rpc_write32(CODE,42); rpc_write32(ALIAS+4,43);
+    CHECK(rpc_scalar(CODE,2) && rpc_scalar(ALIAS,2));
+    CHECK(rpc_read32(CODE)==42);
+    mem_set_privilege(1);
+    CHECK(rpc_scalar(CODE,2) && rpc_scalar(ALIAS,2));
     run_page(CODE,1,32);
     run_page(ALIAS,1,32);
     // The local B pair may now form one trace. Keep the one-word
@@ -123,6 +130,9 @@ int main(void)
     CHECK(rpc_batch.watches>=4 && rpc_batch.chains>=2000);
     CHECK(!rpc_scalar(CODE,2) && !rpc_scalar(ALIAS,2));
     CHECK(!rpc_multiple(0xe8820003,ALIAS+ENTRY,0));
+    mem_set_privilege(0);
+    CHECK(!rpc_scalar(CODE,2) && !rpc_scalar(ALIAS,2));
+    mem_set_privilege(1);
 #endif
     // A fresh data alias must be tracked too, even with no previous grant.
     rpc_write8(OTHER+ENTRY,3);
@@ -138,7 +148,13 @@ int main(void)
     run_page(ALIAS,5,32);
     run_page(CODE,5,32);
     // Same VA, different backing. Previously linked code must leave.
+    mem_set_privilege(0);
+    CHECK(rpc_read32(CODE+ENTRY)==0xe2800005 && rpc_scalar(CODE,1));
+    mem_set_privilege(1);
     rpc_write32(RAM+(CODE>>20)*4,RAM_B|0xc02);
+    mem_set_privilege(0);
+    CHECK(!rpc_scalar(CODE,1) && rpc_read32(CODE+ENTRY)==0xe2800002);
+    mem_set_privilege(1);
     run_page(CODE,2,32);
     run_page(ALIAS,5,32);
     rpc_write8(ALIAS+ENTRY,6);

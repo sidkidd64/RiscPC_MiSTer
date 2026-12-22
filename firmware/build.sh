@@ -37,6 +37,7 @@ if [ "$live" = 1 ]; then
     # hook knows the exact batch size, so fail closed on an upstream change.
     grep -Fq 'for (linecyc = 0; linecyc < 200; linecyc++)' src/arm.c
     sed -e '/^#include "arm_common.h"/a #include "rpc_cpu.h"\n#include "rpc_banks.h"' \
+        -e '/debugger_exception_hook(mmode, address, arm.reg\[15\]);/a\        if (rpc_enter_exception(mmode,address,diff)) return;' \
         -e '/uint32_t c, om = arm.mode;/a\        if (rpc_swap_banks(om,m)) goto rpc_psr;' \
         -e '/^void updatemode_at(/,/^}/s/^        if (ARM_MODE_32(arm.mode)) {/rpc_psr: if (ARM_MODE_32(arm.mode)) {/' \
         -e '/^static const uint32_t \*pccache2;/a #include "rpc_burst47.h"\n#include "rpc_native.h"\n#include "rpc_burst.h"' \
@@ -52,6 +53,7 @@ if [ "$live" = 1 ]; then
         -e 's/pccache2 = getpccache(PC);/pccache2 = rpc_fetch_page(PC);/' \
         -e 's/opcode = pccache2\[PC >> 2\];/opcode = pccache2[(PC >> 2) \& 255u];/' src/arm.c > fetch.c
     grep -Fq 'if (__builtin_expect(arm.arch_v4, 1)) {' fetch.c
+    test "$(grep -Fc 'rpc_enter_exception(mmode,address,diff)' fetch.c)" = 1
     test "$(grep -c '^rpc_psr:' fetch.c)" = 1
     test "$(grep -Fc 'rpc_swap_banks(om,m)' fetch.c)" = 1
     grep -Fq 'rpc_instruction(PC, opcode, linecyc);' fetch.c
