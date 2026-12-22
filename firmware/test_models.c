@@ -34,7 +34,8 @@ static void trial(const char *name, uint32_t id, uint32_t ctrl)
     main_ram[va>>20]=0xc02;
     cp15_write(0xee020f10,RAM);
     cp15_write(0xee030f10,1);
-    cp15_write(0xee010f10,0x71);
+    cp15_write(0xee010f10,id==0x41007100 ? 0x67d : 0x71);
+    if (id==0x41007100) CHECK(sysreg[1]==0x67d);
     for (unsigned reg=5;reg<=6;reg++) {
         sysreg[reg]=0x1234;
         CHECK(mem_read32(va)==image[0] && rpc_entry(va,1)->tag);

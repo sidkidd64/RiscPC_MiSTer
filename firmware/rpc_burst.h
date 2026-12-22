@@ -68,12 +68,17 @@ dispatch:
     if (!rpc_batch.no_native && arm.stm_writeback_at_end && limit-cycle>=2) {
         arm.reg[15] = r15;
         unsigned next = rpc_native(cycle);
+        // The native dispatcher has already committed R15 and the final
+        // fetch. Avoid repeating that work in the decoder on a full slice.
+        if (next == limit) {
+            rpc_batch.accelerated += next-start;
+            return next;
+        }
         if (next != cycle) {
             cycle = next;
             r15 = arm.reg[15];
             lastpc = rpc_batch.fetch_pc;
             last = rpc_batch.fetch_op;
-            if (cycle == limit) goto stop;
         }
     }
 #endif
@@ -261,6 +266,28 @@ restore_psr:
     mask = arm.r15_mask;
     r15 = arm.reg[15];
     JUMP();
+read_psr:
+    // RPCEmu also refreshes the 26-bit CPSR shadow on MRS Rd,CPSR.
+    if (opcode & (1u<<22)) {
+        arm.reg[15] = r15;
+        arm.reg[RD] = arm_read_spsr();
+    } else {
+        if (!ARM_MODE_32(arm.mode))
+            arm.reg[16] = (r15 & 0xf0000003u) | ((r15 >> 20) & 0xc0);
+        arm.reg[RD] = arm.reg[16];
+    }
+    FINISH();
+teqp:
+    // Legacy PSR updates can change register banks and fetch privilege.
+    // Re-enter through the new mode, exactly as with a MOVS pc return.
+    arm.reg[15] = r15;
+    rpc_instruction(pc,opcode,cycle);
+    rhs = opcode & (1u<<25) ? cell->arg :
+          opcode & 0xff0 ? shift4(opcode) : arm.reg[RM];
+    arm_compare_rd15(opcode, GETADDR(RN) ^ rhs);
+    mask = arm.r15_mask;
+    r15 = arm.reg[15];
+    JUMP();
 
     // Retain the remaining v47 operations. Uncommon PSR, device,
     // privilege and shifted forms leave the burst without side effects.
@@ -285,7 +312,15 @@ memory: {
             else *p = arm.reg[RD];
         }
         if (mode != 0x01000000) arm.reg[RN] = wb;
-        if (load) arm.reg[RD] = d;
+        if (load) {
+            // A vector or jump table can branch through an ordinary data
+            // grant. Use the live, rotated word and keep the 26-bit PSR.
+            if (RD == 15) {
+                r15 = ((d + 4) & mask) | (r15 & ~mask);
+                JUMP();
+            }
+            arm.reg[RD] = d;
+        }
         FINISH();
     }
 
@@ -390,8 +425,16 @@ decode: {
         if ((opcode & 0x0ffffff0) == 0x01a0f000 && RM != 15) { handler = &&movpc; break; }
         if ((opcode & 0x0ffffff0) == 0x01b0f000 && RM != 15) { handler = &&restore_psr; break; }
         if (!(opcode & (1u<<25)) && (opcode & 0x90)==0x90) break;
+        if (RD != 15 && (opcode & 0x0fbf0fff) == 0x010f0000) {
+            handler = &&read_psr;
+            break;
+        }
         handler = &&alu_other;
         if (opcode & (1u<<25)) cell->arg = arm_imm(opcode);
+        if (RD == 15 && (opcode & 0x01f00000) == 0x01300000) {
+            handler = &&teqp;
+            break;
+        }
         if (RN == 15 || RD == 15) break;
         unsigned op = (opcode>>21)&15;
         if (opcode & (1u<<25)) {
@@ -406,9 +449,13 @@ decode: {
         break;
     }
     case 2: case 3:
-        if ((opcode & 0x01200000) == 0x00200000 || RD == 15 ||
+        if ((opcode & 0x01200000) == 0x00200000 ||
             (RN == 15 && (opcode & 0x01200000) != 0x01000000)) break;
         if ((opcode & (1u<<25)) && ((opcode & 0x10) || RM == 15)) break;
+        if (RD == 15) {
+            if ((opcode & 0x00500000) == 0x00100000) handler = &&memory;
+            break;
+        }
         handler = &&memory;
         if (!(opcode & (1u<<25)) && (opcode & 0x01200000) == 0x01000000 && RN != 15) {
             cell->arg = (opcode&4095)*((opcode&(1u<<23))?1u:-1u);

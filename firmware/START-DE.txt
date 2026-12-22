@@ -1,4 +1,4 @@
-RiscPC v0.0.54 für den MiSTer DE10-Nano
+RiscPC v0.0.55 für den MiSTer DE10-Nano
 Icebird Edition
 
 UPDATE UND START OHNE SSH
@@ -18,7 +18,7 @@ UPDATE UND START OHNE SSH
 
    Die FPGA-Datei aus v0.0.50 kann bleiben. Beim kleinen Update
    entfallen RiscPC.rbf und Setup. Auf der Startkarte steht weiterhin
-   V0.0.50. Im aktuellen RiscPC.log meldet sich der ARM-Teil als v0.0.54.
+   V0.0.50. Im aktuellen RiscPC.log meldet sich der ARM-Teil als v0.0.55.
    Die Scripts mit dem bestehenden Ordner zusammenführen. Namen und
    Zeilenenden beibehalten. ROM und Platten unter games/RiscPC lassen.
    Vorhandene Installationen ab 0.0.46 brauchen kein neues Image.
@@ -70,6 +70,7 @@ RiscPC-700.log oder RiscPC-256.log.
 
 600 und 700 nutzen ohne eigenes ROM das bisherige RISCOS.ROM. Sie testen
 ARMv3 im Referenzinterpreter. Start und Bildaufbau können länger dauern.
+Die Korrektur aus v0.0.54a für das Steuerregister des ARM710 ist enthalten.
 Originale Taktung und komplette Modellunterschiede sind noch offen.
 
 Für RISC OS 3.70 bei 128 MiB bleiben. Für zwei 128-MiB-SIMMs ein passendes
@@ -121,8 +122,14 @@ TEMPO UND DEMOS TESTEN
 
 Mit RiscPC_Start starten. Nach !Boot den Desktop am besten 120 Sekunden
 in 640 × 480 mit 256 Farben stehen lassen. Herunterfahren und wie oben
-beenden. Vor dem nächsten Start unter Scripts → RiscPC_Result die letzte
-volle Messung ablesen. Ein zweiter Lauf mit bewegten Fenstern zeigt die
+beenden. Vor dem nächsten Start unter Scripts → RiscPC_Result die
+Auswertung ablesen. Entscheidend ist „3 ruhige Fenster im Mittel“.
+Dafür müssen drei volle 30-Sekunden-Fenster direkt aufeinanderfolgen,
+jeweils mit input=0 und polls=0. Der Test vergleicht die Summe der
+Gastbefehle mit der gesamten Messzeit. Die letzte vollständige Gruppe
+bleibt beim Herunterfahren sichtbar. Bei fehlender Gruppe den Desktop
+länger ruhen lassen. Das Ergebnis gilt für den im Log genannten Prozessor.
+Ein zweiter Lauf mit bewegten Fenstern zeigt die
 Leistung unter Last. 300 Millionen Befehle in 30 Sekunden sind 10 MIPS.
 
 Im Log steht jede Messung als Desktop window. Ein anderer Modus oder

@@ -1,9 +1,17 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.54. Read the current log without launching a core.
+# RiscPC v0.0.55. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
+    /^RiscPC v[0-9.]+[a-z]? .*RPCEmu / {
+        model = $2 " " $5
+        for (i=6; i<=NF; i++)
+            if ($i=="RAM" && $(i-1)=="MiB") model=model " " $(i-2) " MiB"
+        line = mean = quiet = older = ""
+        found = total = elapsed = 0
+        for (j=0; j<3; j++) instructions[j] = duration[j] = 0
+    }
     /^Desktop window / {
         polls = mips = native = fps = input = ms = steps = screen = ""
         for (i=3; i<=NF; i++) {
@@ -38,8 +46,10 @@ if [ -f "$log" ] && [ -r "$log" ]; then
                 found = total = elapsed = 0
                 for (j=0; j<3; j++) instructions[j] = duration[j] = 0
             }
-            if (found >= 3)
+            if (found >= 3) {
                 mean = sprintf("%.3f MIPS", total / elapsed / 1000)
+                goal = (total >= 10000*elapsed ? "10 MIPS erreicht" : "Unter 10 MIPS")
+            }
             if (input+0 == 0) {
                 older = quiet
                 quiet = mips " MIPS  " verdict
@@ -48,9 +58,13 @@ if [ -f "$log" ] && [ -r "$log" ]; then
     }
     END {
         print "RiscPC 640x480 256 Farben"
+        if (model) print model
+        if (mean) {
+            print "3 ruhige Fenster im Mittel " mean
+            print "Desktop-Ziel  " goal
+        } else print "Noch keine 3 ruhigen Fenster in Folge."
         if (line) {print "Letztes volles 30s-Fenster"; print line}
         else print "Noch keine 30s-Messung."
-        if (mean) print "3 ruhige Fenster im Mittel " mean
         if (quiet) {
             print "Ohne Eingaben (neueste zuerst)"
             print quiet

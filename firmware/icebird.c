@@ -349,7 +349,7 @@ static unsigned long long ram_zero32;
 // ARM small pages can assign a different AP to every 1 KiB quarter.
 // Tag successful translations by access type and privilege. Cache a pointer
 // into the current backing store, never an opcode or a device register.
-struct mapping mappings[3][RPC_GRANTS];
+struct mapping mappings[3][RPC_GRANTS] __attribute__((aligned(8)));
 // Physical addresses are only needed on the slow path. Keep each
 // interpreter entry to a tag and a pointer (8 bytes on Cortex-A9).
 static uint32_t mapped_pa[3][RPC_GRANTS];
@@ -2412,7 +2412,11 @@ void cp15_write(uint32_t op, uint32_t value)
         // separate instruction-cache bit and requires both 32-bit bits.
 #ifdef ICEBIRD_HDMI
         if (rpc_profile->cpu != CPUModel_SA110) {
-            if (value & ~0x37du) stop("unsupported ARMv3 CP15 control", value);
+            // ARM710 boot sets c1 bit 10. Retain the guest bit without
+            // inferring extra timing or cache behaviour. All other masks
+            // and the S/R page permission calculation stay unchanged.
+            unsigned allowed=rpc_profile->cpu==CPUModel_ARM710 ? 0x77du : 0x37du;
+            if (value & ~allowed) stop("unsupported ARMv3 CP15 control", value);
         } else
 #endif
         if ((value & 0x70) != 0x70 || (value & ~0x137du))
@@ -2932,7 +2936,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.54 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.55 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2961,7 +2965,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.54 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.55 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

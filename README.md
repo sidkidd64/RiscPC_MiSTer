@@ -4,6 +4,24 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.55 — StrongARM desktop recompiler
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Update and measure
+
+After shutting down RISC OS and choosing **F12 → Stop desktop**, copy `riscpc-desktop`, `RiscPC.sh` and the contents of `Scripts/` to their existing locations. Keep the v0.0.50 FPGA, ROM and ADFS images. The colour title card still carries the FPGA version. The HPS startup line and RiscPC_Result show the software version. New installations can use the full Actions package and the setup instructions in START-DE.txt.
+
+Start **Scripts → RiscPC_Start** with the same boot disc, SA-110, 128 MiB plus 2 MiB VRAM and 640×480 in 256 colours. Wait at least two minutes after !Boot settles without touching the mouse or keyboard. Shut down and stop as above, then open **Scripts → RiscPC_Result** before launching another session. The desktop target uses the last complete group of three consecutive 30-second samples with zero input and zero Poll delta. Compare total guest instructions with 10,000 times total elapsed milliseconds before rounding. Boot peaks, HDMI rate and synthetic benchmark results cannot establish 10 desktop MIPS.
+
+### CPU changes
+
+* The A32 linker checks successor keys and backing stores together. Cross-page links still require a matching fetch permission. Memory guards, alias invalidation and precise exits remain active.
+* Same-page leaf calls can return directly to the caller while LR is known. Conditional returns can continue on a failed predicate. A failed SWI, coprocessor or status-return predicate also stays in the block. The taken case exits before the original instruction so the existing decoder can handle it.
+* PC-relative literal reads use a precomputed virtual offset and grant index. The current read permission, backing and data are checked at execution time. Aligned pairs in the register file use doubleword transfers.
+* The decoded path handles more jump tables and exception vectors, MRS and TEQP. New differential tests cover a 26-bit dispatch workload, branch joins, changed LR, data grant misses, register banks and unaligned literals. The optional test_dispatch --bench continuation checks 10 million steps against a reference digest.
+* The ARM710 profile includes the v0.0.54a c1 bit 10 fix. ARM610 and ARM710 still use their reference decoders. See the v0.0.54 profile table below for disc write behaviour and ROM selection. No changes to guest timers, audio, video or FPGA design.
+
 ## v0.0.54 — Cold-start CPU profiles and a second 128 MiB memory bank
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

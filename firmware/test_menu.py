@@ -142,11 +142,22 @@ def exercise(src, root):
     assert report.index('7.040') < report.index('10.200') < report.index('9.990')
     assert '10.200 MIPS  10 MIPS erreicht' in report and '9.990 MIPS  Unter 10 MIPS' in report
     print('PASS: last two input-free samples survive shutdown activity')
+    header='RiscPC v0.0.55 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI\n'
+    idle=silent.replace('polls=4','polls=0').replace('9.990','10.000').replace('299709990','300010000')
+    for delta,goal in [(-1,'Unter 10 MIPS'),(0,'10 MIPS erreicht')]:
+        log.write_text(header + 2*idle + idle.replace('300010000',str(300010000+delta)) + sample)
+        report=action('Result')
+        assert 'v0.0.55 SA-110 128 MiB' in report and 'im Mittel 10.000 MIPS' in report
+        assert 'Desktop-Ziel  '+goal in report
+    for gap in [header,silent,sample]:
+        log.write_text(header+2*idle+gap+idle)
+        assert 'im Mittel' not in action('Result')
+    print('PASS: three-window target uses exact counts, survives shutdown, resets across sessions')
     log.unlink()
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.54    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.55    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:

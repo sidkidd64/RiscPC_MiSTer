@@ -65,6 +65,24 @@ static void traps(unsigned mode,int ref,unsigned count)
     CHECK(arm.mode==mode && fpa_traps==count && arm.reg[0]==count && !watch_fpa);
     CHECK(arm.reg[13]==0x11110000 && arm.undef_reg[0]==RAM+0x1000);
 }
+static void status_loop(unsigned mode,int ref)
+{
+    rpc_batch.reference=ref;
+    arm_reset(CPUModel_SA110);
+    updatemode(mode);
+    arm.reg[15]=0x408 | (mode&16 ? 0 : (0x6c000000 | mode));
+    arm.reg[16]=0x600000c0 | mode;
+    arm.reg[4]=0x8c000003;
+    arm.spsr[SUPERVISOR]=0xa00000c0 | mode;
+    fpa_traps=0;
+    rpc_batch.trace=0;
+    unsigned before=rpc_batch.accelerated;
+    for (unsigned i=0;i<64;i++) {
+        CHECK(arm_exec()==200);
+        compare(i,ref);
+    }
+    if (!ref) CHECK(rpc_batch.accelerated-before>12000);
+}
 int main(void)
 {
     image=calloc(1,ROM_WINDOW);
@@ -85,6 +103,32 @@ int main(void)
     image[1]=0xe92d4002; // STMDB sp!,{r1,lr}
     image[2]=0xe8fd8002; // LDMIA sp!,{r1,pc}^
     for (unsigned i=0;i<4;i++) { traps(modes[i],1,2560); traps(modes[i],0,2560); }
-    puts("PASS: 484 bank transitions and 23040 FPA exceptions with MOVS/LDM returns vs reference");
+    // The guest uses a PC-relative LDR to follow the exception vector.
+    // Reuse the same decoder cell with two live targets and an unaligned
+    // literal. The vector itself executes in 32-bit undefined mode.
+    image[128]=image[129]=0xe1b0f00e; // MOVS pc,lr
+    for (unsigned j=0;j<2;j++) {
+        image[1]=0xe59ff39c+j; // LDR pc,[pc,#0x39c] or #0x39d
+        for (unsigned i=0;i<4;i++) {
+            image[0x3a8/4]=j ? 0x00020400 : 0x200;
+            traps(modes[i],1,2560);
+            traps(modes[i],0,2560);
+        }
+    }
+    // Alternate 26-bit IRQ and SVC banks. In 32-bit mode TEQP can
+    // restore SPSR. The register and immediate encodings share no cell.
+    image[256]=0xe10f1000; // MRS r1,CPSR
+    image[257]=0xe14f2000; // MRS r2,SPSR
+    image[258]=0xe33ff002; // TEQP pc,#2
+    image[259]=0xe10f3000; // MRS r3,CPSR
+    image[260]=0xe13ff004; // TEQP pc,r4
+    image[261]=0xe10f5000; // MRS r5,CPSR
+    image[262]=0xe59ff000; // LDR pc,[pc]
+    for (unsigned i=0;i<4;i++) {
+        image[264]=i<2 ? 0xa4000403 : 0x400; // keep the 26-bit PSR
+        status_loop(modes[i],1);
+        status_loop(modes[i],0);
+    }
+    puts("PASS: 484 bank transitions, 43520 FPA traps, LDR vectors and MRS/TEQP vs reference");
     free(main_ram);free(image);
 }

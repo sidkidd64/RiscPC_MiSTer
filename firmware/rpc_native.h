@@ -58,7 +58,7 @@ struct j_emit {
     uint32_t code[J_WORDS];
     unsigned at, psr, exits[3*J_MAX], nexit, apsr, forwarded;
     unsigned pending, flags, dirty, owner[10];
-    unsigned guard[3*J_MAX], guards;
+    unsigned guard[3*J_MAX], guards, guarded;
     uint32_t path[J_MAX];
     unsigned starts[J_MAX], skips[J_MAX], targets;
 };
@@ -80,6 +80,7 @@ static inline void j_leave(struct j_emit *e, unsigned cond)
 // memory access needs no prefix marker, and r10 stays live over the body.
 static inline void j_guard(struct j_emit *e,unsigned cond,unsigned n)
 {
+    e->guarded|=1u<<n;
     e->guard[e->guards++]=(n<<16)|e->at;
     je(e,(cond<<28)|0x0a000000);
 }
@@ -139,16 +140,20 @@ static inline void j_restore(struct j_emit *e)
 // if they came from a completely different virtual address.
 static void j_address(struct j_emit *e,unsigned load,unsigned byte,unsigned span,unsigned n)
 {
-    unsigned displ = load ? 0 : 2048;
     e->apsr=0;                // the grant check clobbers NZCV
     je(e,0xe1a08526);         // r8 = va >> 10
     je(e,0xe0289826);         // r9 = r8 ^ (va >> 16)
     je(e,0xe20990ff);         // AND r9,r9,#255
     je(e,0xe0829189);         // ADD r9,r2,r9,LSL #3
-    je(e,0xe599c000 | displ); // LDR r12,[r9,#displ]
-    je(e,0xe1838508);         // ORR r8,r3,r8,LSL #10
-    je(e,0xe5999004 | displ); // fetch base alongside tag, use only after match
-    je(e,0xe158000c);         // CMP r8,r12
+    if (load) {
+        je(e,0xe183c508);     // ORR r12,r3,r8,LSL #10
+        je(e,0xe1c980d0);     // LDRD r8,r9,[r9] (tag and base, no writeback)
+    } else {
+        je(e,0xe599c800);     // LDR r12,[r9,#2048]
+        je(e,0xe1838508);     // ORR r8,r3,r8,LSL #10
+        je(e,0xe5999804);     // LDR r9,[r9,#2052]
+    }
+    je(e,0xe158000c);         // CMP r8,r12 (equality only)
     j_guard(e,1,n);           // BNE
     if (!load) {
         je(e,0xe1590001);     // CMP r9,r1
@@ -264,16 +269,30 @@ static void j_commit(struct j_emit *e,unsigned replace_pc)
     memset(e->owner,0,sizeof e->owner);
     e->pending=0;
 }
-static int j_alu(struct j_emit *e,uint32_t opcode)
+static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
 {
     // The usual subroutine return does not need a register allocation
     // followed by a MOV to r8. Keep both +4 steps, including the precise
     // order of 26-bit wrapping relative to PSR insertion.
-    if ((opcode&0xfffffff0)==0xe1a0f000 && RM!=15) {
+    if ((opcode&0x0ffffff0)==0x01a0f000 && RM!=15 && (opcode>>28)!=15) {
+        unsigned cond=opcode>>28, skip=0;
+        if (cond!=14) {
+            j_restore(e);
+            skip=e->at;
+            je(e,((cond^1)<<28)|0x0a000000);
+        }
         if (e->forwarded!=RM+1) j_load(e,8,RM);
         j_pc(e);
+        if (cond!=14) {
+            // Return on the taken path. A failed predicate leaves r8
+            // and APSR untouched, so the fall-through can stay native.
+            je(e,0xe2844004);
+            je(e,0xe3a0c000 | (n+1));
+            j_leave(e,14);
+            j_patch(e,skip);
+        }
         je(e,0xe2844004);
-        return 1;
+        return cond==14;
     }
     unsigned group=(opcode>>25)&7, op=(opcode>>21)&15;
     unsigned s=(opcode>>20)&1, cond=opcode>>28, test=op>=8 && op<=11;
@@ -355,6 +374,30 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc)
         je(e,0xe1dc80f0); // LDRSH r8,[r12]
         j_store(e,RD,8);
         if (cond==14) e->forwarded=RD+1;
+    } else if (group==2 && RN==15 && pre && !update && s && (!byte || RD!=15)) {
+        // PC-relative literals have a fixed virtual address for this
+        // block key. Fold the hash and offset only. The live read grant
+        // (distinct from fetch), privilege and actual bytes can change.
+        uint32_t va=(pc+8)&(e->psr==4 ? 0x03fffffcu : 0xfffffffcu);
+        va+=up ? opcode&4095u : 0u-(opcode&4095u);
+        unsigned off=(rpc_entry(va,1)-mappings[1])*sizeof(struct mapping);
+        je(e,0xe592c000 | off);     // LDR r12,[r2,#tag]
+        je(e,0xe5929004 | off);     // LDR r9,[r2,#base]
+        j_li(e,8,va&~1023u);
+        je(e,0xe1838008);          // ORR r8,r3,r8
+        je(e,0xe158000c);          // CMP r8,r12
+        e->apsr=0;
+        j_guard(e,1,n);
+        if (byte) je(e,0xe5d98000 | (va&1023));
+        else {
+            je(e,0xe5998000 | (va&1020));
+            if (va&3) je(e,0xe1a08068 | ((va&3)<<10)); // ROR r8,r8,#8/16/24
+        }
+        if (RD==15) { j_pc(e); end=1; }
+        else {
+            j_store(e,RD,8);
+            if (cond==14) e->forwarded=RD+1;
+        }
     } else if (group==2 || group==3) {
         unsigned wb=!pre || update;
         if ((RN==15 && wb) || (RD==15 && (!s || byte)) ||
@@ -412,6 +455,19 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc)
             list &= list-1;
             unsigned b=__builtin_ctz(list);
             list &= list-1;
+            // Only pair adjacent aligned slots in the host register
+            // file. The guest transfer still uses the checked span.
+            if (b==a+1 && !((uintptr_t)&arm.reg[a]&7)) {
+                unsigned imm=((a&12)<<6) | ((a&3)<<2);
+                if (s) {
+                    je(e,0xe8bc0300);
+                    je(e,0xe1c080f0 | imm); // STRD r8,r9,[r0,#a*4]
+                } else {
+                    je(e,0xe1c080d0 | imm); // LDRD r8,r9,[r0,#a*4]
+                    je(e,0xe8ac0300);
+                }
+                continue;
+            }
             if (s) {
                 je(e,0xe8bc0300); // LDMIA r12!,{r8,r9}
                 j_store(e,a,8);
@@ -443,7 +499,8 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc)
         // An 8-bit immediate rotated right 30 encodes +/-255 words.
         int32_t delta=((int32_t)(opcode<<8)>>6)+4;
         unsigned loop=!pre && n && pc+delta+4==e->path[0];
-        unsigned split=!loop && cond!=14 && (n<12 || (!pre && (opcode&0xffffff)<4));
+        unsigned local=!pre && n+2+(opcode&0xffffff)<J_MAX;
+        unsigned split=!loop && cond!=14 && (n<12 || local);
         // A known displacement within a 64 MiB segment leaves all the
         // embedded PSR bits alone. Only wrapping 26-bit branches need BFI.
         unsigned wrap=e->psr==4 && ((pc+8)^(pc+8+delta))>>26;
@@ -481,7 +538,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc)
             // path. A taken branch leaves with the exact retired count.
             if (!folded) je(e,0xe2844004);
             unsigned to=n+2+(opcode&0xffffff);
-            if (!pre && (opcode&0xffffff)<4 && to<J_MAX) {
+            if (local) {
                 e->targets|=1u<<to;
                 e->skips[n]=e->at;
             }
@@ -490,7 +547,18 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc)
         } else end=1;
         if (cond==14 && folded) return end;
     } else return -1;
-    if (cond!=14) j_patch(e,skip);
+    if (cond!=14) {
+        // A conditional LDR/LDM into PC can fall through on a failed
+        // predicate just like a conditional MOV pc,Rm. Keep loop exits
+        // separate because their budget check changes host flags.
+        if (end && group>=2 && group<=4) {
+            je(e,0xe2844004);
+            je(e,0xe3a0c000 | (n+1));
+            j_leave(e,14);
+            end=0;
+        }
+        j_patch(e,skip);
+    }
     je(e,0xe2844004); // advance pipelined guest PC
     return end;
 }
@@ -502,13 +570,24 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
     const uint32_t *base=src-((pc>>2)&255);
     unsigned rom=rpc_rom_base && (uintptr_t)src-(uintptr_t)rpc_rom_base<rpc_rom_bytes;
     unsigned trace=0, n=0;
-    uint32_t cursor=pc;
+    uint32_t cursor=pc, link=0;
     // At most 64 words per operation (including a 16-register transfer).
     // Stay entirely within the current subpage or return to the decoder.
     while (n<J_MAX && (pc^cursor)<1024 && e.at<=J_BODY-80) {
         unsigned offset=(cursor>>2)&255;
         uint32_t opcode=base[offset];
+        // A straight-line leaf call can return within this same trace.
+        // Discard the known LR at any possible join or writer, including
+        // predicated writes, writeback, multiply, LDM and a second load.
+        // Only the address bits matter for MOV pc,lr without S. Never
+        // substitute across the 26-bit pipeline wrap at the end of a page.
+        if (e.targets&(1u<<n)) link=0;
+        if (link && opcode==0xe1a0f00e && offset<254)
+            opcode=0xea000000u | (((link-cursor-8)>>2)&0xffffff);
         unsigned group=(opcode>>25)&7;
+        if (group==5) {
+            if (opcode&(1u<<24)) link=(opcode>>28)==14 && offset<253 ? cursor+4 : 0;
+        } else if (RN==14 || RD==14 || (group==4 && (opcode&0x4000))) link=0;
         unsigned alu=group==1 || (!group && (opcode&0x90)!=0x90);
         // PC reads and 26-bit carry into status must observe every step.
         if (!alu || RD==15 || RN==15 || (!group && RM==15) ||
@@ -529,12 +608,27 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
         // Never elide the entry point of a possible forward branch.
         if (n+1<J_MAX && offset<255 && !(e.targets&(1u<<(n+1))) &&
             j_word_pair(&e,opcode,base[offset+1],n)) {
+            if (((base[offset+1]>>12)&15)==14) link=0;
             e.path[n+1]=cursor+4;
             n+=2;
             cursor+=8;
             continue;
         }
-        int result=alu ? j_alu(&e,opcode) : j_one(&e,opcode,n,cursor);
+        // SWIs, coprocessor operations and PSR returns must still enter
+        // the full decoder on the taken path. A failed predicate retires
+        // without changing anything except PC. The prefix is committed
+        // above, including the flags needed to evaluate this predicate.
+        unsigned cond=opcode>>28;
+        if (cond<14 && (group>=6 || (group==4 && (opcode&(1u<<22))) ||
+                        (alu && RD==15 && (opcode&(1u<<20))))) {
+            j_restore(&e);
+            j_guard(&e,cond,n);
+            je(&e,0xe2844004);
+            ++n;
+            cursor+=4;
+            continue;
+        }
+        int result=alu ? j_alu(&e,opcode,n) : j_one(&e,opcode,n,cursor);
         if (result<0) { e.at=at; break; }
         ++n;
         if (!result) { cursor+=4; continue; }
@@ -582,9 +676,7 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
         if (!at) continue;
         unsigned d=(base[(e.path[i]>>2)&255]&0xffffff)+1, target=i+1+d;
         if (target>=n || e.path[target]!=e.path[i]+4*(d+1)) continue;
-        uint32_t op=base[(e.path[target]>>2)&255];
-        unsigned group=(op>>25)&7;
-        if ((group>1 && group!=5) || j_signed_half(op)) continue;
+        if (e.guarded & (1u<<target)) continue;
         e.code[at]=0xe28bb000 | d; // ADD r11,r11,#skipped
         e.code[at+1]=0xea000000 | ((e.starts[target]-at-3)&0xffffff);
     }
@@ -676,17 +768,16 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "str r8,[sp]\n"
         "str r7,[sp,#4]\n"
         "ldr r8,[sp,#52]\n"
-        "add r10,r8,r6,lsl #4\n"
+        "add r9,r8,r6,lsl #4\n"
+        "ldrh r12,[r9,#10]\n"
+        "ldr r10,[sp,#56]\n"
         "b 1f\n"
         "4:\n"
-        "stm sp,{r11,r12}\n"       // guard on next first instruction
         "add r11,r11,#256\n"
         "bfi r11,r6,#16,#16\n"
-        "mov r10,r9\n"             // preserve descriptor across BLX
         "1:\n"                     // validated tag, backing and budget
-        "ldrh r8,[r10,#10]\n"
-        "ldr r9,[sp,#56]\n"
-        "add r8,r9,r8,lsl #7\n"
+        "add r8,r10,r12,lsl #7\n"
+        "mov r10,r9\n"             // preserve descriptor across BLX
         "blx r8\n"
         "cmp r12,#128\n"
         "bhs 6f\n"
@@ -697,44 +788,46 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "sub r7,r4,r9\n"
         "add r9,lr,r6,lsl #4\n"
         "and r7,r7,r8\n"
-        "ldr r8,[r9]\n"
-        "uxtb lr,r11\n"
+        // Save the completed predecessor once. Its prefix is needed only
+        // on exit or a prefix-zero guard, freeing r12 for the page test.
+        "stm sp,{r11,r12}\n"
+        "ldr r12,[r10]\n"           // previous key, already granted
+        "ldmia r9,{r8,lr}\n"        // successor key and trusted backing
+        "eor r12,r12,r7\n"
         "cmp r8,r7\n"
         "bne 5f\n"
-        "9:\n"
-        "ldrb r8,[r9,#12]\n"
-        "ldr r10,[r10]\n"           // previous key, already granted
-        "cmp r8,#1\n"               // zero on eviction
-        "cmphs lr,r8\n"
-        "blo 8f\n"
-        "eor r10,r10,r7\n"
+        "9:\n"                     // both hints and set matches
         // Within a chain the CPU cannot change permissions or a mapping.
-        // On the same VA page r1 is the exact current fetch grant. Check
-        // backing identity even then, e.g. after a prior remap.
-        "cmp r10,#1024\n"
-        "bhs 10f\n"
-        "11:\n"
-        "ldr r10,[r9,#4]\n"
-        "cmp r10,r1\n"
-        "beq 4b\n"
-        "b 2f\n"
-        "10:\n"
+        // On the same VA page r1 is the exact current fetch grant. On
+        // other pages verify the full tag before using the backing.
+        "cmp r12,#1024\n"
+        "blo 16f\n"
         "ldrb r10,[r9,#13]\n"
         "sub r1,r2,#2048\n"         // fetch table precedes read grants
-        "mov lr,r7,lsr #10\n"
+        "bfi r8,r3,#0,#10\n"        // replace page offset with permission tag
         "add r1,r1,r10,lsl #3\n"
-        "orr lr,r3,lr,lsl #10\n"
         "ldr r10,[r1]\n"
         "ldr r1,[r1,#4]\n"
-        "cmp lr,r10\n"
-        "beq 11b\n"
+        "cmp r8,r10\n"
+        "bne 8f\n"
+        "16:\n"
+        "cmp lr,r1\n"
+        "bne 2f\n"
+        "11:\n"
+        "ldrb r8,[r9,#12]\n"
+        "ldrh r12,[r9,#10]\n"
+        "uxtb lr,r11\n"
+        "ldr r10,[sp,#56]\n"
+        "cmp r8,#1\n"               // zero on eviction
+        "cmphs lr,r8\n"
+        "bhs 4b\n"
         "b 8f\n"
         "5:\n"                     // second successor uses identical checks
         "ldrh r6,[r10,#14]\n"
         "ldr r8,[sp,#52]\n"
         "bic r6,r6,#0x8000\n"
         "add r9,r8,r6,lsl #4\n"
-        "ldr r8,[r9]\n"
+        "ldmia r9,{r8,lr}\n"
         "cmp r7,r8\n"
         "beq 9b\n"
         // A shared return or dispatch table often has more than two
@@ -772,11 +865,19 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "mov r6,r6,lsr #4\n"
         "strh r8,[r10,#14]\n"
         "strh r6,[r10,#8]\n"
-        "uxtb lr,r11\n"
+        "ldr lr,[r9,#4]\n"
+        "mov r8,r7\n"               // restore key after rotating hints
         "b 9b\n"
         "2:\n"
-        "cmp r10,#0\n"             // nonzero mismatch = remapped page
+        "cmp lr,#0\n"              // nonzero mismatch = remapped page
         "bne 8f\n"
+        // Snapshot comparison reads the candidate words. Check count and
+        // remaining budget first, including entries revoked on eviction.
+        "ldrb r8,[r9,#12]\n"
+        "uxtb lr,r11\n"
+        "cmp r8,#1\n"
+        "cmphs lr,r8\n"
+        "blo 8f\n"
         "ldrh r10,[r9,#14]\n"
         "tst r10,#0x8000\n"        // revoked trace, no linear snapshot
         "bne 8f\n"
@@ -807,12 +908,17 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "ldr r6,[sp,#8]\n"
         "ldr r8,[sp,#52]\n"
         "add r9,r8,r6,lsl #4\n"
+        "ldrh r12,[r9,#10]\n"
+        "ldr r10,[sp,#56]\n"
         "b 4b\n"
+        "8:\n"
+        "ldr r12,[sp,#4]\n"
+        "b 15f\n"
         "6:\n"
         "beq 7f\n"                 // guard after a non-empty prefix
         "add r11,r11,#128\n"
         "sub r11,r11,r12\n"
-        "b 8f\n"
+        "b 15f\n"
         "7:\n"
         "ldr r7,[sp]\n"
         "eor r8,r7,r11\n"
@@ -820,7 +926,7 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "ldreq r12,[sp,#4]\n"
         "addeq r11,r7,#256\n"
         "orreq r12,r12,#128\n"
-        "8:\n"
+        "15:\n"
         "str r4,[r0,#60]\n"
         "str r5,[r0,#64]\n"
         "mov r0,r11\n"
