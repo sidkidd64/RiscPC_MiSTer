@@ -19,6 +19,62 @@ static void run_page(unsigned va, unsigned delta, unsigned repeats)
         CHECK(PC==va+ENTRY && current==va+LAST && last_op==0xeaffffbf);
     }
 }
+// A conditional skip over BL must not rejoin the callee by logical index.
+// Enter from another fetch grant. After warming up, patch only the remote
+// target through an alias, keeping the prefix and all its opcodes intact.
+static void trace_alias(unsigned mode)
+{
+    const uint32_t program[]={
+        0xe2800001, // ADD r0,r0,#1
+        0xe3100001, // TST r0,#1
+        0x0a000002, // BEQ word 6
+        0xeb00000b, // BL word 16, LR points to word 4
+        0xe025500e, // EOR r5,r5,lr
+        0xe0a88000, // ADC r8,r8,r0
+        0xe024400f, // EOR r4,r4,pc
+        0xe1a0f009, // MOV pc,r9
+        [16]=0xe2833001, // ADD r3,r3,#1 (changed via ALIAS)
+        0xe022200e, // EOR r2,r2,lr
+        0xe0811003, // ADD r1,r1,r3 (logical slot 6 after BL)
+        0xe5976000, // LDR r6,[r7], unaligned, occasional grant miss
+        0xe1a0f00e  // MOV pc,lr
+    };
+    struct { uint32_t regs[17],pc,op; } ref[128];
+    for (unsigned run=0;run<2;++run) {
+        arm_reset(CPUModel_SA110);
+        updatemode(mode);
+        for (unsigned i=0;i<15;++i) arm.reg[i]=0;
+        arm.reg[7]=OTHER+0x1071;
+        arm.reg[9]=OTHER+0xc00;
+        arm.reg[11]=OTHER+0x800;
+        arm.reg[15]=arm.reg[9]+8;
+        arm.reg[cpsr]|=(mode&16 ? 0xc0 : 0x0c000000)|mode;
+        rpc_batch.reference=!run;
+        for (unsigned i=0;i<sizeof program/4;++i) rpc_write32(ALIAS+0x800+4*i,program[i]);
+        rpc_write32(ALIAS+0xc00,0xe1a0f00b); // MOV pc,r11
+        rpc_write32(ALIAS+0x1070,0x76543210);
+        for (unsigned j=0;j<128;++j) {
+            if (j==64) {
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+                if (run) CHECK(watched[(MIB+0x800)>>10]);
+#endif
+                rpc_write8(ALIAS+0x840,7);
+                CHECK(!watched[(MIB+0x800)>>10]);
+            }
+            if (!(j%7)) rpc_entry(arm.reg[7],1)->tag=0;
+            CHECK(arm_exec()==200 && !arm.event && arm.mode==mode);
+            if (!run) {
+                memcpy(ref[j].regs,arm.reg,sizeof ref[j].regs);
+                ref[j].pc=current; ref[j].op=last_op;
+            } else {
+                CHECK(ref[j].pc==current && ref[j].op==last_op);
+                CHECK(!memcmp(ref[j].regs,arm.reg,sizeof ref[j].regs));
+            }
+        }
+        CHECK(arm.reg[3]>5000 && arm.reg[6]==0x10765432);
+    }
+}
+
 int main(void)
 {
     image=calloc(1,ROM_WINDOW); main_ram=calloc(1,128*MIB); video=calloc(1,2*MIB);
@@ -39,6 +95,8 @@ int main(void)
     // last word in the same grant. No fallthrough into the next page.
     for (unsigned p=1;p<=2;p++) {
         uint32_t *ram=main_ram+p*MIB/4;
+        ram[0x380/4]=0xe1a0f001; // MOV pc,r1
+        ram[0x390/4]=0xe1a0f002; // MOV pc,r2
         ram[ENTRY/4]=0xe2800000|p; // ADD r0,r0,#p
         ram[ENTRY/4+1]=0xe2211001; // EOR r1,r1,#1
         ram[ENTRY/4+2]=0xea00003b; // B +0x3fc
@@ -52,6 +110,15 @@ int main(void)
     CHECK(rpc_scalar(CODE,2) && rpc_scalar(ALIAS,2));
     run_page(CODE,1,32);
     run_page(ALIAS,1,32);
+    // The local B pair may now form one trace. Keep the one-word
+    // successor stress separate, with two indirect return veneers.
+    arm.reg[1]=CODE+0x390;
+    arm.reg[2]=CODE+0x380;
+    arm.reg[15]=arm.reg[2]+8;
+    for (unsigned j=0;j<32;++j) {
+        CHECK(arm_exec()==200 && !arm.event);
+        CHECK(PC==arm.reg[2] && current==arm.reg[1] && last_op==0xe1a0f002);
+    }
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
     CHECK(rpc_batch.watches>=4 && rpc_batch.chains>=2000);
     CHECK(!rpc_scalar(CODE,2) && !rpc_scalar(ALIAS,2));
@@ -82,7 +149,8 @@ int main(void)
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
     CHECK(rpc_batch.unwatch>=5 && rpc_batch.modified>=5);
 #endif
-    printf("PASS: RAM watches=%u revoked=%u, linked veneers, remap, byte/word/STM aliases, chains=%u\n",
+    trace_alias(3); trace_alias(0x13);
+    printf("PASS: BL traces, RAM watches=%u revoked=%u, linked veneers, remap, byte/word/STM aliases, chains=%u\n",
            rpc_batch.watches,rpc_batch.unwatch,rpc_batch.chains);
     free(image);free(main_ram);free(video);
     return 0;

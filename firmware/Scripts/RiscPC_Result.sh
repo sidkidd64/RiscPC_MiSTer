@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.52. Read the current log without launching a core.
+# RiscPC v0.0.53. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -22,12 +22,23 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             # Use the actual counts. A sub-threshold rate can round to 10.000.
             verdict = (steps+0 >= 10000*ms ? "10 MIPS erreicht" : "Unter 10 MIPS")
             line = "CPU " mips " MIPS\n" verdict "\nNativ " native "\nHDMI ACK/s " fps "\nEingaben " input
+            # The last window often includes the mouse gesture to shut down.
+            # Keep the last two full samples without input in this log.
+            if (input+0 == 0) {
+                older = quiet
+                quiet = mips " MIPS  " verdict
+            }
         }
     }
     END {
         print "RiscPC 640x480 256 Farben"
         if (line) {print "Letztes volles 30s-Fenster"; print line}
         else print "Noch keine 30s-Messung."
+        if (quiet) {
+            print "Ohne Eingaben (neueste zuerst)"
+            print quiet
+            if (older) print older
+        }
     }' "$log"
 else
     echo "RiscPC.log fehlt."

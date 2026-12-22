@@ -54,9 +54,11 @@ static const uint32_t hazards[] = {
     0xe08c5006, // ADD r5,r12,r6
     0xe5956000, // LDR r6,[r5], rotating, sometimes crossing a grant
     0xe595b004, // LDR r11,[r5,#4]
+    0xe4857004, // STR r7,[r5],#4, same alignment and edge cases
+    0xe4858004, // STR r8,[r5],#4
     0xe282200f, // ADD r2,r2,#15
     0xe0022003, // AND r2,r2,r3
-    0xeaffffe9  // B word 0
+    0xeaffffe7  // B word 0
 };
 
 static unsigned mix_trial(unsigned mode, unsigned stress, unsigned reference)

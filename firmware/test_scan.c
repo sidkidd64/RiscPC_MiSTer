@@ -118,10 +118,16 @@ static void modes(void)
     io_access(0x032001dc,1,0x40000000u | (VRAM+512*1024-8));
     assert(video_addr[3] == (0x40000000u | (VRAM+512*1024-8)));
     uint8_t *v = (uint8_t *)video;
-    for (unsigned f=0; f<6; ++f) {
+    static const unsigned depths[8] = {1,2,4,8,16,0,32,0};
+    for (unsigned f=0; f<8; ++f) {
         display.raw[0xe0] = 0xe0001414 | (f << 5);
         ++display.writes;
-        unsigned depth = 1u << f;
+        unsigned depth = depths[f];
+        if (!depth) {
+            uint8_t *pixels = scan_tick(&p);
+            assert(!p.bpp && !p.visible_pages && !pixels[0] && !pixels[640*480-1]);
+            continue;
+        }
         unsigned bytes = 320*240*depth/8;
         memset(v,0,bytes);
         memset(v+512*1024-8,0xff,8);
@@ -169,6 +175,104 @@ static void modes(void)
     assert(!memcmp(scan_tick(&p),ref,sizeof ref) && p.direct);
     assert(!memcmp(scan_tick(&p),ref,sizeof ref) && p.direct);
     puts("PASS: live mode changes, all depths, two DMA sources, blank and desktop recovery");
+}
+
+// Blu changes depth and then flips between two 330 KiB RGBx pages.
+// The component maps are deliberately non-linear, including independent
+// colours per channel. Compare every output pixel with a scalar reference.
+static void blu_frame(struct hdmi_port *p)
+{
+    uint8_t *pixels = scan_tick(p);
+    assert(p->transport == VGA_MODE && !p->direct && !p->pitch && p->scaled);
+    assert(p->bpp == 32 && p->width == 240 && p->height == 352);
+    const uint8_t *v = (uint8_t *)video;
+    for (unsigned y=0; y<480; ++y) {
+        unsigned sy = ((2*y+1)*352)/960;
+        for (unsigned x=0; x<640; ++x) {
+            unsigned sx = ((2*x+1)*240)/1280;
+            unsigned addr = video_addr[3] + sy*960 + sx*4;
+            if (addr >= video_addr[1]+2048) addr -= video_addr[1]+2048-video_addr[2];
+            const uint8_t *s = v + (addr & (2*MIB-1));
+            unsigned r = display.palette[s[0]] & 255;
+            unsigned g = (display.palette[s[1]] >> 8) & 255;
+            unsigned b = (display.palette[s[2]] >> 16) & 255;
+            assert(pixels[y*640+x] == (r/32*32 + g/32*4 + b/64));
+        }
+    }
+    for (unsigned i=0;i<256;++i) {
+        uint32_t rgb = ((i/32)*255/7 << 16) | ((i/4%8)*255/7 << 8) | (i%4)*85;
+        assert(banks[p->sent&1][76800+i] == rgb);
+    }
+}
+
+static void blu_modes(void)
+{
+    uint32_t status[1024] = {0,IB_ID};
+    struct hdmi_port p = { .status=status, .vga={banks[0],banks[1]} };
+    setup();
+    rpc_realtime = pitch_trace.enabled = 1;
+    cursor.addr = 0;
+    for (unsigned i=0; i<2*MIB/4; ++i) video[i] = mix();
+    scan_tick(&p);
+    assert(p.direct && p.bpp == 8);
+    // Recorded order and register values. No DMA stop between modes.
+    video_addr[1] = 0x020a4800;
+    video_write(0x03400000,0xe0001448);
+    video_write(0x03400000,0xf0031028);
+    uint8_t *pixels = scan_tick(&p);
+    assert(!p.direct && !p.scaled && p.bpp == 4 && p.width == 640 && p.height == 480);
+    const uint8_t *v = (uint8_t *)video;
+    for (unsigned i=0; i<640*480; ++i)
+        assert(pixels[i] == ((v[i/2] >> ((i&1)*4)) & 15));
+    video_write(0x03400000,0xe000147c);
+    video_write(0x03400000,0x840001c0);
+    pixels = scan_tick(&p);
+    assert(!p.direct && p.scaled && p.bpp == 8 && p.width == 320 && p.height == 480);
+    for (unsigned i=0; i<640*480; ++i) assert(pixels[i] == v[i/2]);
+    video_write(0x03400000,0xe00014d8);
+    video_write(0x03400000,0xf0031078);
+    video_write(0x03400000,0x8300001a);
+    video_write(0x03400000,0x8400010a);
+    video_write(0x03400000,0x9300003a);
+    video_write(0x03400000,0x9400019a);
+    enum { PAGE = 240*352*4 };
+    assert((display.raw[0xf0]&1023)*8 == 960 && vidc_end(VRAM) == VRAM+2*PAGE);
+    blu_frame(&p);
+    blu_frame(&p);
+    assert(p.fresh == 3 && p.visible_pages == PAGE/1024);
+    // Hidden-page drawing through a VRAM alias, then flip by VIDINIT alone.
+    writememfl(VRAM+2*MIB+PAGE,0x7f102030);
+    blu_frame(&p);
+    assert(p.fresh == 3);
+    io_access(0x032001dc,1,0x02052800);
+    blu_frame(&p);
+    assert(p.fresh != 3);
+    blu_frame(&p);
+    writememfb(VRAM+2*MIB+2*PAGE-2,0xfe);
+    blu_frame(&p);
+    assert(p.fresh != 3);
+    display.palette[0x30] ^= 0xff;
+    ++display.writes;
+    blu_frame(&p);
+    io_access(0x032001dc,1,VRAM);
+    blu_frame(&p);
+    // Split one row across both the DMA ring and the VRAM mirror.
+    video_addr[2] = VRAM+2*MIB-32;
+    video_addr[1] = video_addr[2]+PAGE-2048;
+    video_addr[3] = video_addr[2]+PAGE-16;
+    blu_frame(&p);
+    assert(!p.visible_pages);
+    video_addr[1] -= 16;
+    scan_tick(&p);
+    assert(!p.bpp);
+    setup();
+    cursor.addr = 0;
+    video_write(0x03400000,0xe0001468);
+    video_write(0x03400000,0xf0031050);
+    assert(vidc_vga(ref)==8 && !memcmp(scan_tick(&p),ref,sizeof ref) && p.direct);
+    assert(!memcmp(scan_tick(&p),ref,sizeof ref));
+    pitch_trace.enabled = rpc_realtime = 0;
+    puts("PASS: Blu 640x480/4 -> 320x480/8 -> 240x352/32 RGBx, page flips, hidden writes, split DMA and VGA return");
 }
 
 static void packed_demo(void)
@@ -421,6 +525,7 @@ int main(void)
     assert(video && main_ram);
     compare();
     modes();
+    blu_modes();
     packed_demo();
     overscan_type();
     overscan();

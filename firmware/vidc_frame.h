@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Included by icebird.c after the VIDC20 and cursor definitions.
 // Both transports use 32-bit little-endian 0x00RRGGBB palette entries.
+// CTRL[7:5] is a VIDC20 register code, distinct from the OS mode
+// selector's log2bpp. In particular a 32-bit pixel uses code 6.
+static unsigned vidc_depth(uint32_t ctrl)
+{
+    static const uint8_t depth[8] = {1,2,4,8,16,0,32,0};
+    return depth[(ctrl >> 5) & 7];
+}
+
 static uint32_t vidc_rgb(uint32_t v)
 {
     return ((v & 255) << 16) | (v & 0xff00) | ((v >> 16) & 255);
@@ -46,12 +54,12 @@ static uint32_t vidc_end(uint32_t init)
 // guest memory or advance the DMA pointers. Both host and link are little-endian.
 static int vidc_frame(uint32_t out[20544])
 {
-    unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
-    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || format > 2 ||
+    unsigned ctrl = display.raw[0xe0], bpp = vidc_depth(ctrl);
+    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || !bpp || bpp > 4 ||
         (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
         (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 256)
         return 0;
-    unsigned bpp = 1u << format, bytes = 640*256/8 * bpp;
+    unsigned bytes = 640*256/8 * bpp;
     unsigned init = video_addr[3] & 0x1fffffffu, offset = init & (2*MIB-1);
     unsigned end = vidc_end(init);
     if (init - VRAM >= 16*MIB || end > VRAM + 16*MIB ||
@@ -214,15 +222,15 @@ static void vidc_composite(uint32_t *out, struct cursor_view p)
 // correct palette index, including any tints programmed by RISC OS.
 static int vidc_vga(uint32_t out[77056])
 {
-    unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
-    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || format > 3 ||
+    unsigned ctrl = display.raw[0xe0], bpp = vidc_depth(ctrl);
+    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || !bpp || bpp > 8 ||
         (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
         (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 480)
         return 0;
 
     // VRAM DMA starts at VIDINIT, wrapping at VIDEND + one transfer
     // to VIDSTART. Also split at physical 2 MiB mirror boundaries.
-    unsigned bpp = 1u << format, remaining = 640*480/8 * bpp;
+    unsigned remaining = 640*480/8 * bpp;
     uint32_t addr = video_addr[3] & 0x1fffffffu;
     uint32_t start = video_addr[2], end = vidc_end(addr);
     if (!vidc_dma_valid(remaining,addr,start,end)) return 0;
@@ -237,6 +245,14 @@ static int vidc_vga(uint32_t out[77056])
         if (bpp == 8) {
             memcpy(dst, src, n);
             dst += n;
+        } else if (bpp == 4) {
+            // Separate nibbles in a fixed loop so Cortex-A9 builds can
+            // vectorise the two interleaved byte stores.
+            for (unsigned i = 0; i < n; ++i) {
+                dst[2*i] = src[i] & 15;
+                dst[2*i+1] = src[i] >> 4;
+            }
+            dst += 2*n;
         } else {
             unsigned mask = (1u << bpp) - 1;
             for (unsigned i = 0; i < n; ++i)
@@ -307,19 +323,19 @@ static void vidc_overscan_row(uint8_t *dst, const uint8_t *src)
 // and VRAM untouched. The independent cursor always uses pixel centres.
 static int vidc_raster(uint32_t out[77056],unsigned pitch)
 {
-    unsigned ctrl = display.raw[0xe0], format = (ctrl >> 5) & 7;
+    unsigned ctrl = display.raw[0xe0], bpp = vidc_depth(ctrl);
     unsigned w = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
     unsigned h = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
-    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || format > 5 ||
+    if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || !bpp ||
         w < 128 || w > 2048 || h < 96 || h > 2048) return 0;
     unsigned pointer_w=w, pointer_h=h;
     if (pitch) {
-        if (format!=3 || !((pitch==768 && w==640 && h==480) ||
+        if (bpp!=8 || !((pitch==768 && w==640 && h==480) ||
                           (pitch==384 && w==320 && h==240))) return 0;
         w=pitch;
         h=288;
     }
-    unsigned bpp = 1u << format, stride = w*bpp/8;
+    unsigned stride = w*bpp/8;
     uint32_t init = video_addr[3] & 0x1fffffffu;
     uint32_t start = video_addr[2], end = vidc_end(init);
     if (w*bpp & 7) return 0;
@@ -389,6 +405,17 @@ static int vidc_raster(uint32_t out[77056],unsigned pitch)
             for (unsigned x = 0; x < 640; ++x) {
                 const uint8_t *v = src + 2*sx[x];
                 dst[x] = r[v[0]] | g[(v[0] >> 4) | ((v[1] & 15) << 4)] | b[v[1]];
+            }
+        } else if (w == 240) {
+            // 240 -> 640 at 32 bpp. Centre sampling maps three source
+            // pixels to AAAB BCCC. Convert each RGBx pixel just once.
+            uint32_t *pair = out + y*160;
+            for (unsigned i = 0; i < 80; ++i, src += 12, pair += 2) {
+                unsigned x0 = r[src[0]] | g[src[1]] | b[src[2]];
+                unsigned x1 = r[src[4]] | g[src[5]] | b[src[6]];
+                unsigned x2 = r[src[8]] | g[src[9]] | b[src[10]];
+                pair[0] = x0 * 0x010101u | (x1 << 24);
+                pair[1] = x1 | x2 * 0x01010100u;
             }
         } else {
             for (unsigned x = 0; x < 640; ++x) {
@@ -491,7 +518,7 @@ static int vidc_scaled_selftest(uint32_t out[77056])
     display.palette[0x12] = 0xe0; display.palette[0xb1] = 0x8000;
     display.palette[0xab] = 0x800000;
     if (vidc_scaled(out) != 16 || dst[0] != 0xf2 || out[76800+255] != 0xffffff) return 1;
-    display.raw[0xe0] = 0xe00014b4;
+    display.raw[0xe0] = 0xe00014d4;
     src[1] = 0xb1; src[2] = 0xab; src[3] = 0xff;
     if (vidc_scaled(out) != 32 || dst[0] != 0xf2) return 1;
     video_ctrl = 0;

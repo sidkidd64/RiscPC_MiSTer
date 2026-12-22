@@ -20,7 +20,7 @@ static inline uint32_t shift4(uint32_t);
 static __attribute__((noinline,noclone,hot)) unsigned rpc_burst(unsigned cycle)
 {
     const unsigned limit = rpc_batch.boundary, start = cycle;
-    const uint32_t mask = arm.r15_mask;
+    uint32_t mask = arm.r15_mask;
     uint32_t r15 = arm.reg[15], opcode, pc, d, addr, wb, *p;
     uint32_t last = 0, lastpc = 0, lhs, rhs;
     struct rpc_uop *cell;
@@ -152,7 +152,10 @@ cmp:
     name: \
         addr = arm.reg[cell->rn] + cell->arg; \
         p = rpc_scalar(addr,kind); \
-        if (!p) goto stop; \
+        if (!p) { \
+            if ((kind)!=2 || !rpc_vram_write(addr,arm.reg[cell->rd],opcode&(1u<<22),pc)) goto stop; \
+            FINISH(); \
+        } \
         expr; \
         FINISH()
     ACCESS(ldr,1,arm.reg[cell->rd] = arm_ldr_rotate(*p,addr));
@@ -168,7 +171,12 @@ cmp:
 #define MULTI(addrbase,kind,count) \
     addr = arm.reg[RN] + (addrbase); \
     if ((addr & 1023) > 1024-4*(count)) goto stop; \
-    p = rpc_scalar(addr,kind); if (!p) goto stop
+    p = rpc_scalar(addr,kind); \
+    if (!p) { \
+        if ((kind)!=2 || !rpc_vram_stm(opcode,addr&~3u,pc)) goto stop; \
+        WRITEBACK(); \
+        FINISH(); \
+    }
 #define WRITEBACK() if (opcode & (1u<<21)) arm.reg[RN] += cell->arg
 #define READ(i,r) arm.reg[cell->r] = p[i];
 #define WRITE(i,r) p[i] = arm.reg[cell->r];
@@ -213,11 +221,44 @@ cmp:
 #undef MULTI
 multi:
     arm.reg[15] = r15;
+    // A reserved SPSR mode can stop inside arm_write_r15().
+    if (opcode & (1u<<22)) rpc_instruction(pc,opcode,cycle);
     addr = arm.reg[cell->rn];
     wb = addr+cell->arg;
     if (!(opcode & (1u<<23))) addr = wb+((opcode & (1u<<24))?0:4);
     else if (opcode & (1u<<24)) addr += 4;
     if (!rpc_multiple(opcode,addr,wb)) goto stop;
+    if (opcode & (1u<<22)) mask = arm.r15_mask;
+    r15 = arm.reg[15];
+    JUMP();
+
+    // Keep exception entry/return in the decoded loop. There is no
+    // pending interrupt here (rpc_execute only admits event==0) and the
+    // hooks do not access MMIO. Use the same guest vectors, register
+    // banks and debug PC as the scalar path. An armed trace must take
+    // effect at the very next fetch, never one instruction later.
+guest_call:
+    arm.reg[15] = r15;
+    rpc_instruction(pc,opcode,cycle);
+    if ((opcode & 0x0f000000)==0x0f000000) opSWI(opcode);
+    else fpaopcode(opcode);
+    if (!rpc_batch.boundary || rpc_batch.trace) {
+        arm.reg[15] += 4;
+        rpc_batch.accelerated += cycle+1-start;
+        return cycle+1;
+    }
+    mask = arm.r15_mask;
+    r15 = arm.reg[15];
+    // Enter the vector through the decoded fetch cache. A one-word
+    // vector stub rarely justifies a second native dispatch lookup.
+    lastpc=pc; last=opcode; r15+=4;
+    if (++cycle==limit) goto stop;
+    goto page;
+restore_psr:
+    arm.reg[15] = r15;
+    rpc_instruction(pc,opcode,cycle);
+    arm_write_r15(opcode,arm.reg[RM]);
+    mask = arm.r15_mask;
     r15 = arm.reg[15];
     JUMP();
 
@@ -235,8 +276,9 @@ memory: {
         uint32_t va = (opcode & (1u<<24)) ? wb : base;
         unsigned load = opcode & (1u<<20), byte = opcode & (1u<<22);
         uint32_t *p = rpc_scalar(va,load ? 1 : 2);
-        if (!p) goto stop;
-        if (load) {
+        if (!p) {
+            if (load || !rpc_vram_write(va,arm.reg[RD],byte,pc)) goto stop;
+        } else if (load) {
             d = byte ? ((uint8_t*)p)[va&3] : arm_ldr_rotate(*p,va);
         } else {
             if (byte) ((uint8_t*)p)[va&3] = arm.reg[RD];
@@ -346,6 +388,7 @@ decode: {
         }
         if ((opcode & 0x0fff0fff) == 0x01a0000f && RD != 15) { handler = &&getpc; break; }
         if ((opcode & 0x0ffffff0) == 0x01a0f000 && RM != 15) { handler = &&movpc; break; }
+        if ((opcode & 0x0ffffff0) == 0x01b0f000 && RM != 15) { handler = &&restore_psr; break; }
         if (!(opcode & (1u<<25)) && (opcode & 0x90)==0x90) break;
         handler = &&alu_other;
         if (opcode & (1u<<25)) cell->arg = arm_imm(opcode);
@@ -373,6 +416,11 @@ decode: {
         }
         break;
     case 4:
+        if ((opcode & 0x00508000) == 0x00508000 && RN!=15) {
+            cell->arg = arm_ldm_stm_offset(opcode)*((opcode&(1u<<23))?1u:-1u);
+            handler = &&multi; // LDM including PC with PSR restore
+            break;
+        }
         if (!(opcode & (1u<<22))) {
             cell->arg = arm_ldm_stm_offset(opcode)*((opcode&(1u<<23))?1u:-1u);
             handler = &&multi;
@@ -393,6 +441,13 @@ decode: {
     case 5:
         cell->arg = (uint32_t)((int32_t)(opcode<<8)>>6)+4;
         handler = (opcode & (1u<<24))?&&bl:&&b;
+        break;
+    case 6: case 7:
+        if ((opcode & 0x0f000000)==0x0f000000) handler=&&guest_call;
+#ifdef FPA
+        else if ((opcode & 0xf00)==0x100 ||
+                 (opcode & 0x0e000f00)==0x0c000200) handler=&&guest_call;
+#endif
         break;
     }
     cell->handler = handler;

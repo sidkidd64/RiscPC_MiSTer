@@ -128,11 +128,20 @@ def exercise(src, root):
         assert '10.000 MIPS' in report and ('10 MIPS erreicht' in report)==passed
         assert ('Unter 10 MIPS' in report)!=passed
     print('PASS: desktop goal from guest instructions and elapsed time before rounding')
+    silent = sample.replace('input=7','input=0')
+    log.write_text(silent.replace('9.990','8.204') + silent +
+                   silent.replace('9.990','10.200').replace('299709990','306010200') +
+                   sample.replace('9.990','7.040'))
+    report=action('Result')
+    assert '8.204' not in report and 'Ohne Eingaben' in report
+    assert report.index('7.040') < report.index('10.200') < report.index('9.990')
+    assert '10.200 MIPS  10 MIPS erreicht' in report and '9.990 MIPS  Unter 10 MIPS' in report
+    print('PASS: last two input-free samples survive shutdown activity')
     log.unlink()
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.52    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.53    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:

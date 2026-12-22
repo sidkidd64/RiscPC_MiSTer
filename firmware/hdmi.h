@@ -34,6 +34,7 @@ struct hdmi_port {
     unsigned pitch, votes;
     unsigned long long probe_ms, pitch_log_ms;
     uint32_t direct;
+    unsigned first_page, visible_pages;
     struct cursor_view pointer;
     uint8_t pending[VGA_WORDS / 256]; // one bit per DDR bank per KiB
 };
@@ -209,7 +210,7 @@ static int hdmi_vga(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
     enum { PIXELS = 640*480, PAGES = PIXELS/1024 };
     uint32_t addr = video_addr[3] & 0x1fffffffu, end = vidc_end(addr);
     unsigned offset = (addr - VRAM) & (2*MIB-1);
-    if (((display.raw[0xe0] >> 5) & 7) != 3 || !(video_ctrl & 0x20) ||
+    if (vidc_depth(display.raw[0xe0]) != 8 || !(video_ctrl & 0x20) ||
         display.bounds != 15 ||
         (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
         (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 480 ||
@@ -343,11 +344,11 @@ static void hdmi_selftest(void)
 // 256 rows to 480, avoiding a 307200-byte host expansion per refresh.
 static unsigned vidc_packed320(uint32_t out[20544], struct cursor_view pointer)
 {
-    unsigned format=(display.raw[0xe0]>>5)&7;
-    if ((format!=1 && format!=2) || !(video_ctrl&0x20) || display.bounds!=15 ||
+    unsigned bpp=vidc_depth(display.raw[0xe0]);
+    if ((bpp!=2 && bpp!=4) || !(video_ctrl&0x20) || display.bounds!=15 ||
         (display.raw[0x84]&0x3ffe)-(display.raw[0x83]&0x3ffe)!=320 ||
         (display.raw[0x94]&0x1fff)-(display.raw[0x93]&0x1fff)!=256) return 0;
-    unsigned bpp=1u<<format, stride=40*bpp;
+    unsigned stride=40*bpp;
     uint32_t init=video_addr[3]&0x1fffffffu, start=video_addr[2], end=vidc_end(init);
     if (vidc_dram(init) ? !vidc_dram_valid(stride*256,init,start,end) :
                           !vidc_dma_valid(stride*256,init,start,end)) return 0;
@@ -406,7 +407,7 @@ static unsigned hdmi_pitch(struct hdmi_port *p,unsigned long long now)
     unsigned init=video_addr[3]&0x1fffffffu, start=video_addr[2], end=vidc_end(init);
     unsigned pitch=width==640 ? 768 : 384, bytes=pitch*288;
     int valid=rpc_realtime && display.bounds==15 && (video_ctrl&0x20) &&
-              ((display.raw[0xe0]>>5)&7)==3 &&
+              vidc_depth(display.raw[0xe0])==8 &&
               ((width==640 && height==480) || (width==320 && height==240)) &&
               vidc_dma_valid(bytes,init,start,end);
     if (!valid || (p->pitch && pitch!=p->pitch)) {
@@ -481,7 +482,7 @@ static unsigned hdmi_pitch(struct hdmi_port *p,unsigned long long now)
         printf("HDMI pitch raster=%ux%u bpp=%u scan=%ux%u agree=%u/%u same=%u repeat=%u/%u "
                "pairs=%u/%u colours=%u INIT=%08x START=%08x END=%08x DATA=%08x W32=%llu W8=%u "
                "min_pa=%08x max_pa=%08x pc=%08x\n",
-               width,height,1u<<((display.raw[0xe0]>>5)&7),p->pitch?p->pitch:width,
+               width,height,vidc_depth(display.raw[0xe0]),p->pitch?p->pitch:width,
                p->pitch?288:height,match,normal,duplicate,repeat,detail,copies,pairs,distinct,video_addr[3],start,
                video_addr[1],display.raw[0xf0],pitch_trace.words,pitch_trace.bytes,
                pitch_trace.high ? VRAM+pitch_trace.low : 0,
@@ -528,6 +529,12 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     // RAM-backed display writes do not participate in the VRAM dirty map.
     uint32_t init = video_addr[3] & 0x1fffffffu;
     unsigned old_pitch=p->pitch, pitch=pitch_trace.enabled ? hdmi_pitch(p,now) : 0;
+    // A demo can spend several refreshes drawing the next page. Ignore
+    // off-screen stores only for the last contiguous VRAM scan. A flip,
+    // mode, palette or pointer change still invalidates it independently.
+    if (stores != vram_writes && p->visible_pages &&
+        !memchr(vram_dirty + p->first_page,1,p->visible_pages))
+        stores = vram_writes;
     if (old_pitch!=pitch ||
         !p->bpp || vidc_dram(init) || stores != vram_writes || writes != display.writes ||
         saved_ctrl != video_ctrl || saved_addr != cursor.addr ||
@@ -560,12 +567,12 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
             enum { OFF, GEOMETRY, DEPTH, SOURCE, RING };
             static const char *const reason[] = {"off","geometry","depth","source","ring"};
             static unsigned seen;
-            unsigned format = (display.raw[0xe0] >> 5) & 7;
+            unsigned depth = vidc_depth(display.raw[0xe0]);
             unsigned why = RING;
             if (!(video_ctrl & 0x20) || !display.raw[0xe0]) why = OFF;
-            else if (format > 5) why = DEPTH;
+            else if (!depth) why = DEPTH;
             else if (display.bounds != 15 || width < 128 || width > 2048 ||
-                     height < 96 || height > 2048 || ((width << format) & 7)) why = GEOMETRY;
+                     height < 96 || height > 2048 || ((width * depth) & 7)) why = GEOMETRY;
             else if (!vidc_dram(init) && init - VRAM >= 16*MIB) why = SOURCE;
             if (p->bpp) {
                 seen = 0;
@@ -588,10 +595,22 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
                    width,height,bpp,steps,transport==IB_MODE && width==320 ? "packed-640x256" :
                    scaled ? "scaled-640x480" : "native");
             printf("HDMI DMA %s stride=%u transfer=%u CTRL=%08x DATA=%08x "
-                   "VIDCR=%02x INIT=%08x START=%08x END=%08x wrap=%u\n",
+                   "VIDCR=%02x INIT=%08x START=%08x END=%08x wrap=%u "
+                   "HCR=%08x VCR=%08x SYNTH=%08x\n",
                    vidc_dram(init) ? "DRAM" : "VRAM",width*bpp/8,vidc_transfer(init),
                    display.raw[0xe0],display.raw[0xf0],video_ctrl,video_addr[3],
-                   video_addr[2],video_addr[1],width*height*bpp/8 > vidc_end(init)-init);
+                   video_addr[2],video_addr[1],width*height*bpp/8 > vidc_end(init)-init,
+                   display.raw[0x80],display.raw[0x90],display.raw[0xd0]);
+        }
+        // Cover both partial pages. On wrap or DRAM keep the conservative
+        // full-frame path. Direct VGA has already cleared its dirty bits.
+        unsigned bytes = width*height*bpp/8, offset = init & (2*MIB-1);
+        p->visible_pages = 0;
+        if (bpp && init - VRAM < 16*MIB && init + bytes <= vidc_end(init) &&
+            offset + bytes <= 2*MIB) {
+            p->first_page = offset >> 10;
+            p->visible_pages = ((offset + bytes + 1023) >> 10) - p->first_page;
+            if (!p->direct) memset(vram_dirty + p->first_page,0,p->visible_pages);
         }
         p->width = width;
         p->height = height;
@@ -692,6 +711,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
+    unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
     while (!hdmi_stop) {
@@ -789,6 +809,9 @@ static int hdmi_run(int simulate, int chart)
                        rpc_batch.links-prior_links,
                        rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet,
                        rpc_batch.watches-watched0,rpc_batch.unwatch-revoked0,rpc_batch.masked-masked0);
+            printf("Guest interval FPA_traps=%u VRAM_STM=%u SWI=%u\n",
+                   fpa_traps-fpa0,vram_batches-stm0,swi_entries-swi0);
+            fpa0=fpa_traps; stm0=vram_batches; swi0=swi_entries;
             watched0=rpc_batch.watches;
             revoked0=rpc_batch.unwatch;
             masked0=rpc_batch.masked;

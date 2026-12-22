@@ -58,20 +58,33 @@ def fixture(width, height, depth):
     pause()
     # Match the measured low-resolution VIDC20 registers, including the
     # original 300 KiB ring. Also test a larger or wider desktop mode.
-    if width == 320:
+    limit = width*height
+    left, top = 128, 33
+    if (width, height, depth) == (240, 352, 32):
+        # Blu selects log2bpp=5 via the OS. The VIDC20 gets CTRL code 6,
+        # 120 doublewords/line and a DMA ring of two 330 KiB pages.
+        vidc(0xe00014d8)
+        vidc(0xf0031078)
+        left, top = 26, 58
+        limit = 2*240*352*4
+    elif width == 320:
         vidc({2: 0xe000143c, 4: 0xe000145c, 8: 0xe000147c}[depth])
         vidc(0xf0031000 + 5*depth)
-    limit = 640*480 if width == 320 else width*height
+        limit = 2*240*352*4 if height == 480 else 640*480
     load(1, 0x02000000 + limit - 2048)
     code.append(0xe58011d4)
-    vidc(0x84000080 + width)
-    vidc(0x94000021 + height)
+    vidc(0x83000000 + left)
+    vidc(0x84000000 + left + width)
+    vidc(0x93000000 + top)
+    vidc(0x94000000 + top + height)
     pause()
     code.extend([0xe3a01008, 0xe5c011e0])
     pause()
     vidc(0xe000146c)
     vidc(0xf0031050)
+    vidc(0x83000080)
     vidc(0x84000300)
+    vidc(0x93000021)
     vidc(0x94000201)
     load(1, 0x02000000 + 640*480 - 2048)
     code.append(0xe58011d4)
@@ -119,6 +132,8 @@ def check(command, width, height, depth):
 if __name__ == '__main__':
     if multisync:
         check(sys.argv[1:], 768, 288, 8)
+        check(sys.argv[1:], 320, 480, 8)
+        check(sys.argv[1:], 240, 352, 32)
     else:
         check(sys.argv[1:], 800, 600, 8)
         for depth in (4, 2, 8):

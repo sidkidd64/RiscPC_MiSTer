@@ -24,7 +24,8 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
     arm.reg[7]=START_B;
     arm.reg[8]=START_C;
     arm.reg[9]=START_A;
-    arm.reg[15]=START_A+8+(alternate ? 0x100 : 0);
+    arm.reg[10]=START_A+0x100*alternate;
+    arm.reg[15]=arm.reg[10]+8;
     arm.reg[cpsr]|=0x30000000u | (mode&16 ? 0xc0 : 0x0c000000) | mode;
     rpc_batch.reference=scalar;
     unsigned before_links=rpc_batch.chains;
@@ -51,7 +52,7 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
     if (arm.reg[4]<10000) fatal("Chain did not advance\n");
     if (scalar && rpc_batch.chains!=before_links) fatal("Scalar followed native chain\n");
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
-    if (!scalar && rpc_batch.chains-before_links<(alternate ? 24000u : 100u))
+    if (!scalar && rpc_batch.chains-before_links<(alternate==2 ? 24000u : 100u))
         fatal("Insufficient native links mode=%x\n",mode);
 #endif
 }
@@ -112,6 +113,11 @@ int main(void)
     main_ram[RECORDS>>20]=(RAM+2*MIB)|0xc02;
     memcpy(image+0x100/4,a,sizeof a);
     memcpy(image+0x200/4,forked,sizeof forked);
+    // Same predicates with indirect returns. The direct variant can now
+    // execute entire laps inside one trace. Require the original 24,000
+    // links in this second variant, which cannot fold either return.
+    memcpy(image+0x300/4,forked,sizeof forked);
+    image[0x300/4+11]=image[0x300/4+16]=0xe1a0f00a; // MOV pc,r10
     memcpy(image+(MIB+0x300)/4,c,sizeof c);
     memcpy(main_ram+(MIB+0x100)/4,b,sizeof b);
     memcpy(main_ram+(3*MIB+0x300)/4,c,sizeof c);
@@ -127,7 +133,7 @@ int main(void)
     rpc_input_reset();
     rpc_realtime=rpc_pcm_live=1;
     for (unsigned i=0;i<4;++i)
-        for (unsigned j=0;j<2;++j) {
+        for (unsigned j=0;j<3;++j) {
             chain_trial(modes[i],1,j);
             chain_trial(modes[i],0,j);
         }
@@ -135,7 +141,7 @@ int main(void)
     if (!rpc_batch.quiet) fatal("No 200-instruction windows\n");
 #endif
     printf("PASS: %u paired dispatch windows, alternating successors, late guards, alias and ROM remaps, chains=%u quiet=%u\n",
-           8*WINDOWS,rpc_batch.chains,rpc_batch.quiet);
+           12*WINDOWS,rpc_batch.chains,rpc_batch.quiet);
     free(image); free(main_ram); free(video);
     return 0;
 }

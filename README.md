@@ -4,6 +4,24 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.53 — Live VIDC20 mode changes and faster StrongARM execution
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Update from v0.0.50–52
+
+Save your work, shut down RISC OS, wait for confirmation and select F12 → Stop desktop. Back up your writable boot disc and the files you replace. Copy RiscPC.sh and riscpc-desktop to the root of the MiSTer card and merge Scripts/RiscPC_*.sh into Scripts/. Keep your ROM, disks and RiscPC.rbf. The FPGA test card still says V0.0.50. Check for RiscPC v0.0.53 in games/RiscPC/RiscPC.log. See START-DE.txt for a fresh installation.
+
+### What changes during a demo
+
+The HPS detects changes to VIDC20 registers, palettes and DMA pages at runtime. Depth code 6 selects a 32-bit RGBx pixel. Blu's 240×352 mode uses 960 bytes per line. The HPS scales it to the existing 640×480 output and reduces colours to RGB332. Guest pixels retain their original precision. The scanout test covers page flips, writes behind the visible frame, DMA wrap and the return to VGA. Some programs which draw overscan data in a standard VGA mode still require RiscPC_Overscan.
+
+### Measure on the DE10-Nano
+
+Start RiscPC_Start, wait for !Boot and leave the 640×480 desktop in 256 colours without input for 90 seconds. Shut down and stop as above. Before restarting, run RiscPC_Result. It shows the last complete 30-second window and up to two recent windows without input. A window reaches 10 MIPS when steps ≥ 10,000 × elapsed milliseconds. Run full-screen software separately, as it can use the same video mode.
+
+The A32 recompiler keeps guest registers across operations and follows short branches inside protected pages. The CPU also reduces the work for bank changes, FPA traps, SWI entry, exception returns and contiguous video writes. RISC OS still handles floating-point arithmetic. Guest interval reports FPA traps, VRAM block transfers and SWIs. The ROM-free QEMU tests check results and timing boundaries. Actual desktop speed requires a board measurement.
+
 ## v0.0.52 — Stereo mixing and desktop CPU performance
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

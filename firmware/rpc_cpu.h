@@ -124,8 +124,11 @@ static inline void rpc_write8(uint32_t va, uint8_t v)
     else writememfb(va, v);
 }
 
+extern int rpc_vram_stm(uint32_t opcode, uint32_t addr, uint32_t pc);
+extern int rpc_vram_write(uint32_t addr, uint32_t value, unsigned byte, uint32_t pc);
+
 // One grant covers a whole LDM/STM within a 1 KiB AP quarter. Keep the
-// upstream path for device registers, descriptor writes, stores into VRAM,
+// upstream path for device registers, descriptor writes, unusual VRAM stores,
 // cross-quarter accesses and aborts. The register order and writeback order
 // below match RPCEmu's arm_common.c for the SA-110.
 static inline int rpc_multiple(uint32_t opcode, uint32_t address, uint32_t writeback)
@@ -138,7 +141,12 @@ static inline int rpc_multiple(uint32_t opcode, uint32_t address, uint32_t write
     if (!mask || (arm.event & 0x40) ||
         (addr & 1023) + arm_ldm_stm_offset(opcode) > 1024) return 0;
     uint32_t *p = rpc_scalar(addr, load ? 1 : 2);
-    if (!p) return 0;
+    if (!p) {
+        if (load || psr || pc || !arm.stm_writeback_at_end ||
+            !rpc_vram_stm(opcode,addr,PC)) return 0;
+        if (wb) arm.reg[RN] = writeback;
+        return 1;
+    }
     if (load) {
         if (wb) arm.reg[RN] = writeback;
         while (mask) {

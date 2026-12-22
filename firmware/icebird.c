@@ -276,7 +276,7 @@ static struct {
     unsigned long long words;
 } pitch_trace = { .low=2*MIB };
 #endif
-static void track_vram(uint32_t a, uint32_t value, unsigned width)
+static void record_vram(uint32_t a, uint32_t value, unsigned width, uint32_t pc)
 {
     if (a - VRAM >= 16 * MIB) return;
     unsigned off = (a - VRAM) & (2 * MIB - 1);
@@ -294,7 +294,11 @@ static void track_vram(uint32_t a, uint32_t value, unsigned width)
     ++vram_writes;
     zero_stores += value == 0;
     byte_stores += width == 1;
-    last_store_pc = current;
+    last_store_pc = pc;
+}
+static void track_vram(uint32_t a, uint32_t value, unsigned width)
+{
+    record_vram(a,value,width,current);
 }
 
 static void vram_summary(void)
@@ -373,6 +377,62 @@ static void invalidate_mappings(void)
 static unsigned backing_page(uint32_t pa)
 {
     return (pa >= RAM ? pa - RAM : 128*MIB + (pa & (2*MIB-1))) >> 10;
+}
+
+// A successful write grant already proves access for this privilege. The
+// native emitter must still reject tracked pages. In the decoded and scalar
+// paths we can account for an entire SA-110 STM in one operation. Callers
+// check the list, address span, and writeback order before entering here.
+static inline uint32_t rpc_vram_grant(uint32_t addr)
+{
+    struct mapping *m=rpc_entry(addr,2);
+    if (m->tag!=(rpc_tag(addr)|RPC_TRACKED) || rpc_batch.reference) return 0;
+    uint32_t pa=mapped_pa[2][m-mappings[2]];
+    if (pa-VRAM>=16*MIB || table_used[backing_page(pa)]) return 0;
+    return pa|(addr&1023);
+}
+int rpc_vram_write(uint32_t addr, uint32_t value, unsigned byte, uint32_t pc)
+{
+    uint32_t pa=rpc_vram_grant(addr);
+    if (!pa) return 0;
+    unsigned off=pa&(2*MIB-1);
+    if (byte) {
+        value=(uint8_t)value;
+        ((uint8_t *)video)[off]=value;
+    } else video[off>>2]=value;
+    record_vram(pa,value,byte ? 1 : 4,pc);
+    return 1;
+}
+static unsigned vram_batches;
+int rpc_vram_stm(uint32_t opcode, uint32_t addr, uint32_t pc)
+{
+    uint32_t pa=rpc_vram_grant(addr);
+    if (!pa) return 0;
+    unsigned off=pa&(2*MIB-4), bytes=arm_ldm_stm_offset(opcode);
+    uint32_t *dst=video+(off>>2);
+    unsigned zeros=0, mask=opcode&0x7fff;
+    while (mask) {
+        uint32_t word=arm.reg[__builtin_ctz(mask)];
+        *dst++=word;
+        zeros+=word==0;
+        mask&=mask-1;
+    }
+    vram_dirty[off>>10]=1;
+    if (pitch_trace.enabled) {
+        if (off<pitch_trace.low) pitch_trace.low=off;
+        if (off+bytes>pitch_trace.high) pitch_trace.high=off+bytes;
+        pitch_trace.words+=bytes>>2;
+    }
+    // At most eight coverage bytes. Partial ends must preserve earlier stores.
+    unsigned first=off>>3, end=(off+bytes)>>3;
+    if (off&4) touched[first++]|=0xf0;
+    while (first<end) touched[first++]=0xff;
+    if ((off+bytes)&4) touched[end]|=0x0f;
+    vram_writes+=bytes>>2;
+    zero_stores+=zeros;
+    last_store_pc=pc;
+    ++vram_batches;
+    return 1;
 }
 
 static inline void track_store(uint32_t a, uint32_t value, unsigned width)
@@ -2815,7 +2875,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.52 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.53 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2837,7 +2897,7 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.52 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.53 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no
