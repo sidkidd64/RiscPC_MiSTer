@@ -17,6 +17,10 @@ module test_audio;
     integer cycles = 0;
     wire busy = cycles[2:0] <= 3;
     reg stop_desktop = 0;
+    wire start_desktop = 0;
+    wire [5:0] profile = 0;
+    wire launch_ready, launching;
+    wire [2:0] launch_error;
     icebird_link dut (.*);
     always #19.841 clk = ~clk;
 
@@ -48,6 +52,10 @@ module test_audio;
         held <= request;
         if (!reset && (rd || wr) && !busy) begin
             if (left != 0 || (rd && wr)) $fatal(1,"overlap");
+            if (launch_ready || launching || launch_error) $fatal(1,"PCM armed launcher");
+            if (wr && pa == 32'h34000008 &&
+                {wdata[63:32],wdata[23:0]} !== {32'h52504350,24'b0})
+                $fatal(1,"wrong profile beacon during audio");
             if (rd) begin
                 in_header <= pa == 32'h34000040;
                 in_pcm <= pa[31:14] == (32'h34010000 >> 14);

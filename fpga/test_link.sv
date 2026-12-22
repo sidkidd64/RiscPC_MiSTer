@@ -18,11 +18,16 @@ module test_link;
     integer cycles = 0;
     wire busy = (force_stall && wr) || cycles[2:0] < 3;
     reg stop_desktop = 0;
+    reg start_desktop = 0;
+    reg [5:0] profile = 0;
+    wire launch_ready, launching;
+    wire [2:0] launch_error;
     icebird_link dut (.*);
     always #19.841 clk = ~clk;
 
     // Model retained DDR contents at startup and two distinct RGB565 buffers.
     reg [31:0] header = 32'h41000019;
+    reg [31:0] host_control = 32'h5c000000; // retained launcher echo
     // Both even slots come from QEMU. Fill the second indexed slot with a
     // pattern exercising every palette entry, byte lane and pixel nibble.
     localparam NPIX = 640*256, PAL = NPIX/2, LEN = PAL + 256;
@@ -59,6 +64,8 @@ module test_link;
     wire [31:0] pa = {addr,3'b000};
     wire [31:0] base = header[0] ? 32'h34080000 : 32'h34040000;
     integer left = 0, offset = 0, words = 0, heartbeats = 0, word_no = 0;
+    integer profiles = 0;
+    reg [31:0] profile_word;
     reg [31:0] seen [0:255];
     integer entries = 0, head = -1;
     reg fetching_header, slot, indexed_payload;
@@ -78,12 +85,18 @@ module test_link;
             if (wr) begin
                 if (burst !== 1) $fatal(1,"unexpected write burst");
                 if (pa === 32'h34000000) begin
+                    if (heartbeats != profiles) $fatal(1,"missing profile beacon");
                     if (wdata[63:32] !== 32'h52504346 || head < 0)
                         $fatal(1,"unexpected heartbeat %h",wdata);
                     if (heartbeats && tick === wdata[31:24]) $fatal(1,"stale heartbeat");
                     tick <= wdata[31:24];
                     ack <= wdata[23:0];
                     heartbeats <= heartbeats + 1;
+                end else if (pa === 32'h34000008) begin
+                    if (heartbeats != profiles+1 || wdata[63:24] !== {32'h52504350,tick})
+                        $fatal(1,"orphan or mistimed profile %h",wdata);
+                    profile_word <= wdata[31:0];
+                    profiles <= profiles+1;
                 end else if (pa === 32'h34000080) begin
                     if (wdata[63:32] !== 32'h52504349 || wdata[31:0] !== entries ||
                         head+1 != entries) $fatal(1,"bad input publication %h",wdata);
@@ -117,7 +130,7 @@ module test_link;
         if (left > 0 && cycles % 5 != 0) begin
             ready <= 1;
             left <= left - 1;
-            rdata <= fetching_header ? {32'hdeadbeef,header} :
+            rdata <= fetching_header ? {host_control,header} :
                 indexed_payload ? indexed_word(slot,offset) :
                 {sample(slot,offset*4+3),sample(slot,offset*4+2),
                  sample(slot,offset*4+1),sample(slot,offset*4)};
@@ -132,8 +145,78 @@ module test_link;
             vblank = 1;
             @(negedge clk);
             vblank = 0;
-            while (heartbeats == old) @(negedge clk);
+            while (profiles == old) @(negedge clk);
             repeat (16) @(negedge clk);
+        end
+    endtask
+
+    // One new echo, allowing at least one full header polling interval.
+    task automatic echo(input [7:0] seq, input [7:0] code);
+        begin
+            blank();
+            host_control = {8'h5c,tick,seq,code};
+            repeat (18000) @(negedge clk);
+        end
+    endtask
+
+    task automatic launcher;
+        integer err;
+        begin
+            if (launch_ready !== 0 || profile_word[23:0] !== 0)
+                $fatal(1,"launcher armed from retained DDR");
+            input_blocked = 1;
+            profile = 6'h2d; // ARM610, Editors, Pouet
+            start_desktop = 1;
+            repeat (3) @(negedge clk);
+            start_desktop = 0;
+            echo(0,0);
+            echo(0,0);
+            if (!launch_ready || profile_word[23:0] !== 24'h002d00)
+                $fatal(1,"missing launcher or unexpected start");
+            start_desktop = 1;
+            @(negedge clk);
+            if (launch_ready || !launching) $fatal(1,"Start did not disarm");
+            profile = 0;
+            vblank = 1;
+            @(negedge clk);
+            vblank = 0;
+            while (!(wr && pa == 32'h34000008)) @(negedge clk);
+            force_stall = 1;
+            profile = 6'h13;
+            repeat (12) @(negedge clk);
+            force_stall = 0;
+            repeat (16) @(negedge clk);
+            if (profile_word[23:0] !== 24'h01002d) $fatal(1,"Start snapshot torn");
+            echo(0,0);
+            echo(0,0);
+            if (launch_ready || !launching) $fatal(1,"old ACK rearmed Start");
+            echo(1,1);
+            if (launch_ready) $fatal(1,"single echo rearmed Start");
+            for (err=1; err<=4; err=err+1) begin
+                echo(1,err);
+                if (!launch_ready || launching || launch_error !== err[2:0] ||
+                    profile_word[23:0] !== 24'h01132d)
+                    $fatal(1,"retry code %d or duplicate Start",err);
+            end
+            start_desktop = 0;
+            @(negedge clk);
+            start_desktop = 1;
+            @(negedge clk);
+            start_desktop = 0;
+            echo(2,0);
+            echo(2,0);
+            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h021313)
+                $fatal(1,"failed to retry Start");
+            repeat (29) blank();
+            if (!launch_ready) $fatal(1,"early launcher expiry");
+            repeat (230) begin
+                blank();
+                if (launch_ready) $fatal(1,"stale echo armed Start across tick wrap");
+            end
+            echo(2,0);
+            echo(2,0);
+            if (!launch_ready) $fatal(1,"supervisor reconnect");
+            input_blocked = 0;
         end
     endtask
 
@@ -177,17 +260,24 @@ module test_link;
         repeat (60000) @(negedge clk);
         blank();
         if (live !== 0 || words != 0) $fatal(1,"replayed stale startup frame");
+        launcher();
         header = 32'h4100001a;
         repeat (90000) @(negedge clk);
         if (live !== 0 || words != 19200) $fatal(1,"early or missing first frame");
         blank();
         if (ack !== 24'h1a) $fatal(1,"first ACK %h",ack);
+        if (launch_ready) $fatal(1,"armed during live session");
+        start_desktop = 1;
+        repeat (3) @(negedge clk);
+        start_desktop = 0;
+        host_control = 32'hdeadbeef;
         ps2_mouse = {~ps2_mouse[24],24'h720201};
         header = 32'h4100001b;
         scan(0); // Check the whole front while the next frame is arriving.
         if (words != 38400) $fatal(1,"missing second frame");
         blank();
         if (ack !== 24'h1b) $fatal(1,"second ACK %h",ack);
+        if (profile_word[23:16] !== 2) $fatal(1,"accepted Start while live");
         scan(1);
         header = 32'h4100001c;
         while (words < 40000) @(negedge clk);
@@ -283,6 +373,10 @@ module test_link;
         repeat (40) blank();
         if (live !== 0) $fatal(1,"no fallback on sender timeout");
         if (head != 140 || seen[140] !== 32'h03000000) $fatal(1,"timeout release");
+        echo(2,0);
+        echo(2,0);
+        if (!launch_ready || profiles != heartbeats) $fatal(1,"launcher after Stop");
+        $display("PASS: OSD profile snapshot, busy, duplicate suppression, retry, live lockout, stale echo and tick wrap");
         $display("PASS: DDR stalls, stale startup, RGB565, indexed pixels and palette, vblank flips, ACK, race and timeout, input ring, OSD stop and overflow");
         $finish;
     end

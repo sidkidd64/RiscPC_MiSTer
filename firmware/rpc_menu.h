@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// One-shot MiSTer Scripts launcher. No changes to MiSTer, init or bootcore.
+// MiSTer Scripts launcher. No changes to MiSTer, init or bootcore.
 // A private FIFO and advisory lock reach only this supervisor.
 // The HPS still checks /tmp/CORENAME, the DDR range and the FPGA heartbeat.
 #include <errno.h>
@@ -24,12 +24,11 @@
 
 #define RPC_MENU_CTL "/tmp/riscpc48-menu.fifo"
 
-static int rpc_menu_log(int bench)
+static int rpc_open_log(const char *path, int rotate)
 {
-    const char *path = bench ? RPC_MENU_BENCH : RPC_MENU_LOG;
     struct stat st;
     if (!lstat(path,&st) && (!S_ISREG(st.st_mode) || st.st_nlink != 1)) return -1;
-    if (!bench && rename(path, RPC_MENU_PREV) && errno != ENOENT) return -1;
+    if (rotate && rename(path, RPC_MENU_PREV) && errno != ENOENT) return -1;
     int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_CREAT | O_NOFOLLOW, 0600);
     if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
         ftruncate(fd, 0)) {
@@ -37,6 +36,11 @@ static int rpc_menu_log(int bench)
         return -1;
     }
     return fd;
+}
+
+static int rpc_menu_log(int bench)
+{
+    return rpc_open_log(bench ? RPC_MENU_BENCH : RPC_MENU_LOG, !bench);
 }
 
 // Retain the final log segment of each demo profile even after rebooting
@@ -154,13 +158,33 @@ static int rpc_menu_load(void)
     return ok ? 0 : -1;
 }
 
+static void rpc_menu_snapshot(int logfd, const char *data)
+{
+    const char *monitor=getenv("RISCPC_MONITOR");
+    const char *cpu=getenv("RISCPC_CPU"), *ram=getenv("RISCPC_RAM_MB");
+    const char *snapshot =
+        cpu && !strcmp(cpu,"ARM610") ? RPC_MENU_DIR "RiscPC-600.log" :
+        cpu && !strcmp(cpu,"ARM710") ? RPC_MENU_DIR "RiscPC-700.log" :
+        ram && !strcmp(ram,"256") ? RPC_MENU_DIR "RiscPC-256.log" :
+        monitor && !strcmp(monitor,"1") ?
+        RPC_MENU_DIR "RiscPC-Overscan.log" :
+        data && !strcmp(data,RPC_MENU_DIR "Pouet.hdf") ? RPC_MENU_DIR "RiscPC-Pouet.log" :
+        data ? RPC_MENU_DIR "RiscPC-Demos.log" : NULL;
+    if (snapshot && rpc_session_copy(logfd,snapshot))
+        dprintf(logfd,"Profile log copy failed. Keep RiscPC.log.\n");
+    fsync(logfd);
+}
+
+#include "rpc_osd.h"
+
 static int rpc_menu(int argc, char **argv)
 {
     int bench = !strcmp(argv[1],"--menu-benchmark");
     int stop = !strcmp(argv[1],"--menu-stop");
+    int osd = !strcmp(argv[1],"--menu-osd");
     int burst_cpu = !strcmp(argv[1],"--menu-burst");
     int manual = !strcmp(argv[1],"--menu-wait");
-    if ((bench || stop) ? argc != 2 :
+    if ((bench || stop || osd) ? argc != 2 :
         ((!manual && !burst_cpu && strcmp(argv[1],"--menu-start")) || (argc != 5 && argc != 7) ||
         strcmp(argv[2],"--hd4") || (argc == 7 && strcmp(argv[4],"--hd5")) ||
         (strcmp(argv[argc-1],RPC_MENU_DIR "RISCOS.ROM") &&
@@ -197,7 +221,8 @@ static int rpc_menu(int argc, char **argv)
         puts("HPS schon aktiv. Erst stoppen.");
         return 1;
     }
-    int logfd = rpc_menu_log(bench);
+    // Keep the last desktop log until a valid new start request arrives.
+    int logfd = osd ? rpc_open_log(RPC_MENU_DIR "OSD.log",0) : rpc_menu_log(bench);
     if (logfd < 0) { puts("Log nicht schreibbar."); return 1; }
     signal(SIGCHLD,SIG_DFL);
     if (bench) {
@@ -234,23 +259,13 @@ static int rpc_menu(int argc, char **argv)
     for (unsigned i=0; i<1200; i++) {
         if (poll(&control,1,100) != 0) { dprintf(logfd,"Launch cancelled.\n"); _exit(0); }
         if (hdmi_core()) {
+            if (osd) _exit(rpc_osd_loop(ctl,lock,logfd));
             close(lock); // hdmi_open takes the normal hardware lock
             argv[1] = burst_cpu ? "--burst" : argv[0];
             int rc = rpc_menu_child(ctl,&logfd,burst_cpu ? argv : argv+1,0);
             if (logfd >= 0) {
                 dprintf(logfd,"HPS exit=%d\n",rc);
-                const char *monitor=getenv("RISCPC_MONITOR");
-                const char *cpu=getenv("RISCPC_CPU"), *ram=getenv("RISCPC_RAM_MB");
-                const char *snapshot =
-                    cpu && !strcmp(cpu,"ARM610") ? RPC_MENU_DIR "RiscPC-600.log" :
-                    cpu && !strcmp(cpu,"ARM710") ? RPC_MENU_DIR "RiscPC-700.log" :
-                    ram && !strcmp(ram,"256") ? RPC_MENU_DIR "RiscPC-256.log" :
-                    monitor && !strcmp(monitor,"1") ?
-                    RPC_MENU_DIR "RiscPC-Overscan.log" :
-                    argc==7 ? RPC_MENU_DIR "RiscPC-Demos.log" : NULL;
-                if (snapshot && rpc_session_copy(logfd,snapshot))
-                    dprintf(logfd,"Profile log copy failed. Keep RiscPC.log.\n");
-                fsync(logfd);
+                rpc_menu_snapshot(logfd,argc==7 ? argv[5] : NULL);
             }
             _exit(rc);
         }

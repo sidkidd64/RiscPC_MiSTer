@@ -2,19 +2,34 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Native mock of MiSTer Main and the foreground HPS payload. No devices or ROM."""
 import fcntl
+import mmap
 import os
 from pathlib import Path
+import struct
 import subprocess as sp
 import tempfile
+import threading
 import time
 
 # Compile the actual launcher with a temporary root. The child is only an
 # argument recorder and a stand-in for HDMI's normal soft-stop handler.
 STUB = r'''
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <signal.h>
+#include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
+enum { IB_BASE=0, IB_ID=0x52504346, IB_HEADER=16 };
+static int hdmi_check_ram(FILE *f) { (void)f; return 1; }
+static inline void hdmi_fence(void) { __sync_synchronize(); }
+static unsigned long long hdmi_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return (unsigned long long)t.tv_sec*1000 + t.tv_nsec/1000000;
+}
 static int hdmi_core(void)
 {
     FILE *f = fopen("/tmp/CORENAME","r");
@@ -44,6 +59,7 @@ int main(int argc,char **argv)
     if (!strcmp(argv[1],"--ram-test")) { puts("RAM tested"); return 0; }
     if (!strcmp(argv[1],"--check-profile")) return access(argv[2],R_OK)!=0;
     if (!hdmi_core()) return 2;
+    if (!access("/tmp/guest-fail",F_OK)) return 3;
     printf("Machine %s/%s\n",getenv("RISCPC_CPU"),getenv("RISCPC_RAM_MB"));
     signal(SIGTERM,handle);
     if (!access("/tmp/large",F_OK)) {
@@ -54,7 +70,7 @@ int main(int argc,char **argv)
         printf("Profile %s %s %s\n",getenv("RISCPC_MONITOR"),getenv("RISCPC_STRIDE"),getenv("RISCPC_AUDIO_GAIN"));
     puts("Watching");
     fflush(stdout);
-    while (!stopped && hdmi_core()) usleep(10000);
+    while (!stopped && hdmi_core() && unlink("/tmp/guest-stop")) usleep(10000);
     puts("Disk flushed");
     return 0;
 }
@@ -68,6 +84,139 @@ def wait_for(test):
         time.sleep(0.01)
     raise AssertionError('Menu timeout')
 
+def exercise_osd(root, action, read_load, expect, finish):
+    temp, folder = root/'tmp', root/'media/fat/games/RiscPC'
+    core, log = temp/'CORENAME', folder/'RiscPC.log'
+    with (temp/'ddr').open('w+b') as f:
+        f.truncate(4096)
+        ddr = mmap.mmap(f.fileno(),4096)
+    # One immutable pair per Start edge. Begin with a stale request, then
+    # exercise the 8-bit sequence wrap while the same supervisor is running.
+    command = (253,0)
+    done = threading.Event()
+    def heartbeat():
+        tick = 0
+        while not done.is_set():
+            seq, selector = command
+            tick = (tick+1) & 255
+            struct.pack_into('<4I',ddr,0,tick<<24,0x52504346,
+                             tick<<24 | seq<<16 | selector,0x52504350)
+            done.wait(.015)
+    def press(cpu=0,boot=0,data=0):
+        nonlocal command
+        command = ((command[0]+1) & 255, cpu | boot<<2 | data<<4)
+        wait_for(lambda: ddr[10] == command[0])
+    def status(code):
+        # Require a fresh reply from the idle supervisor, not a stale word
+        # left by an earlier selection or the running guest.
+        def reply():
+            return struct.unpack_from('<I',ddr,17*4)[0]
+        old = reply()
+        expected = 0x5c000000 | command[0]<<8 | code
+        def matches():
+            word = reply()
+            return word != old and word & 0xff00ffff == expected
+        try: wait_for(matches)
+        except AssertionError:
+            raise AssertionError(f'OSD command {command}, expected {code}, got {reply():08x}')
+    def guest(cpu,boot,data,profile,disc,demo='',rom='RISCOS.ROM'):
+        press(cpu,boot,data)
+        def watching():
+            try: text = log.read_text()
+            except FileNotFoundError: return False
+            return 'Watching' in text and 'HPS exit=' not in text
+        wait_for(watching)
+        expect(disc,demo,rom)
+        assert 'Machine '+profile in log.read_text()
+    def shutdown():
+        (temp/'guest-stop').touch()
+        finish()
+        status(0)
+    def unlocked():
+        fd = os.open(temp/'riscpc48-menu.fifo',os.O_RDWR|os.O_NONBLOCK)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return True
+        except BlockingIOError: return False
+        finally: os.close(fd)
+
+    for leaf in ('HD4.hdf','HD4-46.hdf','Demos.hdf','RISCOS.ROM','RISCOS600.ROM','RISCOS256.ROM'):
+        (folder/leaf).unlink()
+    previous = log.read_bytes()
+    worker = threading.Thread(target=heartbeat)
+    worker.start()
+    try:
+        # Main reads the FIFO only after the script has returned. No media
+        # should be required to load the core or use the selection screen.
+        action('', '--menu-osd', '--model=600', fail=True)
+        action('Start')
+        wait_for(read_load)
+        action('Start',fail=True)
+        core.write_text('RiscPC')
+        status(0)
+        (folder/'HD4.hdf').touch()
+        press()
+        status(1)
+        (folder/'RISCOS.ROM').write_bytes(b'No ROM')
+        status(1)  # inserting media cannot retrigger a failed request
+        press(boot=2)
+        status(2)
+        press(data=1)
+        status(3)
+        (folder/'Editors.hdf').write_bytes(bytes(3542)+b'Wrong     ')
+        press(boot=3)
+        status(2)
+        (folder/'Editors.hdf').write_bytes(bytes(3542)+b'Editors   ')
+        press(cpu=3)
+        status(1)  # 256 MiB must not fall back to the default ROM
+        assert log.read_bytes() == previous and (folder/'OSD.log').stat().st_size
+        assert not read_load()
+        print('PASS: detached OSD launch without media, stale Start ignored, errors and sequence wrap')
+
+        (folder/'Demos.hdf').touch()
+        guest(0,0,1,'SA110/128','HD4.hdf','Demos.hdf')
+        action('Start',fail=True)
+        action('', '--menu-start',fail=True)
+        press(cpu=2)  # a Start during the guest must not queue another guest
+        shutdown()
+        assert 'Machine SA110/128' in log.read_text()
+        (folder/'HD4-46.hdf').touch()
+        (folder/'Pouet.hdf').touch()
+        (folder/'HD5.hdf').touch()
+        guest(1,1,2,'ARM610/128','HD4.hdf','Pouet.hdf')
+        shutdown()
+        (folder/'RISCOS600.ROM').write_bytes(b'600')
+        guest(1,2,0,'ARM610/128','HD4-46.hdf',rom='RISCOS600.ROM')
+        shutdown()
+        guest(2,3,3,'ARM710/128','Editors.hdf','HD5.hdf','RISCOS700.ROM')
+        shutdown()
+        (folder/'RISCOS256.ROM').write_bytes(b'256')
+        guest(3,0,0,'SA110/256','HD4-46.hdf',rom='RISCOS256.ROM')
+        shutdown()
+        (temp/'guest-fail').touch()
+        press()
+        status(4)
+        (temp/'guest-fail').unlink()
+        guest(0,0,0,'SA110/128','HD4-46.hdf')
+        shutdown()
+        action('Stop')
+        assert 'Kein aktiver' in action('Stop')
+        print('PASS: OSD profiles, ROM fallback, all drive choices, clean guest stop, retry and no queued starts')
+
+        previous = log.read_bytes()
+        action('Start')
+        status(0)
+        assert log.read_bytes() == previous and not read_load()
+        core.write_text('MENU')
+        wait_for(unlocked)
+        assert 'Kein aktiver' in action('Stop')
+        print('PASS: OSD supervisor restarts without replay and exits on core change')
+    finally:
+        done.set()
+        worker.join()
+        ddr.close()
+        core.write_text('MENU')
+
 def exercise(src, root):
     media, temp = root / 'media/fat', root / 'tmp'
     folder = media / 'games/RiscPC'
@@ -78,11 +227,14 @@ def exercise(src, root):
     (media/'_Computer/RiscPC.rbf').touch()
     core.write_text('MENU')
     (folder/'RISCOS.ROM').write_bytes(b'No ROM')
+    (temp/'iomem').touch()
     def rewrite(s):
         return (s.replace('/tmp/',str(temp)+'/').replace('/media/fat',str(media))
+                .replace('/dev/mem',str(temp/'ddr')).replace('/proc/iomem',str(temp/'iomem'))
                 .replace('/dev/MiSTer_cmd',str(fifo)))
     (root/'stub.c').write_text(rewrite(STUB))
-    (root/'rpc_menu.h').write_text(rewrite((src/'rpc_menu.h').read_text()))
+    for header in ['rpc_menu.h', 'rpc_osd.h']:
+        (root/header).write_text(rewrite((src/header).read_text()))
     sp.run(['gcc','-std=gnu11','-Wall','-Werror','-O2','stub.c','-o',str(media/'riscpc-desktop')],
            check=True,cwd=root)
     for f in [src/'RiscPC.sh', *sorted((src/'Scripts').glob('RiscPC_*.sh'))]:
@@ -106,7 +258,7 @@ def exercise(src, root):
         assert drives+'['+str(folder/rom)+']' in log.read_text(),log.read_text()[-300:]
     action('RAMtest')
     assert 'RAM tested' in (folder/'RAMtest.log').read_text()
-    action('Start',fail=True)
+    action('', '--menu-start',fail=True)
     action('Editors',fail=True)
     (folder/'HD4.hdf').touch()
     action('Demos',fail=True)
@@ -157,18 +309,18 @@ def exercise(src, root):
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.56    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.57    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:
         fcntl.flock(active,fcntl.LOCK_EX)
-        action('Start',fail=True)
+        action('', '--menu-start',fail=True)
         action('Benchmark',fail=True)
     os.mkfifo(fifo)
     fd=os.open(fifo,os.O_RDWR|os.O_NONBLOCK)
     try:
         # Simulates Main reading its FIFO after the launcher script returns.
-        action('Start')
+        action('', '--menu-start')
         def read_load():
             try: data=os.read(fd,256)
             except BlockingIOError: return False
@@ -176,10 +328,10 @@ def exercise(src, root):
             return True
         wait_for(read_load)
         assert 'Watching' not in log.read_text()
-        action('Start',fail=True)
+        action('', '--menu-start',fail=True)
         core.write_text('RiscPC')
         expect('HD4.hdf')
-        action('Start',fail=True)
+        action('', '--menu-start',fail=True)
         action('Benchmark',fail=True)
         action('Stop')
         finish()
@@ -193,14 +345,15 @@ def exercise(src, root):
                                    ('700','ARM710/128','RISCOS700.ROM'),
                                    ('600','ARM610/128','RISCOS600.ROM'),
                                    ('256','SA110/256','RISCOS256.ROM'),
-                                   ('Start','SA110/128','RISCOS.ROM')]:
+                                   ('','SA110/128','RISCOS.ROM')]:
             (folder/rom).write_bytes(b'No ROM')
-            action(script)
+            if script: action(script)
+            else: action('', '--menu-start')
             expect('HD4.hdf',rom=rom)
             assert 'Machine '+profile in log.read_text()
             action('Stop')
             finish()
-            if script!='Start':
+            if script:
                 snap=folder/f'RiscPC-{script}.log'
                 wait_for(lambda: snap.exists() and snap.read_bytes()==log.read_bytes())
         print('PASS: ARM610/710 and SA110 profiles, RAM test, ROM selection and safe defaults')
@@ -240,6 +393,7 @@ def exercise(src, root):
         assert not read_load()
         action('Stop')
         assert 'cancelled' in log.read_text()
+        exercise_osd(root,action,read_load,expect,finish)
     finally: os.close(fd)
     # A FIFO without a reader cannot block. Wait for a manual selection.
     action('Editors')
@@ -253,7 +407,7 @@ def exercise(src, root):
     fifo.write_text('do not write')
     core.write_text('MENU')
     (temp/'large').touch()
-    action('Start')
+    action('', '--menu-start')
     wait_for(lambda: 'manually' in log.read_text())
     assert fifo.read_text()=='do not write'
     core.write_text('RiscPC')

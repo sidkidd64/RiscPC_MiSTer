@@ -6,6 +6,11 @@ module icebird_link (
     input  wire [10:0] ps2_key,
     input  wire [24:0] ps2_mouse,
     input  wire input_blocked, stop_desktop,
+    input  wire start_desktop,
+    input  wire [5:0] profile,
+    output wire launch_ready,
+    output wire [2:0] launch_error,
+    output reg  launching,
     output wire [2:0] kbd_leds, kbd_led_use,
     output wire [15:0] pcm_left, pcm_right,
     input  wire [18:0] pixel_addr,
@@ -19,7 +24,8 @@ module icebird_link (
     input  wire [63:0] rdata
 );
     // Byte addresses. The 64-bit DDR port takes bits 31..3.
-    localparam [31:0] STATUS = 32'h34000000, HEADER = 32'h34000040,
+    localparam [31:0] STATUS = 32'h34000000, PROFILE = 32'h34000008,
+                     HEADER = 32'h34000040,
                      INPUT_HEAD = 32'h34000080, INPUT_RING = 32'h34000400,
                      PCM_BASE = 32'h34010000,
                      EVEN_BUF = 32'h34040000, ODD_BUF = 32'h34080000,
@@ -27,7 +33,7 @@ module icebird_link (
     localparam [3:0] IDLE=0, BEACON=1, REQUEST=2, HEADER_DATA=3,
                      READ_BLOCK=4, COPY=5, CHECK=6, CHECK_DATA=7,
                      WRITE_EVENT=8, WRITE_HEAD=9, SCAN_REQ=10, SCAN_COPY=11,
-                     PCM_REQ=12, PCM_COPY=13;
+                     PCM_REQ=12, PCM_COPY=13, WRITE_PROFILE=14;
     reg [3:0] state = IDLE;
     reg [23:0] ack;
     reg [31:0] last_header;
@@ -129,13 +135,57 @@ module icebird_link (
 
     assign live = age < 30;
     assign indexed = front_indexed;
+
+    // The launcher owns the upper HEADER word only while waiting at the
+    // test card. It echoes the profile tick and acknowledges launch_seq.
+    // Require two distinct, recent echoes. A retained DDR word must never
+    // arm Start, even when the 8-bit tick wraps back to its old value.
+    reg [7:0] launch_seq, last_echo;
+    reg [5:0] captured;
+    reg echo_seen, armed, start_held;
+    wire [7:0] echo_age = tick - control[23:16];
+    wire valid_echo = !live && control[31:24] == 8'h5c &&
+                      control[15:8] == launch_seq && control[7:0] <= 4 &&
+                      echo_age < 30;
+    assign launch_ready = armed && valid_echo;
+    assign launch_error = launch_ready ? control[2:0] : 3'd0;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            launch_seq <= 0;
+            captured <= 0;
+            start_held <= 0;
+            launching <= 0;
+            last_echo <= 0;
+            echo_seen <= 0;
+            armed <= 0;
+        end else begin
+            start_held <= start_desktop;
+            last_echo <= control[23:16];
+            echo_seen <= valid_echo;
+            if (!valid_echo) armed <= 0;
+            else if (echo_seen && last_echo != control[23:16]) armed <= 1;
+            if (live || launch_ready) launching <= 0;
+            // Freeze the complete cold-boot choice until the next request.
+            // Advancing the sequence immediately invalidates the old ACK.
+            if (launch_ready && start_desktop && !start_held) begin
+                launch_seq <= launch_seq + 1'd1;
+                captured <= profile;
+                launching <= 1;
+                armed <= 0;
+            end
+        end
+    end
+
     assign rd = state == REQUEST || state == READ_BLOCK || state == CHECK ||
                 state == SCAN_REQ || state == PCM_REQ;
-    assign wr = state == BEACON || state == WRITE_EVENT || state == WRITE_HEAD;
+    assign wr = state == BEACON || state == WRITE_PROFILE ||
+                state == WRITE_EVENT || state == WRITE_HEAD;
     assign burst = (scan_busy || pcm_busy || state == READ_BLOCK || state == COPY) ? 8'd32 : 8'd1;
     assign addr = state == WRITE_EVENT ? {INPUT_RING[31:10],event_seq[6:0]} :
                   state == WRITE_HEAD ? INPUT_HEAD[31:3] :
                   state == BEACON ? STATUS[31:3] :
+                  state == WRITE_PROFILE ? PROFILE[31:3] :
                   pcm_busy ? {PCM_BASE[31:14],pcm_block[5:0],5'b0} :
                   scan_busy ? scan_base[31:3] + {13'd0,fetched[15:5],5'b0} :
                   (state == READ_BLOCK || state == COPY) ?
@@ -318,7 +368,14 @@ module icebird_link (
                     state <= WRITE_HEAD;
                 end
                 WRITE_HEAD: if (!busy) state <= IDLE;
-                BEACON: if (!busy) state <= IDLE;
+                BEACON: if (!busy) begin
+                    // Pair RPCP with the committed heartbeat, including if
+                    // vblank occurred again during a stalled STATUS write.
+                    wdata <= {32'h52504350,wdata[31:24],launch_seq,
+                              2'b00,profile,2'b00,captured};
+                    state <= WRITE_PROFILE;
+                end
+                WRITE_PROFILE: if (!busy) state <= IDLE;
                 PCM_REQ: if (!busy) state <= PCM_COPY;
                 PCM_COPY: if (ready && &pcm_put[5:1]) state <= IDLE;
                 SCAN_REQ: if (!busy) state <= SCAN_COPY;

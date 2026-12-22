@@ -18,6 +18,10 @@ module test_vga;
     integer cycles = 0;
     wire busy = cycles[2:0] < 3;
     reg stop_desktop = 0;
+    wire start_desktop = 0;
+    wire [5:0] profile = 0;
+    wire launch_ready, launching;
+    wire [2:0] launch_error;
     icebird_link dut (.*);
     always #19.841 clk = ~clk;
 
@@ -71,6 +75,9 @@ module test_vga;
                 if (pa == 32'h34000000) begin
                     if (wdata[63:32] !== 32'h52504346) $fatal(1,"wrong VGA signature");
                     ack <= wdata[23:0];
+                end else if (pa == 32'h34000008) begin
+                    if ({wdata[63:32],wdata[23:0]} !== {32'h52504350,24'b0})
+                        $fatal(1,"wrong profile beacon during VGA");
                 end else if (pa !== 32'h34000080) $fatal(1,"unexpected write %h",pa);
             end else begin
                 left <= burst;

@@ -1,4 +1,4 @@
-name: RiscPC v0.0.56 Icebird, SA-110 memory, arithmetic and FPA traps
+name: RiscPC v0.0.57 Icebird, OSD CPU and IDE profiles
 on:
   push:
     paths:
@@ -54,7 +54,7 @@ jobs:
           mkdir dist
           (cd build && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > rtl-inputs
           cp -R build dist/source
-          sed -n '/^## v0.0.56 /,/^## v0.0.55 /{ /^## v0.0.55 /!p; }' README.md > dist/START.md
+          sed -n '/^## v0.0.57 /,/^## v0.0.56 /{ /^## v0.0.56 /!p; }' README.md > dist/START.md
           test -s dist/START.md
           cp fpga/{card.py,icebird.hex,test_audio.sv,test_video.sv,test_vga.sv,test_link.sv,prepare.sh,icebird-live.c,live_scene.h} dist/source/
           cp .github/workflows/{icebird-fpga,icebird-media}.yml dist/source/
@@ -240,14 +240,14 @@ jobs:
       - name: Upload the MiSTer core and matching sources
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.56-DE10-Nano
+          name: RiscPC-v0.0.57-DE10-Nano
           path: dist/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.56-reports
+          name: RiscPC-v0.0.57-reports
           path: |
             compile.log
             build/frame.rgb565

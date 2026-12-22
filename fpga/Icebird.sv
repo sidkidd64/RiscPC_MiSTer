@@ -50,22 +50,46 @@ assign BUTTONS = 0;
 
 localparam CONF_STR = {
     "RiscPC;;",
-    "-,ARM610 / ARM710 / SA-110;",
+    "H0H8O[10:9],CPU,StrongARM 128M,ARM610 128M,ARM710 128M,StrongARM 256M;",
+    "H0H8O[12:11],Boot :4,Auto,HD4,HD4-46,Editors;",
+    "H0H8O[14:13],Data :5 (RO),Off,Demos,Pouet,HD5;",
+    "H0H8h2-,:4 changes lost on exit;",
+    "h3-,Check ROM in games/RiscPC;",
+    "h4-,Check :4 boot image;",
+    "h5-,Check :5 data image;",
+    "h6-,Start failed. See RiscPC.log;",
+    "h7-,Run Scripts > RiscPC_Start;",
+    "h8-,Starting desktop...;",
+    "h1H9T[15],Start desktop;",
+    "h9-,Use Source Auto for desktop;",
+    "-;",
     "O[5],Source,Auto,Test Only;",
     "O[6],USB input,On,Off;",
     "O[7],Sound,On,Muted;",
-    "-,After RISC OS shutdown;",
-    "T[8],Stop desktop;",
+    "H1-,After RISC OS shutdown;",
+    "H1T[8],Stop desktop;",
     "-;",
     "O[2:1],Pattern,Test Card,Colour Bars,Grid,Greyscale;",
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "v,0;",
-    "V,v0.0.56"
+    "V,v0.0.57"
 };
 
 wire clk_sys;
 wire [127:0] status;
+wire live, indexed, vga, vblank;
+wire launch_ready, launching;
+wire [2:0] launch_error;
+// hN shows a row when mask bit N is set, HN hides it. Profiles are
+// cold-boot choices. No model or image can be changed in a live session.
+wire [15:0] menu_mask = {
+    6'd0, status[5], launching && !live,                         // 9, 8
+    !live && !launch_ready && !launching,                       // 7
+    launch_error == 4, launch_error == 3,                       // 6, 5
+    launch_error == 2, launch_error == 1,                       // 4, 3
+    |status[10:9], launch_ready, live                           // 2, 1, 0
+};
 wire [10:0] ps2_key;
 wire [24:0] ps2_mouse;
 wire [2:0] kbd_leds, kbd_led_use;
@@ -84,7 +108,7 @@ pll pll (
 hps_io #(.CONF_STR(CONF_STR)) hps_io (
     .clk_sys(clk_sys), .HPS_BUS(HPS_BUS), .EXT_BUS(), .gamma_bus(),
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
-    .buttons(), .status(status), .status_menumask(16'd0),
+    .buttons(), .status(status), .status_menumask(menu_mask),
     .status_set(1'b0), .status_in(128'd0), .ioctl_wait(1'b0),
     .ioctl_upload_req(1'b0), .sd_rd(1'b0), .sd_wr(1'b0),
     .info_req(1'b0), .ps2_kbd_led_use(kbd_led_use), .ps2_kbd_led_status(kbd_leds),
@@ -104,7 +128,6 @@ always @(posedge clk_sys) reset_pipe <= {reset_pipe[0],RESET};
 
 wire [18:0] pixel_addr;
 wire [23:0] pixel;
-wire live, indexed, vga, vblank;
 assign LED_USER = live && indexed;
 assign DDRAM_CLK = clk_sys;
 assign DDRAM_BE = 8'hff;
@@ -112,6 +135,8 @@ icebird_link link (
     .clk(clk_sys), .reset(reset_pipe[1]), .vblank(vblank),
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
     .stop_desktop(status[8]),
+    .start_desktop(status[15] && !status[5]), .profile(status[14:9]),
+    .launch_ready(launch_ready), .launch_error(launch_error), .launching(launching),
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
     .kbd_leds(kbd_leds), .kbd_led_use(kbd_led_use),
     .pcm_left(pcm_left), .pcm_right(pcm_right),

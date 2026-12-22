@@ -4,6 +4,26 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.57 — CPU and IDE profiles in the MiSTer OSD
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+After a clean RISC OS shutdown and **F12 → Stop desktop**, back up your installation. Update `_Computer/RiscPC.rbf`, `riscpc-desktop`, `RiscPC.sh` and `Scripts/RiscPC_Start.sh` together. Keep the existing ROMs and disks in `games/RiscPC/`.
+
+Run **Scripts → RiscPC_Start** once. At the title card open **F12**, set **Source** to **Auto**, choose the profiles and select **Start desktop**. Close the menu to see the guest. The usual combination is **StrongARM 128M / Auto / Off**.
+
+| Option | Image selection |
+| --- | --- |
+| CPU | StrongARM 128M uses `RISCOS.ROM`. ARM610 and ARM710 prefer `RISCOS600.ROM` and `RISCOS700.ROM` respectively, falling back to `RISCOS.ROM` if absent. StrongARM 256M needs a compatible `RISCOS256.ROM` (4.39 or later). |
+| Boot :4 | Auto prefers `HD4-46.hdf` if present, otherwise `HD4.hdf`. HD4, HD4-46 and Editors select `HD4.hdf`, `HD4-46.hdf` and `Editors.hdf` explicitly. |
+| Data :5 (RO) | Off, `Demos.hdf`, `Pouet.hdf` or `HD5.hdf`. Always read-only. |
+
+**Only StrongARM 128M saves changes to :4.** The other profiles keep up to 8 MiB of changed sectors in memory and discard them on exit. Never use them for work you want to keep.
+
+To switch profiles, shut down RISC OS, wait for confirmation, then select **F12 → Stop desktop**. The starter stays available for another selection when the card returns. Changing cores or running the optional RiscPC_Stop script ends the starter. Existing direct launchers still work separately.
+
+The FPGA snapshots the selection on Start. The supervisor checks for a fresh profile heartbeat and opens a new guest process for each launch. Missing files leave the menu available for retry. Check `games/RiscPC/OSD.log` for selections and `RiscPC.log` for guest errors. The testbench exercises stalled writes, stale requests and live lockout. The launcher test uses a mock DDR page without a ROM.
+
 ## v0.0.56 — StrongARM memory, arithmetic and FPA exceptions
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

@@ -35,7 +35,7 @@ for opt do
         --no-boot) noboot=--no-boot ;;
         --editors) editors=yes; hd4=$dir/Editors.hdf ;;
         --menu-start|--menu-wait|--menu-burst) menu=$opt ;;
-        --ram-test|--menu-stop|--menu-benchmark|--upgrade)
+        --ram-test|--menu-stop|--menu-benchmark|--menu-osd|--upgrade)
             if [ "$#" != 1 ]; then echo "Use $opt alone." >&2; exit 1; fi
             standalone=$opt ;;
         --benchmark|--rom-only|--sound-test|--selftest|--colours|--check-ide)
@@ -90,7 +90,7 @@ if [ -n "$trial" ] && { [ -z "$standalone" ] || [ "$standalone" = --rom-only ]; 
     "$bin" --check-profile "$rom"
 fi
 case "$standalone" in
-    --ram-test|--menu-stop|--menu-benchmark|--benchmark|--selftest|--sound-test|--colours)
+    --ram-test|--menu-stop|--menu-benchmark|--menu-osd|--benchmark|--selftest|--sound-test|--colours)
         "$bin" ${cpu:+"$cpu"} "$standalone"; exit ;;
     --upgrade) "$bin" --upgrade-ide "$original" "$upgrade"; exit ;;
     --rom-only) "$bin" ${cpu:+"$cpu"} ${uk:+"$uk"} "$rom"; exit ;;

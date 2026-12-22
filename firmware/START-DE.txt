@@ -1,4 +1,4 @@
-RiscPC v0.0.56 für den MiSTer DE10-Nano
+RiscPC v0.0.57 für den MiSTer DE10-Nano
 Icebird Edition
 
 UPDATE UND START OHNE SSH
@@ -14,46 +14,56 @@ UPDATE UND START OHNE SSH
    RiscPC.rbf             nach /media/fat/_Computer/
    RiscPC.sh              nach /media/fat/
    riscpc-desktop         nach /media/fat/
-   Scripts/RiscPC_*.sh    nach /media/fat/Scripts/
+   Scripts/RiscPC_Start.sh nach /media/fat/Scripts/
 
-   Für die neue statische Startkarte mit ARM610, ARM710 und StrongARM
-   nur RiscPC.rbf aktualisieren, falls der ARM-Teil bereits v0.0.56 ist.
-   Die drei Logos zeigen die unterstützten Modelle. Das Startskript
-   wählt den Prozessor. Die ältere FPGA-Datei aus v0.0.50 bleibt kompatibel.
-   Die Scripts mit dem bestehenden Ordner zusammenführen. Namen und
-   Zeilenenden beibehalten. ROM und Platten unter games/RiscPC lassen.
-   Vorhandene Installationen ab 0.0.46 brauchen kein neues Image.
-   Fallback/Blank.hdf ist eine leere Testplatte. Nichts damit ersetzen.
+   Alle vier Dateien zusammen aktualisieren. Den Inhalt der Ordner
+   zusammenführen. ROM, Festplatten und eigene Scripts beibehalten.
+   Der neue Starter wartet auf eine Antwort der passenden FPGA-Version.
+   Bei einer älteren RBF startet er keinen Gast. Eine Neuinstallation
+   von RISC OS ist für dieses Update nicht nötig.
 
-3. Optional im MiSTer-Hauptmenü unter Scripts RiscPC_Benchmark wählen.
-   Er liest weder ROM noch Festplatte und zeigt zwei Ergebnisse.
-   Der erste Wert gehört zur neuen CPU, der zweite zum v0.0.47-Pfad.
-   Die Ergebnisse bleiben unter games/RiscPC/Benchmark.log erhalten.
-   Beide Tests prüfen je 3 × 20 Millionen Befehle mit checksum=02ffba6c.
-   Unser 10-MIPS-Ziel gilt für den laufenden Desktop. Dafür ist der
-   folgende Versuch mit RiscPC_Result entscheidend.
+3. Im MiSTer-Hauptmenü einmal Scripts → RiscPC_Start wählen. Der Starter
+   lädt den Core. Bleibt MiSTer im Menü, innerhalb von 120 Sekunden
+   Computer → RiscPC selbst wählen. Die Startkarte bleibt sichtbar.
+   F12 öffnen, Source auf Auto stellen, CPU, Boot :4 und Data :5 (RO)
+   wählen und Start desktop drücken. F12 schließt das Menü.
+   Der normale Start verwendet StrongARM 128M, Auto und Off.
 
-4. Im Hauptmenü Scripts → RiscPC_Start wählen. Der Starter fordert den
-   Core an und startet den ARM-Prozess einmalig im Hintergrund. Falls
-   MiSTer im Menü bleibt, innerhalb von 120 Sekunden Computer → RiscPC
-   selbst auswählen. Bei der ersten Nutzung die MiSTer-Rückfrage für
-   Scripts prüfen. Es gibt keine Änderung an der Startkonfiguration.
+4. Unter games/RiscPC/ gelten folgende Dateinamen.
 
-   Im F12-Menü Source auf Auto, USB input und Sound auf On stellen,
-   dann das Menü schließen. Der Core allein
-   zeigt nur die Testkarte. Beim Start mit Script sollte RISC OS 3.70
-   mit !Boot in 640 × 480 und 256 Farben erscheinen.
+   CPU             ROM                 Schreiben auf :4
+   StrongARM 128M  RISCOS.ROM          dauerhaft
+   ARM610 128M     RISCOS600.ROM       nur in dieser Sitzung
+   ARM710 128M     RISCOS700.ROM       nur in dieser Sitzung
+   StrongARM 256M  RISCOS256.ROM       nur in dieser Sitzung
 
-5. Vor einem Wechsel Dateien speichern und RISC OS herunterfahren.
-   Erst nach der Bestätigung F12 → Stop desktop wählen. Warten, bis
-   die Testkarte wieder erscheint. Bei einem ausstehenden Start hilft
-   Scripts → RiscPC_Stop. Bei laufendem Desktop ersetzt kein Stop-Befehl
-   das Herunterfahren in RISC OS.
+   Bei ARM610 und ARM710 ersetzt RISCOS.ROM ein fehlendes Modell-ROM.
+   Die 256-MiB-Option benötigt ein passendes ROM ab 4.39.
+   Bei den drei Testprofilen gehen Änderungen auf :4 beim Beenden
+   verloren. Die Änderungen dürfen bis zu 8 MiB belegen.
 
-NEUE TESTPROFILE IN SCRIPTS
+   Boot :4         Auto bevorzugt HD4-46.hdf und nutzt sonst HD4.hdf.
+                   HD4, HD4-46 und Editors verlangen jeweils genau
+                   HD4.hdf, HD4-46.hdf bzw. Editors.hdf.
+   Data :5 (RO)    Off, Demos.hdf, Pouet.hdf oder HD5.hdf.
+                   :5 ist immer schreibgeschützt.
 
-Vor dem Wechsel die laufende Sitzung wie in Schritt 5 beenden.
-Alle Profile laden dieselbe RiscPC.rbf. Die Auswahl gilt für einen Start.
+   Die Auswahl verwendet vorhandene ADFS-Platten. Bei fehlenden Dateien
+   das Profil in F12 korrigieren und Start desktop erneut wählen.
+   OSD.log enthält den Startversuch, RiscPC.log die Gastmeldungen.
+   Wenn der Core direkt geladen wurde, zuerst RiscPC_Start ausführen.
+
+5. Zum Profilwechsel Dateien speichern, RISC OS herunterfahren und die
+   Bestätigung abwarten. Erst dann F12 → Stop desktop wählen. Sobald die
+   Startkarte zurück ist, in F12 das nächste Profil wählen und mit
+   Start desktop neu starten. Der Starter wartet weiter, bis der Core
+   gewechselt oder der Starter mit RiscPC_Stop beendet wird.
+
+OPTIONALE SCRIPTS AUS DEM VOLLPAKET
+
+Das OSD benötigt nur RiscPC_Start im Ordner Scripts. Die älteren
+Direktstarter und Diagnoseprogramme bleiben separat nutzbar. Vor einem
+Direktstart den wartenden Starter wie in Schritt 5 beenden.
 
 RiscPC_RAMtest  Prüft zweimal 256 MiB RAM und 2 MiB VRAM ohne ROM
                 und Festplatten. Ergebnis unter games/RiscPC/RAMtest.log.
@@ -79,13 +89,12 @@ RiscPC-ROM ab 4.39 verwenden. Umbenennen des 3.70-ROMs hilft nicht.
 Die bekannte englische 3.70-Variante wird bei 256 MiB abgewiesen.
 Andere ROMs sind ungetestet. Beide 256-MiB-Tests verlangen zu Beginn
 mindestens 320 MiB verfügbaren Linux-Speicher. Zurück zum normalen
-StrongARM mit 128 MiB und beschreibbarer :4 geht es mit RiscPC_Start.
+StrongARM mit 128 MiB und beschreibbarer :4 geht es mit StrongARM 128M.
 
 STARTVARIANTEN IM MENÜ SCRIPTS
 
-RiscPC_Start    Bootplatte :4 beschreibbar. Vorrang hat HD4-46.hdf,
-                ansonsten HD4.hdf. Das eigene ROM heißt RISCOS.ROM.
-RiscPC_Demos    Wie Start plus Demos.hdf als schreibgeschützte :5.
+RiscPC_Start    Wartet auf die CPU- und Plattenauswahl im OSD.
+RiscPC_Demos    StrongARM 128M mit Auto und Demos.hdf als :5.
                 Eine Kopie des eigenen ADFS-Images verwenden.
 RiscPC_Overscan Nur :4, Multisync, automatische Zeilenbreite und
                 doppelte Lautstärke nach dem Desktopstart. Lautsprecher
@@ -97,7 +106,7 @@ RiscPC_Result   Zeigt das letzte volle 30-Sekunden-Fenster und nach
                 !Boot zwei Minuten ohne Eingaben warten. Fenster mit
                 Wimp_Poll oder Wimp_PollIdle fallen aus dem Mittel heraus.
 RiscPC_Burst    Normale Bootplatte, CPU-Pfad aus 0.0.47 zum Vergleich.
-RiscPC_Wait     Wie Start mit manueller Core-Auswahl innerhalb von 120 s.
+RiscPC_Wait     Direktstart mit manueller Core-Auswahl innerhalb von 120 s.
 RiscPC_Stop     Wartenden Start abbrechen oder Menüprozess beenden.
 
 Die Logdateien stehen unter games/RiscPC/. RiscPC.log enthält die
@@ -121,7 +130,8 @@ Das echte ROM und die Einstellungen auf der Platte bleiben unverändert.
 
 TEMPO UND DEMOS TESTEN
 
-Mit RiscPC_Start starten. Nach !Boot den Desktop am besten 120 Sekunden
+In F12 StrongARM 128M, Auto, Off wählen und Start desktop drücken.
+Nach !Boot den Desktop am besten 120 Sekunden
 in 640 × 480 mit 256 Farben stehen lassen. Herunterfahren und wie oben
 beenden. Vor dem nächsten Start unter Scripts → RiscPC_Result die
 Auswertung ablesen. Entscheidend ist „3 ruhige Fenster im Mittel“.
@@ -153,8 +163,8 @@ Unter JIT interval zählt watched neu überwachte Codeblöcke im RAM,
 revoked die beim Schreiben freigegebenen 1-KiB-Seiten und masked die
 nativ ausgeführten Befehle bei anstehendem, gesperrtem IRQ.
 
-Für ZeroG das normale Startscript der jeweiligen Platte wählen. Mit der
-separaten Pouët-Sammlung RiscPC_Pouet aufrufen. Auf :5 unter Demos →
+Für ZeroG die passende Festplatte wählen. Liegt die Pouët-Sammlung als
+Pouet.hdf vor, in F12 Data :5 auf Pouet stellen. Auf :5 unter Demos →
 2026 → ZeroG die Anwendung !ZeroG öffnen. Der ältere Diagnosestarter
 für v0.0.51 oder v0.0.52 enthält seine eigene ARM-Datei. Für den Vergleich die
 Laufzeit und die Stellen mit Bild- oder Tonaussetzern notieren. Vor
