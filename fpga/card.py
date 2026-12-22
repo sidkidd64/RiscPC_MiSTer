@@ -202,7 +202,7 @@ def processor(x, y, model, accent):
     box(x+6, y+6, 5, 1, 10)
     box(x+6, y+7, 1, 4, 10)
     # Heavy ARM capitals with lighter processor numbers. Each row is
-    # a seven-bit mask. Set the word on a slight forward slant.
+    # a seven-bit mask, aligned to the same origin on every row.
     glyphs = {
         'A': '1c366363637f7f6363', 'R': '7c7e63637e7c6e6763',
         'M': '63777f7f6b63636363', '6': '1c3060607c6666663c',
@@ -217,8 +217,7 @@ def processor(x, y, model, accent):
         for row,bits in enumerate(bytes.fromhex(glyphs[ch])):
             for col in range(7):
                 if bits & (64 >> col):
-                    dx = col + (9-row)//6
-                    box(pen+dx, y+4+row, 1, 1, 10 if ch in 'ARM' else accent)
+                    box(pen+col, y+4+row, 1, 1, 10 if ch in 'ARM' else accent)
         pen += 9 if ch in 'ARM' else 8
 
 

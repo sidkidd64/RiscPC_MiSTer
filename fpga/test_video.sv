@@ -96,6 +96,12 @@ module test_video;
                             if (x == 232 && y == 327) check_rgb(24'hffffff);
                             if (x == 248 && y == 310) check_rgb(24'h081226);
                             if (x == 390 && y == 345) check_rgb(24'hffffff);
+                            // The left stem of R must stay vertical in
+                            // ARM610, ARM710 and StrongARM across all nine rows.
+                            if (y >= 384 && y < 402) begin
+                                if (x == 106 || x == 286 || x == 562) check_rgb(24'hffffff);
+                                if (x == 105 || x == 285 || x == 561) check_rgb(24'h081226);
+                            end
                             // Check chip dies and the empty former sweep area.
                             if (y == 394) begin
                                 if (x == 62) check_rgb(24'h43e8ff);
