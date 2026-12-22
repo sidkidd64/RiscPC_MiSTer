@@ -185,6 +185,43 @@ def badge(x, y):
           (138,23),(137,18),(138,13),(140,9),(144,5),(148,3),(153,3),(158,4))
 
 
+# A static processor family signature, independent of the selected HPS CPU.
+# The lettering is drawn on the same pixel grid as the case badge.
+def processor(x, y, model, accent):
+    # Square package with exposed pins, a bevel, a pin-one dot and a die.
+    for i in range(4, 13, 2):
+        for edge in (0, 15):
+            box(x+i, y+edge, 1, 2, 8)
+            box(x+edge, y+i, 2, 1, 8)
+    box(x+2, y+2, 13, 13, 3)
+    box(x+2, y+2, 13, 1, accent)
+    box(x+2, y+3, 1, 12, accent)
+    box(x+3, y+3, 11, 11, 1)
+    box(x+4, y+4, 1, 1, 10)
+    box(x+6, y+6, 6, 6, accent)
+    box(x+6, y+6, 5, 1, 10)
+    box(x+6, y+7, 1, 4, 10)
+    # Heavy ARM capitals with lighter processor numbers. Each row is
+    # a seven-bit mask. Set the word on a slight forward slant.
+    glyphs = {
+        'A': '1c366363637f7f6363', 'R': '7c7e63637e7c6e6763',
+        'M': '63777f7f6b63636363', '6': '1c3060607c6666663c',
+        '7': '7e060c0c1818303030', '1': '18381818181818187e',
+        '0': '3c666666666666663c', 'S': '3e6060603c0606067c',
+        't': '18187e18181818180e', 'r': '00006c766060606060',
+        'o': '00003c66666666663c', 'n': '00007c666666666666',
+        'g': '00003e666666663e067c',
+    }
+    pen = x+22
+    for ch in model:
+        for row,bits in enumerate(bytes.fromhex(glyphs[ch])):
+            for col in range(7):
+                if bits & (64 >> col):
+                    dx = col + (9-row)//6
+                    box(pen+dx, y+4+row, 1, 1, 10 if ch in 'ARM' else accent)
+        pen += 9 if ch in 'ARM' else 8
+
+
 for x in (0,319):
     box(x,0,1,H,10)
 for y in (0,239):
@@ -196,17 +233,15 @@ for i in range(3):
     x = 16 + 5*i
     poly(5+i,(x,19),(x+3,12),(x+6,12),(x+3,19))
 text(37,12,'RiscPC /MiSTer FPGA',9)
-text(263,12,'V0.0.50',13)
+text(263,12,'V0.0.56',13)
 landscape()
 bird()
 credit('Code by:', 'SIDKidd64 & AIce')
 credit('Icebird Logo by:', 'gizmo64k', right=True)
 badge(79,142)
-for i,c in enumerate((0,1,2,3,4,5,6,7,8,9,10,14,13,11,12,15)):
-    box(32+i*16,184,16,12,c)
-box(32,206,256,1,3)
-for i in range(17):
-    box(32+i*16,204,1,5 if i%4 == 0 else 2,7 if i%4 == 0 else 5)
+processor(22,188,'ARM610',7)
+processor(112,188,'ARM710',15)
+processor(202,188,'StrongARM',13)
 text(16,220,'640X480',9)
 text(94,220,'SCRIPTS / RISCPC START',7)
 text(263,220,'F12 OSD',9)

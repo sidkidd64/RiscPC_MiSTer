@@ -10,7 +10,9 @@ Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-N
 
 ### Install and measure
 
-Shut down RISC OS, wait for confirmation and choose **F12 → Stop desktop**. Back up the current files. For an existing installation from v0.0.50 onwards, copy `riscpc-desktop`, `RiscPC.sh` and the supplied `Scripts/` contents to their existing locations. Keep the FPGA core, ROM, discs and separate transfer scripts. The FPGA title card can still show v0.0.50. The HPS startup banner and result script identify v0.0.56.
+Shut down RISC OS, wait for confirmation and choose **F12 → Stop desktop**. Back up the current files. For an existing installation from v0.0.50 onwards, copy `riscpc-desktop`, `RiscPC.sh` and the supplied `Scripts/` contents to their existing locations. Keep the ROM, discs and separate transfer scripts. The older v0.0.50 FPGA core remains compatible.
+
+For the new static v0.0.56 title card, back up and replace only `_Computer/RiscPC.rbf` if you already use the v0.0.56 desktop. The three pixel emblems show the supported processor family. The launch script selects the actual model. The card no longer has a moving marker, colour strip or scrolling OSD caption. The separate colour bars, grid and greyscale tests remain available in F12.
 
 For a comparable run, use **Scripts → RiscPC_Start**, SA-110, 128 MiB plus 2 MiB VRAM, the same boot disc and 640×480 in 256 colours. Leave the desktop untouched for at least two minutes after !Boot settles. Shut down and stop as above, then open **Scripts → RiscPC_Result**. The target is 15 MIPS. The last three consecutive complete 30-second samples with zero input and zero Poll delta must average at least 15,000 guest instructions per millisecond, using the totals before rounding. Save `games/RiscPC/RiscPC.log` before restarting. A synthetic benchmark cannot establish the desktop rate.
 

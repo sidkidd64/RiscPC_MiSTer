@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 `timescale 1ns/1ps
 module test_video;
-    reg clk = 0, reset = 0, freeze = 0;
+    reg clk = 0;
     reg [1:0] pattern = 0;
     wire [23:0] rgb;
     wire hs, vs, de;
     reg use_live = 0;
-    reg osd_open = 0;
     reg indexed = 0;
     reg vga = 0;
     reg [23:0] pixel;
@@ -19,8 +18,7 @@ module test_video;
         pixel <= {5'h19,pixel_addr};
         scan_addr <= pixel[18:0];
     end
-    icebird_video dut (.clk(clk), .reset(reset), .pattern(pattern), .freeze(freeze),
-                       .osd_open(osd_open),
+    icebird_video dut (.clk(clk), .pattern(pattern),
                        .pixel_addr(pixel_addr), .vblank(vblank),
                        .use_live(use_live), .indexed(indexed), .vga(vga), .pixel(pixel),
                        .rgb(rgb), .hs(hs), .vs(vs), .de(de));
@@ -30,6 +28,7 @@ module test_video;
     reg [3:0] level;
     reg [18:0] expected_pixel;
     integer blanks = 0;
+    reg [23:0] first_card [0:307199];
 
     task automatic check_rgb(input [23:0] expected);
         if (rgb !== expected)
@@ -39,7 +38,7 @@ module test_video;
     initial begin
         // The ROM and the output register add two rising edges to (0,0).
         @(negedge clk);
-        for (frame = 0; frame < 14; frame = frame + 1)
+        for (frame = 0; frame < 16; frame = frame + 1)
             for (y = 0; y < 525; y = y + 1)
                 for (x = 0; x < 800; x = x + 1) begin
                     @(negedge clk);
@@ -56,12 +55,11 @@ module test_video;
                     end
 
                     // Change the menu selection early. The current frame must
-                    // finish intact. Reset across HS without losing the raster.
+                    // finish intact. Return to the card for two full frames.
                     if (y == 123 && x == 207) begin
-                        pattern = pattern + 2'd1;
-                        freeze = ~freeze;
-                        use_live = frame == 3 || frame == 5 || (frame >= 7 && frame != 10);
-                        osd_open = frame == 7 || frame == 8;
+                        pattern = frame >= 13 ? 2'd0 : pattern + 2'd1;
+                        use_live = frame == 3 || frame == 5 ||
+                                   (frame >= 7 && frame != 10 && frame < 13);
                     end
                     if (vblank) begin
                         if (de || blanks != frame) $fatal(1,"bad blank pulse");
@@ -69,11 +67,6 @@ module test_video;
                         indexed = frame == 5 || frame >= 7;
                         vga = frame == 10 || frame == 11;
                     end
-                    if (frame == 1 && y == 200) begin
-                        if (x == 644) reset = 1;
-                        if (x == 780) reset = 0;
-                    end
-
                     if (!de) check_rgb(24'h000000);
                     else case (frame)
                         0: begin
@@ -103,9 +96,17 @@ module test_video;
                             if (x == 232 && y == 327) check_rgb(24'hffffff);
                             if (x == 248 && y == 310) check_rgb(24'h081226);
                             if (x == 390 && y == 345) check_rgb(24'hffffff);
-                            if (x >= 64 && x < 72 && y >= 410 && y < 416)
-                                check_rgb(24'hff9c46);
+                            // Check chip dies and the empty former sweep area.
+                            if (y == 394) begin
+                                if (x == 62) check_rgb(24'h43e8ff);
+                                if (x == 242) check_rgb(24'h75ed20);
+                                if (x == 422) check_rgb(24'hff9c46);
+                            end
+                            if (x >= 64 && x < 576 && y >= 410 && y < 416)
+                                check_rgb(24'h081226);
+                            first_card[y*640+x] = rgb;
                         end
+                        14,15: check_rgb(first_card[y*640+x]);
                         1,5: case (x / 80)
                             0: check_rgb(24'hffffff);
                             1: check_rgb(24'hffff00);
@@ -135,24 +136,12 @@ module test_video;
                         12: check_rgb({5'h19,expected_pixel});
                         6,8,9,10,13: begin
                             expected_pixel = (y*8/15)*640 + x;
-                            // The ribbon opens and closes mid-frame but only
-                            // takes effect at vertical blank. Check its first
-                            // glyph moving left and every pixel after closing.
-                            if ((frame == 8 || frame == 9) && x >= 32 && x < 608 &&
-                                y >= 440 && y < 472) begin
-                                if (y == 440 || y == 471) check_rgb(24'h2284c6);
-                                if (y == 448 && x == 68)
-                                    check_rgb(frame == 8 ? 24'h0e2040 : 24'hffffff);
-                                if (y == 448 && x == 69) check_rgb(24'hffffff);
-                                if (y == 448 && x == 197) check_rgb(24'hfff1c8);
-                                if (y == 456 && x == 73) check_rgb(24'h43e8ff);
-                                if (y == 456 && x == 196) check_rgb(24'hff9c46);
-                            end else check_rgb({5'h19,expected_pixel});
+                            check_rgb({5'h19,expected_pixel});
                         end
                     endcase
                 end
-        if (blanks != 14) $fatal(1,"missing blank pulse");
-        $display("PASS: 14 frames, sync, patterns, 320x240 2x, 640x256, 640x480 VGA, Test Only, fallback, OSD scroll and clean close");
+        if (blanks != 16) $fatal(1,"missing blank pulse");
+        $display("PASS: 16 frames, sync, patterns, 320x240 2x, 640x256, 640x480 VGA, Test Only, static processor card and clean fallback");
         $finish;
     end
 endmodule

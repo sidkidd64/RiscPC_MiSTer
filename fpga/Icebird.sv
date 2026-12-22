@@ -50,7 +50,7 @@ assign BUTTONS = 0;
 
 localparam CONF_STR = {
     "RiscPC;;",
-    "-,StrongARM SA-110;",
+    "-,ARM610 / ARM710 / SA-110;",
     "O[5],Source,Auto,Test Only;",
     "O[6],USB input,On,Off;",
     "O[7],Sound,On,Muted;",
@@ -58,17 +58,14 @@ localparam CONF_STR = {
     "T[8],Stop desktop;",
     "-;",
     "O[2:1],Pattern,Test Card,Colour Bars,Grid,Greyscale;",
-    "O[3],Sweep,Run,Pause;",
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
-    "T[0],Restart Sweep;",
     "v,0;",
-    "V,v0.0.50"
+    "V,v0.0.56"
 };
 
 wire clk_sys;
 wire [127:0] status;
-wire [1:0] buttons;
 wire [10:0] ps2_key;
 wire [24:0] ps2_mouse;
 wire [2:0] kbd_leds, kbd_led_use;
@@ -87,7 +84,7 @@ pll pll (
 hps_io #(.CONF_STR(CONF_STR)) hps_io (
     .clk_sys(clk_sys), .HPS_BUS(HPS_BUS), .EXT_BUS(), .gamma_bus(),
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
-    .buttons(buttons), .status(status), .status_menumask(16'd0),
+    .buttons(), .status(status), .status_menumask(16'd0),
     .status_set(1'b0), .status_in(128'd0), .ioctl_wait(1'b0),
     .ioctl_upload_req(1'b0), .sd_rd(1'b0), .sd_wr(1'b0),
     .info_req(1'b0), .ps2_kbd_led_use(kbd_led_use), .ps2_kbd_led_status(kbd_leds),
@@ -125,10 +122,10 @@ icebird_link link (
 );
 
 icebird_video video (
-    .clk(clk_sys), .reset(reset_pipe[1] | status[0] | buttons[1]),
+    .clk(clk_sys),
     .use_live(live && !status[5]), .indexed(indexed), .vga(vga), .pixel(pixel),
     .pixel_addr(pixel_addr), .vblank(vblank),
-    .osd_open(osd_pipe[1]), .pattern(status[2:1]), .freeze(status[3]),
+    .pattern(status[2:1]),
     .rgb({VGA_R,VGA_G,VGA_B}), .hs(VGA_HS), .vs(VGA_VS), .de(VGA_DE)
 );
 

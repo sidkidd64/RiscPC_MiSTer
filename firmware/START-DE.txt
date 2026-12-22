@@ -16,9 +16,10 @@ UPDATE UND START OHNE SSH
    riscpc-desktop         nach /media/fat/
    Scripts/RiscPC_*.sh    nach /media/fat/Scripts/
 
-   Die FPGA-Datei aus v0.0.50 kann bleiben. Beim kleinen Update
-   entfallen RiscPC.rbf und Setup. Auf der Startkarte steht weiterhin
-   V0.0.50. Im aktuellen RiscPC.log meldet sich der ARM-Teil als v0.0.56.
+   Für die neue statische Startkarte mit ARM610, ARM710 und StrongARM
+   nur RiscPC.rbf aktualisieren, falls der ARM-Teil bereits v0.0.56 ist.
+   Die drei Logos zeigen die unterstützten Modelle. Das Startskript
+   wählt den Prozessor. Die ältere FPGA-Datei aus v0.0.50 bleibt kompatibel.
    Die Scripts mit dem bestehenden Ordner zusammenführen. Namen und
    Zeilenenden beibehalten. ROM und Platten unter games/RiscPC lassen.
    Vorhandene Installationen ab 0.0.46 brauchen kein neues Image.
