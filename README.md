@@ -4,6 +4,26 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (optional 96 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.52 — Stereo mixing and desktop CPU performance
+
+[GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)
+
+### Install on v0.0.50 or v0.0.51
+
+Save your work, shut RISC OS down and wait for confirmation. Choose F12 → Stop desktop and wait for the test card. Back up your writable boot disc, launcher, executable and scripts. On Windows, replace RiscPC.sh and riscpc-desktop in the root of the MiSTer SD card and merge Scripts/RiscPC_*.sh into Scripts/. Keep your ROM, drives and current RiscPC.rbf. The FPGA test card still shows V0.0.50. Check for RiscPC v0.0.52 in games/RiscPC/RiscPC.log after starting the new ARM executable. Fresh installations need the full build and the steps in START-DE.txt.
+
+### Test on a DE10-Nano
+
+1. Choose Scripts → RiscPC_Start. After !Boot has settled, leave the 640×480, 256-colour desktop alone for at least 65 seconds. Shut down and stop as above. Before launching anything else, choose Scripts → RiscPC_Result. It checks the last full Desktop window against 10,000 instructions per millisecond using the actual elapsed time and instruction count. For a quiet desktop sample look for input=0. Other full-screen applications at the same resolution also count, so measure them separately.
+2. Save RiscPC.log and RiscPC.prev.log before the next start. Compare consecutive 30-second windows under the same conditions. The ROM-free benchmark and HDMI acknowledgements measure different things. Only a hardware run can confirm the desktop rate.
+3. For ZeroG use the regular launcher for the drive containing your copy. With the optional Pouët collection use RiscPC_Pouet and open :5 → Demos → 2026 → ZeroG → !ZeroG. The older v0.0.51 diagnostic launcher uses a different binary. Note the total duration, pauses in the animation and any audio breakup. Save the Live, JIT interval and SD0 interval lines. Keep a backup of :4 even when :5 is mounted read-only.
+
+### CPU changes and checks
+
+The A32 recompiler handles signed register-offset halfword loads and adjacent word loads with a shared permission check. A stereo loop can stay in one block across its back edge. Stores through any guest alias revoke trust in translated code on the same physical 1 KiB RAM page. After the first write, the recompiler compares instruction snapshots until recompilation. Short branch stubs can link to their successors. Native code can run while an IRQ is masked, with the usual device deadlines and interpreter checks for FIQ, aborts and changes to interrupt masks. Guest clocks and the audio output rate are unchanged.
+
+JIT interval reports watched blocks, revoked pages and instructions executed natively with an IRQ pending and masked. test_mix compares signed stereo accumulation, conditional loads, alignment and page boundaries with the interpreter. test_watch covers aliased writes, remaps and linked blocks. test_irq covers masked and unmasked interrupts in both addressing modes. These tests use synthetic guest programs and require no ROM or demos.
+
 ## v0.0.51 — Overscan text and faster SA-110 dispatch
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

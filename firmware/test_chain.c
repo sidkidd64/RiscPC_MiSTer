@@ -116,6 +116,7 @@ int main(void)
     memcpy(main_ram+(MIB+0x100)/4,b,sizeof b);
     memcpy(main_ram+(3*MIB+0x300)/4,c,sizeof c);
     main_ram[(3*MIB+0x300)/4]=0xe2522002; // different physical instruction
+    watch_ram=1;
     rpc_rom_base=image;
     rpc_rom_bytes=ROM_WINDOW;
     for (unsigned i=0;i<3;++i) translations[i]=6;

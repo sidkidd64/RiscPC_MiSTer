@@ -334,6 +334,34 @@ struct mapping mappings[3][RPC_GRANTS];
 // interpreter entry to a tag and a pointer (8 bytes on Cortex-A9).
 static uint32_t mapped_pa[3][RPC_GRANTS];
 static uint8_t table_used[130 * MIB / 1024];
+static struct rpc_watch *watched[128 * MIB / 1024];
+static int watch_ram;
+
+static void revoke_writes(uint32_t pa)
+{
+    for (unsigned i=0;i<RPC_GRANTS;i++)
+        if (mapped_pa[2][i]==(pa&~1023u))
+            mappings[2][i].tag |= RPC_TRACKED;
+}
+
+// Arm only after loading a guest. Synthetic setups which modify RAM from
+// the host directly use byte comparisons unless they explicitly opt in.
+void rpc_watch_code(struct rpc_watch *w,const uint32_t *base,const uint32_t **trusted)
+{
+    uintptr_t offset=(uintptr_t)base-(uintptr_t)main_ram;
+    if (!watch_ram || offset>=128*MIB || (offset&1023)) return;
+    unsigned page=offset>>10;
+    if (table_used[page]) return;
+    struct rpc_watch **head=watched+page;
+    if (!*head) revoke_writes(RAM+offset);
+    w->trusted=trusted;
+    w->prev=head;
+    w->next=*head;
+    if (*head) (*head)->prev=&w->next;
+    *head=w;
+    *trusted=base;
+    ++rpc_batch.watches;
+}
 
 static void invalidate_mappings(void)
 {
@@ -352,6 +380,17 @@ static inline void track_store(uint32_t a, uint32_t value, unsigned width)
     // Both byte and word stores (including STM) reach this point. A stale
     // marker costs one extra flush when the page is reused for other data.
     unsigned page = backing_page(a);
+    if (a>=RAM && watched[page]) {
+        // A single store revokes trust for every VA in this 1 KiB page.
+        // Leave the snapshots intact: mixed code/data pages now use live
+        // comparisons. A slot only arms again on fresh compilation.
+        do {
+            struct rpc_watch *w=watched[page];
+            *w->trusted=NULL;
+            rpc_unlink(w);
+        } while (watched[page]);
+        ++rpc_batch.unwatch;
+    }
     if (table_used[page]) {
         invalidate_mappings();
         table_used[page] = 0;
@@ -1709,10 +1748,7 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
             // A previously writable page just became a translation table.
             // Revoke direct stores through *all* existing RAM aliases.
             // VRAM always uses the tracked path, including its mirrors.
-            if (pa >= RAM)
-                for (unsigned i = 0; i < RPC_GRANTS; ++i)
-                    if (mapped_pa[2][i] == (pa & ~1023u))
-                        mappings[2][i].tag |= RPC_TRACKED;
+            if (pa >= RAM) revoke_writes(pa);
         }
     }
 #endif
@@ -1785,9 +1821,13 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
         m->base = word(*saved, kind == 2);
         // The inline path requires an exact tag. Decide once at fill time
         // whether this store needs tracking, not on every word or byte.
-        if (kind == 2 && (addr < RAM || table_used[backing_page(addr)]))
-            tag |= RPC_TRACKED;
+        if (kind == 2 && (addr < RAM || table_used[backing_page(addr)] ||
+                          watched[backing_page(addr)])) tag |= RPC_TRACKED;
         m->tag = tag;
+    } else if (kind==2 && (m->tag&RPC_TRACKED) && *saved>=RAM &&
+               !table_used[backing_page(*saved)] && !watched[backing_page(*saved)]) {
+        // The last watch was detached or a previous store revoked it.
+        m->tag=tag;
     }
     *pa = *saved | (va & 1023);
     return m->base + ((va >> 2) & 255);
@@ -2775,7 +2815,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.51 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.52 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2797,12 +2837,15 @@ int main(int argc, char **argv)
     arm_reset(CPUModel_SA110);
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    puts("RiscPC v0.0.51 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
+    puts("RiscPC v0.0.52 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI");
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no
         // writable guest mappings. Synthetic tests leave the pointer null.
-        if (!simulate) { rpc_rom_base=image; rpc_rom_bytes=ROM_WINDOW; }
+        if (!simulate) {
+            rpc_rom_base=image; rpc_rom_bytes=ROM_WINDOW;
+            watch_ram=1;
+        }
         if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
         const char *monitor=getenv("RISCPC_MONITOR");
         rpc_multisync = monitor && !strcmp(monitor,"1");

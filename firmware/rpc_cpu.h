@@ -13,9 +13,25 @@ struct rpc_batch {
     unsigned evictions, modified, guards, links, chains;
     // Contiguous stores share one base register on the HPS.
     unsigned done, fetch_pc, fetch_op;
+    unsigned watches, unwatch, masked;
     unsigned quiet; // live runs crossing the midpoint without device work
 };
 extern struct rpc_batch rpc_batch;
+// Only the guest CPU writes live main RAM. One reverse link per native
+// slot, outside the hot dispatch table. A watched backing page cannot
+// have any direct write grant, even through a different VA.
+struct rpc_watch {
+    struct rpc_watch **prev, *next;
+    const uint32_t **trusted;
+};
+static inline void rpc_unlink(struct rpc_watch *w)
+{
+    if (!w->prev) return;
+    *w->prev=w->next;
+    if (w->next) w->next->prev=w->prev;
+    w->prev=NULL;
+}
+extern void rpc_watch_code(struct rpc_watch *,const uint32_t *,const uint32_t **);
 extern const uint32_t *rpc_rom_base;
 extern uint32_t rpc_rom_bytes;
 extern int rpc_devices_idle(void);
@@ -47,7 +63,7 @@ struct mapping {
 // The A32 emitter uses the same data hash, mask and row pitch.
 enum { RPC_GRANTS = 256 };
 extern struct mapping mappings[3][RPC_GRANTS];
-enum { RPC_TRACKED = 4 }; // writes to VRAM or active page tables
+enum { RPC_TRACKED = 4 }; // writes to VRAM, active page tables or watched code
 
 static inline struct mapping *rpc_entry(uint32_t va, unsigned kind)
 {

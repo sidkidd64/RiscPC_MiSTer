@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.51. Keep this file in /media/fat/Scripts with Unix line endings.
+# RiscPC v0.0.52. Keep this file in /media/fat/Scripts with Unix line endings.
 if ! sh /media/fat/RiscPC.sh --menu-wait 2>&1; then
     echo "RiscPC: Fehler. Bitte pruefen."
     sleep 6

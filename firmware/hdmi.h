@@ -691,6 +691,7 @@ static int hdmi_run(int simulate, int chart)
     struct rpc_window window = {0};
     unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
     unsigned prior_quiet = rpc_batch.quiet;
+    unsigned watched0=0, revoked0=0, masked0=0;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
     while (!hdmi_stop) {
@@ -782,11 +783,15 @@ static int hdmi_run(int simulate, int chart)
             double ms = (double)(now-then);
             rpc_audio_stats(&pcm);
             if (rpc_batch.blocks)
-                printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u quiet=%u\n",
+                printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u quiet=%u watched=%u revoked=%u masked=%u\n",
                        rpc_batch.blocks-prior_blocks,rpc_batch.evictions-prior_evictions,
                        rpc_batch.modified-prior_modified,rpc_batch.guards-prior_guards,
                        rpc_batch.links-prior_links,
-                       rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet);
+                       rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet,
+                       rpc_batch.watches-watched0,rpc_batch.unwatch-revoked0,rpc_batch.masked-masked0);
+            watched0=rpc_batch.watches;
+            revoked0=rpc_batch.unwatch;
+            masked0=rpc_batch.masked;
             prior_quiet=rpc_batch.quiet;
             prior_blocks=rpc_batch.blocks;
             prior_evictions=rpc_batch.evictions;

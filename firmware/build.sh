@@ -36,7 +36,7 @@ if [ "$live" = 1 ]; then
     sed -e '/^#include "arm_common.h"/a #include "rpc_cpu.h"' \
         -e '/^static const uint32_t \*pccache2;/a #include "rpc_burst47.h"\n#include "rpc_native.h"\n#include "rpc_burst.h"' \
         -e '/for (linecyc = 0; linecyc < 200; linecyc++) {/i\    if (!rpc_batch.reference \&\& !rpc_batch.old_burst \&\& !rpc_batch.no_native \&\& !rpc_batch.trace \&\& !arm.event \&\& rpc_devices_idle()) rpc_batch.boundary = 200;' \
-        -e '/for (linecyc = 0; linecyc < 200; linecyc++) {/a\        if (!rpc_batch.reference \&\& !arm.event \&\& (unsigned)linecyc < rpc_batch.boundary) { linecyc = rpc_execute(linecyc); if (linecyc == 200) break; }' \
+        -e '/for (linecyc = 0; linecyc < 200; linecyc++) {/a\        if (!rpc_batch.reference \&\& (unsigned)linecyc < rpc_batch.boundary) { linecyc = rpc_execute(linecyc); if (linecyc == 200) break; }' \
         -e '/if (debugger_hook_active && debugger_instruction_hook(PC, opcode)) {/,/}/c\        rpc_instruction(PC, opcode, linecyc);' \
         -e '/if (debugger_hook_active) {/,/}/d' \
         -e '/inscount += 200;/a\    rpc_batch_end();' \

@@ -413,6 +413,32 @@ stop:
 
 static inline unsigned rpc_execute(unsigned cycle)
 {
+    // A masked IRQ can stay pending for a whole sound bank. Only native
+    // bodies are safe here: no device work or writes to the mode or masks.
+    // Keep FIQ, abort, reference, tracing and decoded execution scalar.
+    // A pending line never skips the device boundaries at 0 and 100.
+    if (__builtin_expect(arm.event != 0, 0)) {
+#if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
+        if (arm.event != 1 || rpc_batch.no_native || rpc_batch.old_burst ||
+            rpc_batch.trace || !arm.stm_writeback_at_end ||
+            rpc_batch.boundary-cycle < 2) return cycle;
+        unsigned short_pc = cpsr == 15;
+        if (short_pc && PC >= 0x03fffc00u) return cycle;
+        uint32_t psr = short_pc ? arm.reg[15] >> 20 : arm.reg[16];
+        if (!(psr & 0x80)) return cycle;
+        unsigned end = rpc_native(cycle);
+        if (end != cycle) {
+            // RPCEmu mirrors 26-bit I/F into R16 before the final
+            // pipeline increment, which can carry into those bits.
+            if (short_pc) arm.reg[16] = (arm.reg[16] & ~0xc0u) | (psr & 0xc0);
+            rpc_batch.accelerated += end-cycle;
+            rpc_batch.masked += end-cycle;
+        }
+        return end;
+#else
+        return cycle;
+#endif
+    }
     if (rpc_batch.old_burst) return rpc_burst47(cycle);
     unsigned end = rpc_burst(cycle);
     // Only granted memory can be touched in a burst. On an early exit

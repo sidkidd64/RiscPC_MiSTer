@@ -65,7 +65,7 @@ static int rpc_benchmark(void)
     video = calloc(1,2*MIB);
     if (!image || !main_ram || !video) fatal("Allocation failed\n");
     memset(slow,0xff,sizeof slow);
-    printf("RiscPC v0.0.51 / synthetic CPU+MMU / %s / no ROM, disk, video or audio\n",
+    printf("RiscPC v0.0.52 / synthetic CPU+MMU / %s / no ROM, disk, video or audio\n",
            rpc_engine());
     arm_init();
     rpc_input_reset();
@@ -80,7 +80,7 @@ static int rpc_benchmark(void)
     for (unsigned i=0; i<48; ++i)
         main_ram[0x4000/4+i] = (RAM+MIB+i*4096) | 0xff2;
     memcpy(image,rom_loop,sizeof rom_loop);
-    rpc_rom_base=image; rpc_rom_bytes=ROM_WINDOW;
+    rpc_rom_base=image; rpc_rom_bytes=ROM_WINDOW; watch_ram=1;
     memcpy(main_ram+MIB/4,ram_call,sizeof ram_call);
     for (unsigned i=0; i<3; ++i) translations[i] = 6;
     cp15_write(0xee020f10,RAM);

@@ -118,11 +118,21 @@ def exercise(src, root):
     log.write_text(sample.replace('9.990','12.120') + sample + 'Desktop window ms=40000 steps=12')
     report = action('Result')
     assert '9.990 MIPS' in report and '82.1%' in report and '12.120' not in report
+    assert 'Unter 10 MIPS' in report
+    for ms,steps,passed in [(30000,299999999,False), (30000,300000000,True),
+                            (30001,300000000,False), (30001,300010000,True)]:
+        window=sample.replace('9.990','10.000').replace('30001',str(ms)).replace('299709990',str(steps))
+        log.write_text(window + sample.replace('30001','29999') + sample.replace('299709990','?')
+                       + sample.replace('640x480/8','320x256/8') + sample[:-6])
+        report=action('Result')
+        assert '10.000 MIPS' in report and ('10 MIPS erreicht' in report)==passed
+        assert ('Unter 10 MIPS' in report)!=passed
+    print('PASS: desktop goal from guest instructions and elapsed time before rounding')
     log.unlink()
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.51    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.52    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:

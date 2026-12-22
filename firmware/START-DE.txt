@@ -1,4 +1,4 @@
-RiscPC v0.0.51 für den MiSTer DE10-Nano
+RiscPC v0.0.52 für den MiSTer DE10-Nano
 Icebird Edition
 
 UPDATE UND START OHNE SSH
@@ -18,7 +18,7 @@ UPDATE UND START OHNE SSH
 
    Die FPGA-Datei aus v0.0.50 kann bleiben. Beim kleinen Update
    entfallen RiscPC.rbf und Setup. Auf der Startkarte steht weiterhin
-   V0.0.50. Im aktuellen RiscPC.log meldet sich der ARM-Teil als v0.0.51.
+   V0.0.50. Im aktuellen RiscPC.log meldet sich der ARM-Teil als v0.0.52.
    Die Scripts mit dem bestehenden Ordner zusammenführen. Namen und
    Zeilenenden beibehalten. ROM und Platten unter games/RiscPC lassen.
    Vorhandene Installationen ab 0.0.46 brauchen kein neues Image.
@@ -99,6 +99,22 @@ JIT interval zeigt neu übersetzte, verdrängte und veränderte Codeblöcke,
 Ausstiege bei Speicherprüfungen und Treffer bei Folgesprüngen.
 quiet zählt die Blöcke von 200 Schritten, in denen der Prozessor die
 Mitte ohne anstehende Gerätearbeit erreichen oder überschreiten konnte.
+
+RiscPC_Result prüft mit den genauen Werten für steps und ms, ob die
+CPU mindestens 10.000 Befehle pro Millisekunde ausgeführt hat. So kann
+der gerundete Wert 10.000 MIPS knapp unter der Schwelle liegen. Für den
+ruhenden Desktop eine Messung mit Eingaben 0 verwenden.
+Unter JIT interval zählt watched neu überwachte Codeblöcke im RAM,
+revoked die beim Schreiben freigegebenen 1-KiB-Seiten und masked die
+nativ ausgeführten Befehle bei anstehendem, gesperrtem IRQ.
+
+Für ZeroG das normale Startscript der jeweiligen Platte wählen. Mit der
+separaten Pouët-Sammlung RiscPC_Pouet aufrufen. Auf :5 unter Demos →
+2026 → ZeroG die Anwendung !ZeroG öffnen. Der ältere Diagnosestarter
+für v0.0.51 enthält seine eigene ARM-Datei. Für den Vergleich die
+Laufzeit und die Stellen mit Bild- oder Tonaussetzern notieren. Vor
+dem nächsten Start RiscPC.log, RiscPC.prev.log und bei Pouët auch
+RiscPC-Demos.log sichern. Die Bootplatte :4 bleibt beschreibbar.
 
 Für Coders Revenge das Script RiscPC_Overscan wählen. Auf der
 Bootplatte Demos.!Rev06_96 öffnen. Im Index bei „Party time“ auf dünne
