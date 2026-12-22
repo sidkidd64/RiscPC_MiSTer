@@ -185,24 +185,119 @@ def badge(x, y):
           (138,23),(137,18),(138,13),(140,9),(144,5),(148,3),(153,3),(158,4))
 
 
-# A static processor family signature, independent of the selected HPS CPU.
-# The lettering is drawn on the same pixel grid as the case badge.
-def processor(x, y, model, accent):
-    # Square package with exposed pins, a bevel, a pin-one dot and a die.
-    for i in range(4, 13, 2):
-        for edge in (0, 15):
-            box(x+i, y+edge, 1, 2, 8)
-            box(x+edge, y+i, 2, 1, 8)
-    box(x+2, y+2, 13, 13, 3)
-    box(x+2, y+2, 13, 1, accent)
-    box(x+2, y+3, 1, 12, accent)
-    box(x+3, y+3, 11, 11, 1)
-    box(x+4, y+4, 1, 1, 10)
-    box(x+6, y+6, 6, 6, accent)
-    box(x+6, y+6, 5, 1, 10)
-    box(x+6, y+7, 1, 4, 10)
-    # Heavy ARM capitals with lighter processor numbers. Each row is
-    # a seven-bit mask, aligned to the same origin on every row.
+# Original 54 x 21 pixel drawings of Acorn processor cards.
+# Layout references from Chris's Acorns, Centre for Computing History
+# https://chrisacorns.computinghistory.org.uk/32bit_FI.html#CPUs
+# ARM610 (30 MHz), ARM710 and ART10 (233 MHz), front views.
+def processor(mid, y, model, accent):
+    def ink(rgb):
+        global palette
+        if rgb not in palette:
+            palette += (rgb,)
+        return palette.index(rgb)
+
+    def rect(u,v,w,h,c):
+        assert 0 <= u <= 54-w and 0 <= v <= 21-h
+        box(mid-27+u, y+v, w, h, c)
+
+    idx = ('ARM610', 'ARM710', 'StrongARM').index(model)
+    trace, pcb, copper, rim = map(ink, (
+        ('064341','077366','169279','5ce3a2'),
+        ('065432','128044','35a75a','85df7c'),
+        ('084332','10643f','24854d','75d384'))[idx])
+    black, chip, bevel, steel, lead, paper, golden, gold, hi = map(ink,
+        ('061224','192739','34465c','8297aa','c0d0d7','f1f5da','ac692b','e9a43c','ffda6d'))
+    # Proud shoulders and a long recessed row of gold fingers.
+    rect(0,1,54,15,trace)
+    rect(1,0,52,16,pcb)
+    rect(1,0,52,1,rim)
+    rect(0,1,1,14,copper)
+    rect(1,15,52,1,trace)
+    rect(3,16,48,5,trace)
+    for i in range(4,51,2):
+        rect(i,16,1,5,gold)
+        rect(i,16,1,1,golden)
+        rect(i,17,1,2,hi)
+    # Signal fan-out to the card edge.
+    cx = (28,33,16)[idx]
+    for j in range(5):
+        d = 2+j
+        for sign in (-1,1):
+            x0=cx+sign*7
+            x1=cx+sign*(7+d)
+            rect(min(x0,x1),7+j,d+1,1,copper)
+            for k in (1,2):
+                rect(x1+sign*k,7+j+k,1,1,copper)
+            rect(x1+sign*3,10+j,1,6-j,copper)
+    for a in range(3):
+        rect(24+2*a,13,1,3,copper)
+    for edge in (2,50):
+        rect(edge,2,2,2,trace)
+        rect(edge,2,1,1,hi)
+
+    def component(x,v,c=chip):
+        rect(x,v,4,2,trace)
+        rect(x,v,4,1,lead)
+        rect(x+1,v,2,1,c)
+
+    def oscillator(x,v,w,h):
+        rect(x,v+1,w,h,trace)
+        rect(x,v,w,h,steel)
+        rect(x+1,v,w-2,h,lead)
+        rect(x+1,v,w-2,1,paper)
+        rect(x+2,v+2,w-4,1,steel)
+
+    def ic(x,v):
+        for k in range(0,7,2): rect(x,v+k,7,1,lead)
+        rect(x+1,v,5,7,chip)
+        rect(x+1,v,1,7,bevel)
+        rect(x+2,v+1,1,1,lead)
+
+    if idx == 0:
+        oscillator(6,3,9,5)
+        for u,v in [(3,11),(8,11),(15,6),(15,9),(38,4),(43,4),(45,12)]:
+            component(u,v)
+        rect(6,9,6,1,paper)
+        rect(43,7,5,3,copper)
+        for u in (43,45,47):rect(u,8,1,1,hi)
+        rect(37,2,9,1,paper)
+        rect(15,2,4,1,lead)
+    elif idx == 1:
+        oscillator(6,2,8,5)
+        rect(4,9,14,5,paper)
+        for u in (5,6,8,10,11,13,16):rect(u,10,1,3,bevel)
+        component(17,2)
+        component(17,5)
+        component(43,6)
+        component(44,11)
+        rect(42,2,6,2,lead)
+        rect(22,9,2,3,rim)
+    else:
+        oscillator(38,3,10,6)
+        ic(28,2)
+        for u,v in [(4,5),(3,12),(24,3),(24,7),(28,11),(34,11),(40,11),(46,11)]:
+            component(u,v, gold if u in (34,24) else chip)
+        rect(25,1,3,1,paper)
+        rect(36,2,1,6,rim)
+
+    # Package, fine-pitch leads, pin-one mark and silk-screen highlights.
+    left=cx-6
+    rect(left,3,13,12,trace)
+    for j in range(1,12,2):
+        rect(left+j,1,1,14,lead)
+        rect(left-1,2+j,14,1,lead)
+    rect(left,2,12,12,black)
+    rect(left,2,12,1,bevel)
+    rect(left,2,1,11,bevel)
+    rect(left+1,3,10,10,chip)
+    rect(left+2,4,1,1,paper)
+    rect(left+3,7,6,1,steel)
+    rect(left+3,9,4,1,bevel)
+    if idx == 2:
+        rect(left+2,6,8,3,bevel)
+        for j in range(3,10,2):rect(left+j,7,1,1,lead)
+
+    # Keep the original letter masks and colours, centred below each board.
     glyphs = {
         'A': '1c366363637f7f6363', 'R': '7c7e63637e7c6e6763',
         'M': '63777f7f6b63636363', '6': '1c3060607c6666663c',
@@ -212,12 +307,12 @@ def processor(x, y, model, accent):
         'o': '00003c66666666663c', 'n': '00007c666666666666',
         'g': '00003e666666663e067c',
     }
-    pen = x+22
+    pen = mid - (sum(9 if c in "ARM" else 8 for c in model)-1)//2
     for ch in model:
         for row,bits in enumerate(bytes.fromhex(glyphs[ch])):
             for col in range(7):
                 if bits & (64 >> col):
-                    box(pen+col, y+4+row, 1, 1, 10 if ch in 'ARM' else accent)
+                    box(pen+col, y+24+row, 1, 1, 10 if ch in 'ARM' else accent)
         pen += 9 if ch in 'ARM' else 8
 
 
@@ -238,9 +333,9 @@ bird()
 credit('Code by:', 'SIDKidd64 & AIce')
 credit('Icebird Logo by:', 'gizmo64k', right=True)
 badge(79,142)
-processor(22,188,'ARM610',7)
-processor(112,188,'ARM710',15)
-processor(202,188,'StrongARM',13)
+processor(64,181,'ARM610',7)
+processor(160,181,'ARM710',15)
+processor(256,181,'StrongARM',13)
 text(16,220,'640X480',9)
 text(94,220,'SCRIPTS / RISCPC START',7)
 text(263,220,'F12 OSD',9)

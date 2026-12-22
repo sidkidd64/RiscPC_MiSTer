@@ -98,17 +98,17 @@ module test_video;
                             if (x == 390 && y == 345) check_rgb(24'hffffff);
                             // The left stem of R must stay vertical in
                             // ARM610, ARM710 and StrongARM across all nine rows.
-                            if (y >= 384 && y < 402) begin
-                                if (x == 106 || x == 286 || x == 562) check_rgb(24'hffffff);
-                                if (x == 105 || x == 285 || x == 561) check_rgb(24'h081226);
+                            if (y >= 410 && y < 428) begin
+                                if (x == 96 || x == 288 || x == 552) check_rgb(24'hffffff);
+                                if (x == 95 || x == 287 || x == 551) check_rgb(24'h081226);
                             end
-                            // Check chip dies and the empty former sweep area.
-                            if (y == 394) begin
-                                if (x == 62) check_rgb(24'h43e8ff);
-                                if (x == 242) check_rgb(24'h75ed20);
-                                if (x == 422) check_rgb(24'hff9c46);
-                            end
-                            if (x >= 64 && x < 576 && y >= 410 && y < 416)
+                            // Pin one on the three offset CPU packages.
+                            if (y == 370 && (x == 122 || x == 324 || x == 482))
+                                check_rgb(24'hf1f5da);
+                            // The gold contacts start after the left shoulder.
+                            if (y == 396 && (x == 82 || x == 274 || x == 466))
+                                check_rgb(24'hffda6d);
+                            if (x >= 64 && x < 576 && y >= 404 && y < 410)
                                 check_rgb(24'h081226);
                             first_card[y*640+x] = rgb;
                         end
