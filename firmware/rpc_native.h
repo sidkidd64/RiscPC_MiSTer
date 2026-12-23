@@ -106,10 +106,11 @@ static inline void j_store(struct j_emit *e, unsigned reg, unsigned src)
 static void j_pc(struct j_emit *e)
 {
     if (e->psr==5) {
-        // Full-width PC has no embedded status. Retire the other +4 at
-        // the caller, including at the last two words of the address space.
+        // Keep both non-address bits, even after MRC into R15. The
+        // chain's bias relies on them staying fixed. Bit 2 and up still
+        // wrap exactly as in the two-stage retirement of LOADREG.
+        je(e,0xe7c18014); // BFI r8,r4,#0,#2
         je(e,0xe2884004); // ADD r4,r8,#4
-        je(e,0xe3c44003); // BIC r4,r4,#3
         return;
     }
     je(e,0xe2888004); // ADD r8,r8,#4
@@ -1173,7 +1174,7 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
     // 1 clear and can never match a valid target (or zero).
     unsigned masked26=psr_bit && arm.event;
     uint32_t mask=arm.r15_mask, pc=PC;
-    // r4's low two bits (mode or zero) never change in a native chain.
+    // r4's low two bits never change in a native chain.
     // Fold their removal, the pipeline offset and the two tag bits into
     // one subtraction. Truncate afterwards, including for a PC wrap.
     unsigned bias=8+(arm.reg[15]&3)-(masked26 ? 1 : (2|psr_bit));

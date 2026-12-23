@@ -93,13 +93,17 @@ static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar)
     arm.reg[10]=b;
     arm.reg[11]=target;
     arm.reg[12]=c;
-    arm.reg[15]=a+8;
+    // The pinned interpreter can leave low bits in R15 after a 32-bit
+    // MRC. Exercise both bits through indirect branches in native chains.
+    unsigned low=(mode&16) ? ((mode&3) ? 2u : 1u) : (mode&3);
+    arm.reg[15]=(a+8)|low;
     arm.reg[cpsr]|=(mode&16 ? 0xc0 : 0x0c000000) | mode;
     rpc_batch.reference=scalar;
     unsigned links=rpc_batch.chains;
     for (unsigned j=0;j<128;++j) {
         unsigned long long before=steps;
-        if (arm_exec()!=200 || steps!=before+200 || arm.mode!=mode || arm.event)
+        if (arm_exec()!=200 || steps!=before+200 || arm.mode!=mode || arm.event ||
+            (arm.reg[15]&3)!=low)
             fatal("Adjacent chain boundary mode=%x window=%u\n",mode,j);
         struct chain_state now={.pc=current,.op=last_op,.store=rpc_read32(target)};
         memcpy(now.regs,arm.reg,sizeof now.regs);
