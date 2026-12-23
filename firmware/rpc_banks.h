@@ -42,14 +42,21 @@ static inline int rpc_control32(uint32_t opcode)
     if ((opcode&0xfffff000u)==0xe321f000u) rhs=arm_imm(opcode);
     else if ((opcode&0xfffffff0u)==0xe121f000u && RM!=15) rhs=arm.reg[RM];
     else return 0;
-    const unsigned banks=(1u<<(16|IRQ))|(1u<<(16|SUPERVISOR))|
-                         (1u<<(16|ABORT))|(1u<<(16|UNDEFINED));
+    static uint32_t *const banks[32] = {
+        [16|IRQ]=arm.irq_reg, [16|SUPERVISOR]=arm.super_reg,
+        [16|ABORT]=arm.abort_reg, [16|UNDEFINED]=arm.undef_reg
+    };
     unsigned old=arm.mode, mode=rhs&31;
-    if (old>=32 || !(banks&(1u<<old)) || !(banks&(1u<<mode)) || memmode!=1)
-        return 0;
-    // Read R13/R14 before the swap, even when either is the operand.
-    // Reuse RPCEmu's shadow-register updates and preserve the T bit.
-    if (mode!=old && !rpc_swap_banks(old,mode)) return 0;
+    if (old>=32 || !banks[old] || !banks[mode] || memmode!=1) return 0;
+    // Both banks already point usrregs[13..14] at the user shadow.
+    // Take the operand before exchanging the two live registers.
+    if (mode!=old) {
+        if (rpc_batch.reference || usrregs[8]!=arm.reg+8) return 0;
+        __builtin_memcpy(arm.user_reg+8,arm.reg+8,5*sizeof(uint32_t));
+        __builtin_memcpy(banks[old],arm.reg+13,2*sizeof(uint32_t));
+        __builtin_memcpy(arm.reg+13,banks[mode],2*sizeof(uint32_t));
+        arm.mode=mode;
+    }
     arm.reg[16]=(arm.reg[16]&~0xdfu)|(rhs&0xdfu);
     return 1;
 }
@@ -58,10 +65,13 @@ static inline int rpc_control32(uint32_t opcode)
 // SVC widths the SP stays live and we only need the shadow of the old
 // LR before setting the new link. USR has all seven registers R8..14
 // contiguous. No need to load the previous SVC LR only to overwrite it.
-static inline int rpc_svc_enter(unsigned old)
+static inline int rpc_svc_ready(unsigned old)
 {
-    if (((old&15)!=USER && (old&15)!=SUPERVISOR) ||
-        rpc_batch.reference || usrregs[8]!=arm.reg+8) return 0;
+    return ((old&15)==USER || (old&15)==SUPERVISOR) &&
+           !rpc_batch.reference && usrregs[8]==arm.reg+8;
+}
+static inline void rpc_svc_swap(unsigned old)
+{
     if ((old&15)==USER) {
         __builtin_memcpy(arm.user_reg+8,arm.reg+8,7*sizeof(uint32_t));
         arm.reg[13]=arm.super_reg[0];
@@ -73,7 +83,6 @@ static inline int rpc_svc_enter(unsigned old)
         arm.super_reg[1]=arm.reg[14];
     }
     arm.mode=16|SUPERVISOR;
-    return 1;
 }
 
 // The inverse transition reads the handler's *current* registers. A
@@ -98,12 +107,9 @@ static inline int rpc_svc_leave(unsigned mode)
 // Called AFTER the standard exception hook. Keep every FPA and OS call
 // in the guest. The frequent undefined and SWI vectors enter a known
 // 32-bit bank, so R15 need not be converted only to be overwritten.
-static inline int rpc_enter_exception(unsigned bank, unsigned vector, unsigned diff)
+static inline void rpc_set_vector(unsigned old, unsigned bank, unsigned vector)
 {
-    const unsigned old=arm.mode, mode=0x10|bank;
-    if (!prog32 || diff!=4 || (bank!=UNDEFINED && bank!=SUPERVISOR)) return 0;
-    if (!(bank==SUPERVISOR && rpc_svc_enter(old)) && !rpc_swap_banks(old,mode))
-        return 0;
+    const unsigned mode=0x10|bank;
     uint32_t psr=arm.reg[16], link=arm.reg[15]-4;
     if (!ARM_MODE_32(old)) {
         // Link can borrow into the interrupt mask at the 26-bit edge.
@@ -120,6 +126,15 @@ static inline int rpc_enter_exception(unsigned bank, unsigned vector, unsigned d
     arm.reg[16]=(psr&~31u)|mode|0x80;
     arm.reg[15]=vector;
     mem_set_privilege(1);
+}
+
+static inline int rpc_enter_exception(unsigned bank, unsigned vector, unsigned diff)
+{
+    const unsigned old=arm.mode;
+    if (!prog32 || diff!=4 || (bank!=UNDEFINED && bank!=SUPERVISOR)) return 0;
+    if (bank==SUPERVISOR && rpc_svc_ready(old)) rpc_svc_swap(old);
+    else if (!rpc_swap_banks(old,0x10|bank)) return 0;
+    rpc_set_vector(old,bank,vector);
     return 1;
 }
 

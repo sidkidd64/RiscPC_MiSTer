@@ -291,8 +291,16 @@ multi:
 guest_call:
     arm.reg[15] = r15;
     rpc_instruction(pc,opcode,cycle);
-    if ((opcode & 0x0f000000)==0x0f000000) opSWI(opcode);
-    else fpaopcode(opcode);
+    if ((opcode & 0x0f000000)==0x0f000000) {
+        // Keep the common USR/SVC transition in this dispatcher. Run
+        // the same instrumentation before touching any guest state.
+        unsigned old=arm.mode;
+        if (prog32 && rpc_svc_ready(old)) {
+            rpc_swi_prepare(opcode);
+            rpc_svc_swap(old);
+            rpc_set_vector(old,SUPERVISOR,0x0c);
+        } else opSWI(opcode);
+    } else fpaopcode(opcode);
     if (!rpc_batch.boundary || rpc_batch.trace) {
         arm.reg[15] += 4;
         rpc_batch.accelerated += cycle+1-start;

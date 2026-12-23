@@ -32,6 +32,8 @@ extern uint16_t rpc_probe_grants[RPC_PROBE_BYTES/64];
 #define RPC_SAMPLE_RANGE(fn,key) \
     extern __typeof__(fn) fn __attribute__((used,section(#key)))
 RPC_SAMPLE_RANGE(arm_exec,rpc_scalar_pc);
+extern void rpc_swi_prepare(uint32_t op);
+RPC_SAMPLE_RANGE(rpc_swi_prepare,rpc_trap_pc);
 RPC_SAMPLE_RANGE(opSWI,rpc_trap_pc);
 RPC_SAMPLE_RANGE(exception,rpc_trap_pc);
 RPC_SAMPLE_RANGE(updatemode_at,rpc_trap_pc);

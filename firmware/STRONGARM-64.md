@@ -99,7 +99,11 @@ Speicherbereich. Bei einer fehlenden Freigabe oder einem Übergang in
 einen anderen 1-KiB-Bereich übernimmt die bisherige Ausführung.
 
 Häufige SWI-Aufrufe und Rückkehrbefehle haben kürzere Wege beim Wechsel
-der Registerbänke. Der Inhalt des Vektors und die Rücksprungadresse werden
+der Registerbänke. Aus dem User- und Supervisor-Modus kann die CPU direkt
+im Dispatcher in die 32-Bit-Routine des Gastbetriebssystems wechseln.
+Der Gast führt alle SWIs weiterhin selbst aus. Auch MSR-Wechsel zwischen
+IRQ, SVC, Abort und Undefined im 32-Bit-Modus nutzen die vorhandene
+Zuordnung der Benutzerregister. Der Vektor und die Rücksprungadresse werden
 bei jedem Aufruf geprüft. Ein bedingter SWI mit erfüllter Bedingung kann
 direkt an den vorhandenen Handler gehen. Die Zeile `CPU bridge` zählt
 diese Übergaben als `conditional_swi`. Die bisherigen Zähler erfassen

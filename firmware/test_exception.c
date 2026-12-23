@@ -104,6 +104,32 @@ int main(void)
     printf("Conditional SWI handoffs=%u\n",rpc_batch.conditional_swi);
 #endif
     puts("PASS: 2640 paired SWI windows, 11 banks, vector/literal aliases, predication and live returns");
+    // Check both sides of the twelfth-call trace boundary and the
+    // normalised X forms. Preparation must never change guest state.
+    ARMState snapshot;
+    memcpy(&snapshot,&arm,sizeof arm);
+    swi_entries=11;
+    rpc_batch.trace=0; rpc_batch.boundary=200;
+    rpc_swi_prepare(0xef0600c0); // XWimp_Initialise
+    if (!rpc_batch.trace || rpc_batch.boundary || !swi_pending || wimp_init!=1)
+        fatal("Missing SWI trace or Wimp counter\n");
+    rpc_batch.trace=0; rpc_batch.boundary=200;
+    rpc_swi_prepare(0xef0600c7);
+    rpc_swi_prepare(0xef0400e1);
+    rpc_swi_prepare(0xef020005);
+    uint32_t saved=arm.reg[0];
+    arm.reg[0]=19;
+    rpc_swi_prepare(0xef000006);
+    arm.reg[0]=saved;
+    if (rpc_batch.trace || rpc_batch.boundary!=200 || swi_pending ||
+        wimp_poll!=1 || wimp_idle!=1 || desktop.cli!=1 || desktop.wait_sync!=1)
+        fatal("SWI monitoring after trace boundary\n");
+    paint.resume=4;
+    rpc_swi_prepare(0xef020042);
+    if (!rpc_batch.trace || rpc_batch.boundary || !swi_pending || swi_entries!=17 ||
+        memcmp(&snapshot,&arm,sizeof arm))
+        fatal("Lost Paint trace or changed guest state\n");
+    puts("PASS: SWI trace boundary, XWimp, CLI, Byte and Paint watches");
     free(image); free(main_ram); free(video);
     return 0;
 }

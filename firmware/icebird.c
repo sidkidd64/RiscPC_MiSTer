@@ -2737,12 +2737,11 @@ static void rpc_wimp_report(uint32_t address)
 }
 #endif
 
-// Follow the guest exception path only. No host services or SWI shortcuts.
-int opSWI(uint32_t op)
+// Count direct Wimp attempts (including X forms), never assume success.
+// Keep diagnostics out of the hot guest exception path.
+static __attribute__((noinline)) void rpc_swi_monitor(unsigned number)
 {
-    // Count direct Wimp attempts (including X forms), never assume success.
     const char *name = NULL;
-    unsigned number = (op & 0xffffffu) & ~0x20000u;
 #ifdef ICEBIRD_HDMI
     // Record mode requests separately from the VIDC mode actually latched.
     // These are pre-call arguments. Do not follow guest pointers or modify SWIs.
@@ -2791,6 +2790,19 @@ int opSWI(uint32_t op)
     if (desktop.consumed > RETURN_MAKE && (number == 0x400c7 || number == 0x400e1) &&
         wimp_poll + wimp_idle == 1)
         checkpoint("poll");
+}
+
+static inline void rpc_swi_account(uint32_t op)
+{
+    unsigned number = (op & 0xffffffu) & ~0x20000u;
+#ifdef ICEBIRD_HDMI
+    // Include all Wimp calls (and X variants), CLI, Byte, mode
+    // diagnostics and the full set of calls during Paint tracing.
+    if (number==5 || number==6 || (number>>8)==0x400 ||
+        (rpc_multisync && (number==0x3f || number==0x65)) ||
+        (paint.target!=APPS_ICON && mouse.phase!=DONE && mouse.phase!=BLOCKED))
+#endif
+        rpc_swi_monitor(number);
     if (++swi_entries == 1) {
         first_swi_resume = current + 4;
         first_swi_mode = arm.mode;
@@ -2801,6 +2813,12 @@ int opSWI(uint32_t op)
                swi_entries, op & 0xffffffu, current, arm.reg[0], arm.reg[1],
                arm.reg[2], arm.reg[3], arm.reg[16]);
     swi_pending = 1;
+}
+
+// Follow the guest exception path only. No host services or SWI shortcuts.
+int opSWI(uint32_t op)
+{
+    rpc_swi_account(op);
     exception(SUPERVISOR, 0x0c, 4);
     return 0;
 }
@@ -2849,6 +2867,15 @@ void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
     printf("Exception mode=%x hook=%08x cpsr=%08x\n", mode, vector, arm.reg[16]);
     stop("exception vector", vector);
 }
+#ifdef ICEBIRD_HDMI
+// Same pre-vector side effects as opSWI + exception. Neither hook
+// writes the guest registers. Even the first traced call uses both.
+void rpc_swi_prepare(uint32_t op)
+{
+    rpc_swi_account(op);
+    debugger_exception_hook(SUPERVISOR,0x0c,arm.reg[15]);
+}
+#endif
 void debugger_after_instruction(uint32_t pc, uint32_t op) {}
 void debugger_memory_access(uint32_t a, uint32_t size, int write, uint32_t val) {}
 static __attribute__((cold,noinline)) void trace_instruction(uint32_t pc, uint32_t op)
