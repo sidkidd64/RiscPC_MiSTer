@@ -64,6 +64,17 @@ static struct j_page {
     uint16_t slot[J_PER_PAGE];
     unsigned used;
 } j_pages[J_PAGES];
+void rpc_reset_translations(void)
+{
+    // Unlink first. Watch lists refer to other slots in arbitrary order.
+    // Losing the slot tags also makes every snapshot and short form
+    // unreachable. Reuse the RX pool via the usual W^X publisher.
+    for (unsigned i=0;i<J_SLOTS;++i) rpc_unlink(j_watch+i);
+    memset(&j_table,0,sizeof j_table);
+    memset(j_hand,0,sizeof j_hand);
+    memset(j_pages,0,sizeof j_pages);
+    j_head=0;
+}
 _Static_assert(sizeof(struct j_block)==16 && J_SLOTS<=16384, "A32 signed 15-bit link layout");
 static inline uint16_t j_secondary(int16_t delta,unsigned trace)
 {
@@ -209,7 +220,7 @@ static void j_address(struct j_emit *e,unsigned load,unsigned byte,unsigned span
 #if defined(RPC_READ_WAY) && !defined(RPC_NO_BRIDGE66)
     // Keep the address of the primary grant in r7 when it is free.
     // LDRD can read through either register without a writeback.
-    if (load && !writeback) {
+    if (load && !writeback && !rpc_stream_active) {
         e->saved_row|=1u<<n;
         row=7;
     }
@@ -445,6 +456,8 @@ static int j_status(struct j_emit *e,uint32_t opcode,unsigned n)
     unsigned cond=opcode>>28, imm=opcode&(1u<<25), compare=opcode&(1u<<20);
     unsigned saved=opcode&(1u<<22), skip=0, user=0;
     if (cond==15 || !rpc_psr_tail(opcode)) return 0;
+    // Stream profile uses the v64 direct control transfer boundary.
+    if (rpc_stream_active && !compare && !saved && (opcode&0x10000)) return 0;
     // If an unconditional immediate requests a different bank at
     // compile time, prefer the existing direct handler to a repeated
     // guard failure. This is only a translation choice. The handler
@@ -1145,7 +1158,7 @@ static void j_finish(struct j_emit *e,unsigned result)
         unsigned at=e->guard[i++]&65535;
         j_patch(e,at);
 #if defined(RPC_READ_WAY) && !defined(RPC_NO_BRIDGE66)
-        if (e->read_tag&(1u<<prefix))
+        if (!rpc_stream_active && (e->read_tag&(1u<<prefix)))
             j_read_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
 #endif
         // A span, restore or other guard for this same operation
@@ -1159,7 +1172,7 @@ static void j_finish(struct j_emit *e,unsigned result)
             je(e,0xe300c880 | prefix); // MOVW r12,#2048+128+prefix
         else if (prefix && (e->taken_swi&(1u<<prefix)))
             je(e,0xe301c080 | prefix); // MOVW r12,#4096+128+prefix
-        else if (prefix && (e->restore&(1u<<prefix)))
+        else if (!rpc_stream_active && prefix && (e->restore&(1u<<prefix)))
             je(e,0xe302c080 | prefix); // MOVW r12,#8192+128+prefix
         else if (prefix && (e->control&(1u<<prefix)))
             je(e,0xe3a0c0c0 | prefix); // MOV r12,#192+prefix (planned AL tail)
@@ -1184,6 +1197,11 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
 static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
 {
+    // A pipelined PC increment here can carry into I/F. Never publish
+    // a 26-bit entry on this page, even while the IRQ line is quiet.
+    // Each body stays within one page. Successor keys include the ISA
+    // width and the chain rejects a count of zero before using the cell.
+    if (cpsr==15 && pc>=0x03fffc00u) { block->heat=128; return; }
     struct j_emit e,part[2];
     unsigned cut[2]={0,0};
     memset(&e,0,offsetof(struct j_emit,code));
@@ -1617,10 +1635,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "ldmia r9,{r6,r8,r12,lr}\n"
         "cmp r6,r7\n"
         "beq 9b\n"
-        // A masked 26-bit IRQ forces the C path. Otherwise search
-        // j_lookup's exact four-way set after two hint misses.
-        "tst r7,#2\n"
-        "beq 8f\n"
+        // Search j_lookup's exact four-way set after two hint misses.
         "ldr r8,[sp,#52]\n"
         "mov r6,r7,lsr #2\n"
         "eor r6,r6,r7,lsr #13\n"
@@ -1752,13 +1767,15 @@ static __attribute__((noinline,cold,used,section("rpc_exit_probe"))) void j_exit
     if (m->tag==rpc_tag(addr)) {
         unsigned op=m->base[(addr>>2)&255], group=(op>>25)&7;
         if ((op&0x0f000000)==0x0f000000) category=0;
+        else if (reason==3 && j_signed_half(op)) category=3;
         else if (rpc_psr_tail(op)) category=1;
         else if ((group==4 && (op&0x00508000)==0x00508000) ||
                  (group<=1 && (op&0x0010f000)==0x0010f000)) category=2;
         else if (group==2 || group==3) category=op&(1u<<20) ? 3 : 4;
         else category=group==4 ? 5 : 6;
     }
-    ++rpc_probe.exit[reason][category];
+    if (reason==3) ++rpc_stream_exits[category];
+    else ++rpc_probe.exit[reason][category];
 }
 
 // After warm-up replacement is uncommon. Keep the four tag checks
@@ -1800,15 +1817,14 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
     // bank change. Keep that unusual 26-bit state in the interpreter.
     // A native chain cannot change either the bank or these bits.
     if (__builtin_expect(psr_bit && (arm.reg[15]&3u)!=arm.mode,0)) return cycle;
-    // For a pending, masked IRQ in 26-bit mode, check the successor
-    // address in C before entering the next block. Link key 1 has bit
-    // 1 clear and can never match a valid target (or zero).
+    // Masked IRQs may now stay linked. The carry-sensitive 26-bit page
+    // has no native entry, regardless of earlier unmasked execution.
     unsigned masked26=psr_bit && arm.event;
     uint32_t mask=arm.r15_mask, pc=PC;
     // r4's low two bits never change in a native chain.
     // Fold their removal, the pipeline offset and the two tag bits into
     // one subtraction. Truncate afterwards, including for a PC wrap.
-    unsigned bias=8+(arm.reg[15]&3)-(masked26 ? 1 : (2|psr_bit));
+    unsigned bias=8+(arm.reg[15]&3)-(2|psr_bit);
     // Bit 1 distinguishes a valid entry even for a 32-bit fetch at VA 0.
     struct j_block *b=j_lookup(pc|2|psr_bit,pc);
     for (;;) {
@@ -1860,6 +1876,10 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
         }
         if (__builtin_expect(rpc_probe.active && (ret&(128|512)),0))
             j_exit_class(ret&512 ? 2 : !!(ret&64));
+        // Classify a sparse sample of unplanned exits. No extra guest
+        // fetch or MMIO. The initial desktop profile stays independent.
+        if (__builtin_expect((ret&192)==128 && rpc_stream_active &&
+                             rpc_batch.guards%1021u==0,0)) j_exit_class(3);
         // The rejected LDR has no side effects. The full scalar decoder
         // is about to re-fetch it and publish its PC before any MMIO.
         // Avoid a redundant decoded-cache visit and a second grant miss.
@@ -2011,4 +2031,6 @@ successor:
     }
     return cycle;
 }
+#else
+void rpc_reset_translations(void) {}
 #endif

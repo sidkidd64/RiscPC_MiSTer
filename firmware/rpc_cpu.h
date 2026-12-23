@@ -14,6 +14,12 @@
 #define RPC_USER_MULTI 1
 #define RPC_GUARDED_RETURN 1
 #define RPC_NATIVE_CONTROL 1
+#define RPC_STREAM67 1
+// Host policy only. Never change modes in an executing guest slice.
+extern unsigned rpc_stream_active;
+extern void rpc_stream_mode(unsigned);
+extern void rpc_reset_translations(void);
+extern unsigned rpc_stream_exits[8];
 
 // Only diagnostic metadata, never a source of addresses for execution.
 // One bit per emitted A32 word marks a dynamic data grant check.
@@ -77,6 +83,7 @@ struct rpc_batch {
     unsigned boot_poll; // proven one-shot IOMD latch/read pair, boot only
     unsigned restore_guards; // live MOVS/LDM^ sent to direct handlers after a guard
     unsigned watch_kept; // disjoint stores that kept the page's code watched
+    unsigned watch_busy; // disjoint writes retiring a busy mixed-use page
 };
 extern struct rpc_batch rpc_batch;
 extern unsigned rpc_boot_repeat(unsigned cycle,const uint32_t *page);

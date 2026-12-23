@@ -166,6 +166,44 @@ static void watch_regions(void)
     puts("PASS: 1024 watch offsets, mixed code/data, aliases, streaming limit and rearm");
 }
 
+// Exercise the write limit across slices and the low 32-bit step wrap.
+// Each disjoint store adds one outstanding write. One expires per slice.
+static void watch_stream(void)
+{
+    enum { OFF=0x7800, PAGE=(MIB+OFF)>>10 };
+    const uint32_t *a=main_ram+(MIB+OFF)/4;
+    unsigned long long saved=rpc_batch.completed;
+    for (unsigned rate=2;rate<=7;rate++) {
+        struct rpc_watch w={0};
+        const uint32_t *trusted=NULL;
+        rpc_batch.completed=(UINT32_MAX/200u-8)*200u;
+        rpc_watch_linear(&w,a,&trusted);
+        CHECK(trusted==a);
+        rpc_watch_regions(&w,1);
+        for (unsigned i=0;i<7;i++) rpc_write8(OTHER+OFF+32,i);
+        CHECK(trusted==a);
+        rpc_batch.completed+=8*200; // idle long enough to clear the burst
+        unsigned kept=rpc_batch.watch_kept;
+        for (unsigned i=0;i<16;i++) {
+            if (i && !(i%rate)) rpc_batch.completed+=200;
+            unsigned outstanding=i+1-i/rate;
+            rpc_write32((i&1 ? ALIAS : OTHER)+OFF+32,i);
+            CHECK(a[8]==i);
+            if (outstanding==8) {
+                CHECK(!trusted && !watched[PAGE] && rpc_batch.watch_kept==kept+i);
+                break;
+            }
+            CHECK(trusted==a && !rpc_scalar(ALIAS+OFF,2) && !rpc_scalar(OTHER+OFF,2));
+        }
+        CHECK(!trusted && rpc_batch.completed>UINT32_MAX);
+        rpc_write32(ALIAS+OFF+32,42);
+        rpc_write32(OTHER+OFF+32,43);
+        CHECK(rpc_scalar(ALIAS+OFF,2) && rpc_scalar(OTHER+OFF,2) && a[8]==43);
+    }
+    rpc_batch.completed=saved;
+    puts("PASS: disjoint writes across slices, idle expiry, wrap and direct grants");
+}
+
 // Warm a single linear loop. Disjoint data writes keep the watch.
 // Re-store an identical opcode twice, then patch it through an alias.
 static void retry_alias(void)
@@ -320,7 +358,7 @@ int main(void)
 #endif
     trace_alias(3); trace_alias(0x13);
     retry_limits(); retry_alias();
-    watch_regions();
+    watch_regions(); watch_stream();
     printf("PASS: BL traces, RAM watches=%u revoked=%u rearmed=%u, linked veneers, remap, byte/word/STM aliases, chains=%u\n",
            rpc_batch.watches,rpc_batch.unwatch,rpc_batch.rearmed,rpc_batch.chains);
     free(image);free(main_ram);free(video);

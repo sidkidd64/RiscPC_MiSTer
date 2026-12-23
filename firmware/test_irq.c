@@ -97,6 +97,61 @@ static void held_trial(unsigned wide, unsigned kind, unsigned count)
 #endif
     }
 }
+
+// Two indirect destinations in SVC26 require real links (no in-body B
+// loop). Also warm the SVC32 alias of the last 26-bit page before taking
+// a masked SVC26 branch there. The width is part of every link key.
+static void held_links(unsigned wide)
+{
+    unsigned pc=wide ? 0x03ffffe0 : 0x940;
+    arm_reset(CPUModel_SA110);
+    updatemode(wide ? 0x13 : 3);
+    arm.reg[0]=0;
+    arm.reg[8]=wide ? 0 : 0x950;
+    arm.reg[9]=pc;
+    arm.reg[15]=(pc+8) | (wide ? 0 : 0x0c000003);
+    arm.reg[16]=wide ? 0xd3 : 3;
+    rpc_batch.reference=rpc_batch.trace=0;
+    bank_a.mask=bank_a.status=0x20;
+    bank_f.mask=bank_b.mask=bank_b.status=0;
+    sync_lines();
+    unsigned entries=irq_entries;
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+    unsigned chains=rpc_batch.chains;
+#endif
+    for (unsigned j=1;j<=32;j++) {
+        unsigned long long before=steps;
+        if (arm_exec()!=200 || steps!=before+200 || PC!=pc || arm.event!=1 ||
+            arm.mode!=(wide ? 0x13 : 3) || irq_entries!=entries ||
+            arm.reg[wide ? 8 : 0]!=j*(wide ? 175 : 100))
+            fatal("Held IRQ link state wide=%u j=%u pc=%08x\n",wide,j,PC);
+    }
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+    if (rpc_batch.chains-chains<(wide ? 400u : 1600u))
+        fatal("Missing masked links wide=%u chains=%u\n",wide,rpc_batch.chains-chains);
+#endif
+}
+
+// While the line is quiet, the same guest address must never acquire
+// a 26-bit native body. A later masked chain could otherwise enter it.
+static void quiet_top(void)
+{
+    arm_reset(CPUModel_SA110);
+    updatemode(3);
+    arm.reg[8]=0;
+    arm.reg[9]=0x03ffffe0;
+    arm.reg[15]=(arm.reg[9]+8) | 0x0c000003;
+    arm.reg[16]=3;
+    bank_a.mask=bank_b.mask=bank_f.mask=0;
+    sync_lines();
+    unsigned native=rpc_batch.translated;
+    for (unsigned j=1;j<=32;j++) {
+        if (arm_exec()!=200 || PC!=arm.reg[9] || arm.mode!=3 || arm.event ||
+            arm.reg[8]!=j*175 || rpc_batch.translated!=native)
+            fatal("Quiet SVC26 top page j=%u pc=%08x\n",j,PC);
+    }
+}
+
 static void masked_irq(void)
 {
     rpc_input_reset();
@@ -113,22 +168,33 @@ static void masked_irq(void)
     image[0x904/4]=0xeafffffe;
     image[0x910/4]=0xe337f003; // TEQP r7,#3 (unmask, SVC26)
     image[0x918/4]=0xe321f053; // MSR CPSR_c,#0x53 (unmask, SVC32)
+    image[0x940/4]=image[0x950/4]=0xe2800001; // ADD r0,r0,#1
+    image[0x944/4]=0xe1a0f008; // MOV pc,r8
+    image[0x954/4]=0xe1a0f009; // MOV pc,r9
     // The top 26-bit page aliases ROM. A final increment after MOV pc
     // or a sequential ADD can carry across bit 25 and clear I and F.
-    for (unsigned i=0xfffe0/4;i<0x100000/4;i++) image[i]=0xe2888001;
+    for (unsigned i=0xfffe0/4;i<0xffffc/4;i++) image[i]=0xe2888001;
+    image[0xffffc/4]=0xe1a0f009; // MOV pc,r9 (after the SVC26 carry)
     main_ram[0]=main_ram[0x3f]=0xc02;
     main_ram[0x32]=0x03200c02;
     cp_count=32;
     cp15_write(0xee020f10,RAM);
     cp15_write(0xee030f10,1);
     cp15_write(0xee010f10,0x127d);
+    held_links(0);
     for (unsigned wide=0;wide<2;wide++) {
         for (unsigned i=0;i<96;i++) held_trial(wide,HELD,1000+i);
         held_trial(wide,ALSO_FIQ,1000);
-        for (unsigned kind=ACK;kind<=(wide ? UNMASK : TOP);kind++)
+        for (unsigned kind=ACK;kind<=(wide ? UNMASK : TOP);kind++) {
+            if (kind==CARRY) {
+                held_links(1);
+                quiet_top();
+            }
             for (unsigned i=1;i<=51;i++) held_trial(wide,kind,i);
+        }
     }
     puts("PASS: masked IRQ loops, simultaneous FIQ, MMIO ack, unmask, 26-bit PC carry");
+    puts("PASS: masked SVC26 link targets and SVC32 alias of the last 26-bit page");
 }
 
 int main(void) {

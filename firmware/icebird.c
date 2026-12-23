@@ -386,7 +386,7 @@ void rpc_watch_code(struct rpc_watch *w,const uint32_t *base,const uint32_t **tr
     w->prev=head;
     w->next=*head;
     w->regions=w->covered=UINT32_MAX;
-    w->burst=0;
+    w->burst=(uint32_t)rpc_batch.completed;
     if (*head) (*head)->prev=&w->next;
     *head=w;
     *trusted=base;
@@ -397,6 +397,18 @@ static void invalidate_mappings(void)
 {
     pccache = UINT32_MAX;
     memset(grants, 0, sizeof grants);
+}
+
+unsigned rpc_stream_active, rpc_stream_exits[8];
+void rpc_stream_mode(unsigned on)
+{
+    on=!!on;
+    if (rpc_stream_active==on) return;
+    // At an arm_exec boundary. No stale code, watches or read grants
+    // can survive a policy change. Keep all guest and device state.
+    rpc_reset_translations();
+    invalidate_mappings();
+    rpc_stream_active=on;
 }
 
 // Only writable, physically backed pages. All eight VRAM aliases share a tag.
@@ -472,16 +484,19 @@ static inline void track_store(uint32_t a, uint32_t value, unsigned width)
         // No direct write grants are restored while it remains armed.
         struct rpc_watch *head=watched[page];
         if (!(head->covered & rpc_watch_bit(a)) && !table_used[page]) {
-            // Return streaming data pages to the normal snapshot path
-            // on the eighth store in a slice. completed changes by 200;
-            // the low three bits hold the count. Wrap can only revoke early.
-            uint32_t slice=(uint32_t)rpc_batch.completed & ~7u;
-            if ((head->burst & ~7u)!=slice) head->burst=slice;
-            if ((head->burst & 7)<7) {
-                ++head->burst;
+            // Charge one 200-step slice per disjoint store. One store
+            // per slice may keep the watch indefinitely. At most seven
+            // outstanding stores fit, even when a stream spans slices.
+            // A stale deadline across a full wrap can only revoke early.
+            uint32_t now=(uint32_t)rpc_batch.completed;
+            uint32_t debt=head->burst-now;
+            if (debt>7*200) debt=0;
+            if (!rpc_stream_active && debt<=6*200) {
+                head->burst=now+debt+200;
                 ++rpc_batch.watch_kept;
                 return;
             }
+            ++rpc_batch.watch_busy;
         }
         // Revoke every VA on an overlap or a write to a translation table.
         // Keep the exact backing for a single possible retry after a
@@ -2006,7 +2021,7 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
         // A slower C load should pay the miss cost only once when a
         // new page becomes hot. Swap both live pointers and physical
         // quarters on a hit. Generated A32 can read either way directly.
-        if (kind==1) {
+        if (kind==1 && !rpc_stream_active) {
             unsigned i=m-mappings[1];
             struct mapping *old=&mappings[RPC_READ_WAY][i];
             if (old->tag==tag) {
@@ -2040,7 +2055,7 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
         // Only a successful plain-memory read may displace a grant.
         // MMIO and gaps took the return above. Invalidate BOTH banks
         // and ALL rows on a CP15 or page-table change (invalidate_mappings).
-        if (kind==1 && (m->tag&2)) {
+        if (kind==1 && !rpc_stream_active && (m->tag&2)) {
             unsigned i=m-mappings[1];
             struct mapping *old=&mappings[RPC_READ_WAY][i];
             if (__builtin_expect(rpc_probe.active,0) && (old->tag&2))
@@ -3131,7 +3146,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.66 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.67 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3160,7 +3175,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.66 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.67 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

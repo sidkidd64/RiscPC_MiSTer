@@ -21,6 +21,7 @@ enum {
 };
 static inline void hdmi_fence(void);
 #include "rpc_audio.h"
+#include "rpc_stream.h"
 
 struct hdmi_port {
     volatile uint32_t *status, *slot[2], *vga[2];
@@ -698,7 +699,7 @@ static inline void rpc_cadence_next(uint64_t tick,uint64_t next_io,const struct 
         pcm->fade_out || pcm->retry || tick>=next_io) return;
     unsigned fast=dt<=40*n;
     uint64_t age=tick-pcm->tick, until_io=next_io-tick;
-    if (fast && !cadence.legacy) {
+    if (fast && !cadence.legacy && !rpc_stream_active) {
         // A quiet slice took at most 20 us on average. Budget 24 us
         // per slice for timers and the link. Audio is checked on the
         // final slice, so only skipped polls must precede its 125 us
@@ -744,7 +745,7 @@ struct rpc_window {
 static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
                         unsigned long long now)
 {
-    if (!rpc_realtime || !wimp_init || !(wimp_poll || wimp_idle) ||
+    if (!rpc_realtime || rpc_stream_active || !wimp_init || !(wimp_poll || wimp_idle) ||
         p->width!=640 || p->height!=480 || p->bpp!=8 || !p->acknowledgements) {
         if (probe_running) {
             probe_finish(now-w->ms,wimp_poll+wimp_idle-w->polls,p->keys+p->mouse-w->events,0);
@@ -819,6 +820,11 @@ static int hdmi_run(int simulate, int chart)
     unsigned long long prior_bytes = 0, next_io = 0;
     rpc_input_reset();
     struct rpc_audio pcm = {0};
+    struct rpc_stream_policy stream = {0};
+    const char *profile_opt=getenv("RISCPC_STREAM");
+    int auto_stream=!simulate && !chart && rpc_profile->cpu==CPUModel_SA110 &&
+        !rpc_batch.reference && !rpc_batch.old_burst && !rpc_batch.no_native &&
+        (!profile_opt || strcmp(profile_opt,"0"));
     if (!simulate && !hdmi_stop) {
         if (chart == 1) port.status[PCM_CONTROL] = 0;
         else {
@@ -833,6 +839,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
+    unsigned kept0=0, busy0=0, loads0=0;
     unsigned defer0=0, tail0=0, cold0=0, miss0=0, empty0=0;
     unsigned handoff0=0, calls0=0, returns0=0, psr0=0;
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
@@ -921,6 +928,17 @@ static int hdmi_run(int simulate, int chart)
             probe_mark(P_LINK);
             rpc_drain(&port);
             if (hdmi_stop) break;
+            if (auto_stream && rpc_realtime) {
+                unsigned hz=sd0.initialized && (sd0.control&0x20) && pcm.serial ? pcm.hz : 0;
+                unsigned next=rpc_stream_detect(&stream,(uint32_t)now,wimp_poll+wimp_idle,
+                                                hz,pcm.captured,(uint32_t)pcm.audible);
+                if (next!=rpc_stream_active) {
+                    cadence.remaining=0;
+                    rpc_stream_mode(next);
+                    printf("CPU stream active=%u hz=%u ms=%llu gaps=%u steps=%llu\n",
+                           next,hz,now,pcm.gaps,steps);
+                }
+            }
         }
         probe_mark(P_VIDEO);
         hdmi_update(&port,now);
@@ -966,6 +984,16 @@ static int hdmi_run(int simulate, int chart)
                        rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet,
                        rpc_batch.watches-watched0,rpc_batch.unwatch-revoked0,rpc_batch.masked-masked0);
             if (rpc_batch.blocks) {
+                if (rpc_stream_active) {
+                    const unsigned *x=rpc_stream_exits;
+                    printf("JIT stream kept=%u busy=%u direct_loads=%u samples_swi=%u "
+                           "psr=%u restore=%u load=%u store=%u multi=%u other=%u missing=%u\n",
+                           rpc_batch.watch_kept-kept0,rpc_batch.watch_busy-busy0,
+                           rpc_batch.direct_loads-loads0,x[0],x[1],x[2],x[3],x[4],x[5],x[6],x[7]);
+                }
+                memset(rpc_stream_exits,0,sizeof rpc_stream_exits);
+                kept0=rpc_batch.watch_kept; busy0=rpc_batch.watch_busy;
+                loads0=rpc_batch.direct_loads;
                 printf("JIT exits deferred=%u budget=%u cold=%u fetch=%u empty_guard=%u\n",
                        rpc_batch.deferred-defer0, rpc_batch.tails-tail0, rpc_batch.cold-cold0,
                        rpc_batch.fetch_misses-miss0, rpc_batch.empty_guards-empty0);

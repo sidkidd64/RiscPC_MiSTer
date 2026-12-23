@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.66. Read the current log without launching a core.
+# RiscPC v0.0.67. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -21,6 +21,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         line = mean = quiet = older = ""
         ended = reached = all_steps = all_ms = 0
         found = total = elapsed = 0
+        stream = sessions = gaps = before = invalid = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
         profile = boot = ""
         samples = 0
@@ -58,6 +59,25 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             if (hits[second]) profile=profile sprintf("\n%s %.1f%%",label[second],100*hits[second]/sum)
         } else profile="CPU-Profil unvollstaendig."
         samples=0
+    }
+    /^CPU stream / {
+        if (NF!=7 || $3!~/^active=[01]$/ || $4!~/^hz=[0-9]+$/ ||
+            $5!~/^ms=[0-9]+$/ || $6!~/^gaps=[0-9]+$/ || $7!~/^steps=[0-9]+$/) {
+            invalid=1
+            next
+        }
+        active=substr($3,8)+0
+        count=substr($6,6)+0
+        if (active==stream) invalid=1
+        if (active) {
+            sessions++
+            before=count
+            ended=1
+        } else {
+            if (count<before) invalid=1
+            gaps+=count-before
+        }
+        stream=active
     }
     /^Desktop series ended / { ended=1 }
     /^HDMI VIDC20 / && found && ($3!="640x480" || $4!="8bpp") { ended=1 }
@@ -115,6 +135,8 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             else print "Dauertest ab 10 Fenstern"
         } else print "Noch keine 3 ruhigen Fenster in Folge."
         if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
+        if (invalid || stream) print "Stream-Messung unvollstaendig."
+        else if (sessions) print "Stream-Phasen  " sessions "   PCM-Luecken  " gaps
         if (profile) print profile
         if (line) {print "Letztes volles 30s-Fenster"; print line}
         else print "Noch keine 30s-Messung."

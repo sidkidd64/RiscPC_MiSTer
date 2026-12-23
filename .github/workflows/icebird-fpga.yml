@@ -20,12 +20,13 @@ permissions:
 
 jobs:
   strongarm:
-    if: github.ref == 'refs/heads/perf/strongarm-66'
+    if: github.ref == 'refs/heads/perf/strongarm-67'
     name: CPU-only DE10-Nano test with v0.0.57 FPGA
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     env:
       LIVE_FLAGS: -mcpu=cortex-a9 -marm -O3 -flto -DICEBIRD_HDMI
+      PARENT: 215bb00da79520035eedff60aa513f9984e80d24
       PREVIOUS: 7953202b5812a7bf612c99f9113354a059429548
       BASELINE: ee29221a0693e3aa546401f8de008fb7bcbb50cd
       RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
@@ -49,12 +50,17 @@ jobs:
           ref: ${{ env.BASELINE }}
           path: baseline
           persist-credentials: false
-      - name: Build three pinned releases and one cache-only control
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PARENT }}
+          path: parent
+          persist-credentials: false
+      - name: Compare four releases and the alternate stream policy
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
-          mkdir -p dist/SD/Scripts dist/SD/games/RiscPC/Speed66 dist/source
-          for old in previous baseline; do
+          mkdir -p dist/SD/Scripts dist/SD/games/RiscPC/Speed67 dist/source
+          for old in previous baseline parent; do
             for f in test_dispatch.c test_transition.c test_handoff.c test_tails.c test_poll.c test_frames.c build.sh rpc_ide.h rpc_input.h RiscPC.sh rpc_osd.h rpc_menu.h rpc_audio.h Scripts/RiscPC_Start.sh; do
               cmp "firmware/$f" "$old/firmware/$f"
             done
@@ -64,63 +70,65 @@ jobs:
             set -eu
             v=$1
             from=firmware
-            tasks="dispatch transition handoff status tails poll frames hops conflict"
+            tasks="dispatch transition handoff status tails poll frames hops conflict stream"
             case "$v" in
               64) from=baseline/firmware ;;
               65) from=previous/firmware ;;
-              66c) LIVE_FLAGS="$LIVE_FLAGS -DRPC_NO_BRIDGE66"; tasks=conflict ;;
+              66) from=parent/firmware ;;
+              67d) LIVE_FLAGS="$LIVE_FLAGS -DRPC_KEEP_DESKTOP"; tasks=stream ;;
             esac
             mkdir -p "cpu$v/src"
             cp "$from"/{*.c,*.h,build.sh} "cpu$v/"
             cp upstream/src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} "cpu$v/src/"
             cp upstream/COPYING "cpu$v/"
-            # All three releases run byte-identical workload sources.
-            cp firmware/{test_status,test_hops,test_conflict}.c "cpu$v/"
-            if [ "$v" != 66c ]; then cp -R "cpu$v" dist/source/; fi
+            # All four releases run byte-identical workload sources.
+            cp firmware/{test_status,test_hops,test_conflict,test_stream}.c "cpu$v/"
+            if [ "$v" != 67d ]; then cp -R "cpu$v" dist/source/; fi
             (cd "cpu$v" && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
             for work in $tasks; do
               (cd "cpu$v" && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing \
                 -Ilive -Isrc -static "test_$work.c" arm.o common.o -lm -o "$work")
-              cp "cpu$v/$work" "dist/SD/games/RiscPC/Speed66/$work$v"
+              cp "cpu$v/$work" "dist/SD/games/RiscPC/Speed67/$work$v"
             done
           )
           pids=()
-          for v in 64 65 66 66c; do build_cpu "$v" & pids+=("$!"); done
+          for v in 64 65 66 67 67d; do build_cpu "$v" & pids+=("$!"); done
           for pid in "${pids[@]}"; do wait "$pid"; done
-          cp cpu66/icebird dist/SD/riscpc-desktop
-          cp firmware/Scripts/{RiscPC_Result,RiscPC_Benchmark,RiscPC_Speed66}.sh dist/SD/Scripts/
-          cp firmware/{test_*.py,START-DE.txt,STRONGARM-66.md} .github/workflows/icebird-fpga.yml README.md dist/source/
-          printf '%s\n' "$GITHUB_SHA" "$PREVIOUS" "$BASELINE" "$RPCEMU" > dist/source/REVISIONS
+          cp cpu67/icebird dist/SD/riscpc-desktop
+          cp firmware/Scripts/{RiscPC_Result,RiscPC_Benchmark,RiscPC_Speed67}.sh dist/SD/Scripts/
+          cp firmware/{test_*.py,START-DE.txt,STRONGARM-67.md} .github/workflows/icebird-fpga.yml README.md dist/source/
+          printf '%s\n' "$GITHUB_SHA" "$PARENT" "$PREVIOUS" "$BASELINE" "$RPCEMU" > dist/source/REVISIONS
           for f in dist/SD/Scripts/*.sh; do sh -n "$f"; done
           python3 -B firmware/test_menu.py
           python3 -B firmware/test_result65.py
           python3 -B firmware/test_result66.py
-          qemu-arm -cpu cortex-a9 cpu66c/conflict --bench
-          for v in 64 65 66; do
-            for work in dispatch transition handoff status tails poll frames hops conflict; do
+          python3 -B firmware/test_result67.py
+          qemu-arm -cpu cortex-a9 cpu67d/stream --bench
+          for v in 64 65 66 67; do
+            for work in dispatch transition handoff status tails poll frames hops conflict stream; do
               qemu-arm -cpu cortex-a9 "cpu$v/$work" --bench
             done
           done
       - name: Test Arm profiles, synthetic desktop, video and memory
         run: |
-          qemu-arm -cpu cortex-a9 cpu66/icebird --selftest
-          qemu-arm -cpu cortex-a9 cpu66/icebird --reference --selftest
+          qemu-arm -cpu cortex-a9 cpu67/icebird --selftest
+          qemu-arm -cpu cortex-a9 cpu67/icebird --reference --selftest
           for model in ARM610 ARM710; do
-            RISCPC_CPU=$model qemu-arm -cpu cortex-a9 cpu66/icebird --selftest
+            RISCPC_CPU=$model qemu-arm -cpu cortex-a9 cpu67/icebird --selftest
           done
-          qemu-arm -cpu cortex-a9 cpu66/icebird --ram-test
-          python3 -B firmware/test_profiles.py qemu-arm -cpu cortex-a9 cpu66/icebird
-          python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 cpu66/icebird
+          qemu-arm -cpu cortex-a9 cpu67/icebird --ram-test
+          python3 -B firmware/test_profiles.py qemu-arm -cpu cortex-a9 cpu67/icebird
+          python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 cpu67/icebird
           python3 -B firmware/adfs.py --output disk1.hdf
           cp disk1.hdf disk2.hdf
           sha256sum disk1.hdf disk2.hdf > disks.sha
-          qemu-arm -cpu cortex-a9 cpu66/icebird --check-ide disk1.hdf disk2.hdf
+          qemu-arm -cpu cortex-a9 cpu67/icebird --check-ide disk1.hdf disk2.hdf
           sha256sum -c disks.sha
-          python3 -B firmware/test_hdmi.py qemu-arm -cpu cortex-a9 cpu66/icebird
-          python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu66/icebird
-          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu66/icebird
+          python3 -B firmware/test_hdmi.py qemu-arm -cpu cortex-a9 cpu67/icebird
+          python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu67/icebird
+          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu67/icebird
       - name: Compare native A32 with scalar state, events and self-modifying code
-        working-directory: cpu66
+        working-directory: cpu67
         run: |
           # Isolated executables. Keep benchmark timing outside this phase.
           check_cpu() (
@@ -131,7 +139,7 @@ jobs:
             qemu-arm -cpu cortex-a9 "./$test"
           )
           failed=0
-          tests="test_readway test_wayjit test_edges test_native65 test_cadence test_exception test_direct test_boot test_bridge test_control test_clock test_tails test_links test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product"
+          tests="test_playback test_stream_policy test_switch test_readway test_wayjit test_edges test_native65 test_cadence test_exception test_direct test_boot test_bridge test_control test_clock test_tails test_links test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product"
           pids=()
           for test in $tests; do
             check_cpu "$test" > "$test.log" 2>&1 & pids+=("$!")
@@ -146,44 +154,45 @@ jobs:
             cat "$test.log"
           done
           test "$failed" = 0
+          qemu-arm -cpu cortex-a9 ./test_playback --stall
       - name: Check benchmark digests and run the SD script in a test directory
         run: |
           set -o pipefail
-          for v in 64 65 66; do
+          for v in 64 65 66 67; do
             qemu-arm -cpu cortex-a9 "cpu$v/icebird" --benchmark | tee "native$v.log"
             test "$(grep -Ec 'checksum=02ffba6c .*native=[1-9][0-9]*[.]' "native$v.log")" = 3
           done
           for kind in --reference --burst --decoded; do
-            qemu-arm -cpu cortex-a9 cpu66/icebird "$kind" --benchmark | tee "check$kind.log"
+            qemu-arm -cpu cortex-a9 cpu67/icebird "$kind" --benchmark | tee "check$kind.log"
             test "$(grep -c 'checksum=02ffba6c ' "check$kind.log")" = 3
           done
           root=$(mktemp -d)
-          mkdir -p "$root/games/RiscPC/Speed66" "$root/tmp"
-          for v in 64 65 66; do
-            for work in dispatch transition handoff status tails poll frames hops conflict; do
+          mkdir -p "$root/games/RiscPC/Speed67" "$root/tmp"
+          for v in 64 65 66 67; do
+            for work in dispatch transition handoff status tails poll frames hops conflict stream; do
               printf '#!/bin/sh\nexec qemu-arm -cpu cortex-a9 "%s" "$@"\n' \
-                "$PWD/dist/SD/games/RiscPC/Speed66/$work$v" > "$root/games/RiscPC/Speed66/$work$v"
+                "$PWD/dist/SD/games/RiscPC/Speed67/$work$v" > "$root/games/RiscPC/Speed67/$work$v"
             done
           done
           printf '#!/bin/sh\nexec qemu-arm -cpu cortex-a9 "%s" "$@"\n' \
-            "$PWD/dist/SD/games/RiscPC/Speed66/conflict66c" > "$root/games/RiscPC/Speed66/conflict66c"
+            "$PWD/dist/SD/games/RiscPC/Speed67/stream67d" > "$root/games/RiscPC/Speed67/stream67d"
           sed -e "s|/tmp/|$root/tmp/|g" -e "s|/media/fat|$root|g" -e 's/^sleep 20$/true/' \
-            dist/SD/Scripts/RiscPC_Speed66.sh > "$root/Speed66.sh"
+            dist/SD/Scripts/RiscPC_Speed67.sh > "$root/Speed67.sh"
           # Repeat with fresh processes to see variation on the runner.
           # The comparison is diagnostic only. Speed on the board is separate.
           for repeat in 1 2 3; do
-            sh "$root/Speed66.sh"
-            cat "$root/games/RiscPC/Speed66.log"
+            sh "$root/Speed67.sh"
+            cat "$root/games/RiscPC/Speed67.log"
           done
           cd dist
           find SD source -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.66-CPU
+          name: RiscPC-v0.0.67-CPU
           path: dist/
           if-no-files-found: error
   fpga:
-    if: github.ref != 'refs/heads/perf/strongarm-66'
+    if: github.ref != 'refs/heads/perf/strongarm-67'
     name: DE10-Nano SA-110 desktop, HDMI and OSD
     runs-on: ubuntu-24.04
     timeout-minutes: 55
