@@ -106,11 +106,14 @@ jobs:
       - name: Compare native A32 with scalar state, events and self-modifying code
         working-directory: cpu61
         run: |
+          failed=0
           for test in test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product; do
             arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing \
               -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
-            qemu-arm -cpu cortex-a9 "./$test"
+            echo "Testing $test"
+            qemu-arm -cpu cortex-a9 "./$test" || { echo "::error::$test failed"; failed=1; }
           done
+          test "$failed" = 0
       - name: Check both benchmark digests and run the SD script in a test directory
         run: |
           set -o pipefail
@@ -252,8 +255,10 @@ jobs:
           for test in test_blocks test_cache test_loop test_chain test_diff test_irq test_sd0 test_scan test_mix test_watch test_banks test_stm test_models test_ram test_dispatch test_leaf test_filter test_product; do
             arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing \
               -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
-            qemu-arm -cpu cortex-a9 "./$test"
+            echo "Testing $test"
+            qemu-arm -cpu cortex-a9 "./$test" || { echo "::error::$test failed"; failed=1; }
           done
+          test "$failed" = 0
           qemu-arm -cpu cortex-a9 ./test_dispatch --bench
           # QEMU timings are host-specific. Validate all paths and their checksums.
           qemu-arm -cpu cortex-a9 ../dist/riscpc-desktop --reference --benchmark

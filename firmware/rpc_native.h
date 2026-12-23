@@ -1324,7 +1324,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "add r9,r10,r6,lsl #4\n"
         "ldr r6,[r9]\n"
         "cmp r6,r7\n"
-        "ldmiaeq r9,{r6,r8,r12,lr}\n"
+        "ldmeqia r9,{r6,r8,r12,lr}\n"
         "beq 9b\n"
         // A masked 26-bit IRQ forces the C path. Otherwise search
         // j_lookup's exact four-way set after two hint misses.

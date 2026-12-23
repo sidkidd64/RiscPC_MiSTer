@@ -38,7 +38,7 @@ static void make_loop(unsigned *code,unsigned kind)
     if (kind==2) {
         code[2]=0xe13ff06f; // TEQP pc,pc,RRX
         code[3]=0x52a33000; // ADCPL
-        code[6]=0xe16ff02f; // CMNP pc,pc,LSR #32
+        code[6]=0xe17ff02f; // CMNP pc,pc,LSR #32
     }
     code[LENGTH]=0xea000000|((-(LENGTH+2))&0xffffff);
 }
@@ -47,6 +47,11 @@ static unsigned trial(unsigned pc,unsigned mode,unsigned irq,unsigned t)
     uint32_t bits=(draw_rand()&0xf00000c0)|mode|(irq<<7), data[15];
     for (unsigned r=0;r<15;r++) data[r]=draw_rand();
     data[6]=(data[6]&~3u)|(mode&3);
+    if (pc==1024*(PROGRAMS+1)) {
+        data[0]=(t>>1)&1;
+        data[1]=0xffffffff;
+        data[2]=0x10000006;
+    }
     struct sample {
         ARMState cpu;
         uint32_t *aliases[16];
@@ -110,6 +115,14 @@ int main(void)
     if (stable<PROGRAMS/2*TRIALS*160)
         fatal("Stable status loops lack native coverage: %u\n",stable);
 #endif
+    // With a held IRQ, TSTP must leave via a guard before writing.
+    // RRX keeps I=1 and keeps the SVC bank. The next ADC sees the
+    // updated flags in R15. MRS exposes the shifted-in N bit.
+    unsigned pc=1024*(PROGRAMS+1);
+    const unsigned held[]={0xe3500001,0xe111f062,0xe2a33000,0xe10f4000,0xeafffffa};
+    memcpy(image+pc/4,held,sizeof held);
+    for (unsigned t=0;t<128;t++) trial(pc,SUPERVISOR,t&1,t);
+    puts("PASS: 128 paired SVC26 RRX windows with and without a held IRQ");
     printf("PASS: %u paired inline PSR windows, 8 modes, held IRQ, RRX and live banks, native=%u stable=%u\n",
            PROGRAMS*TRIALS,native,stable);
     free(image); free(main_ram); free(video);
