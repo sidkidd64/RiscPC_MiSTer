@@ -433,6 +433,12 @@ static int j_status(struct j_emit *e,uint32_t opcode,unsigned n)
     unsigned cond=opcode>>28, imm=opcode&(1u<<25), compare=opcode&(1u<<20);
     unsigned saved=opcode&(1u<<22), skip=0, user=0;
     if (cond==15 || !rpc_psr_tail(opcode)) return 0;
+    // If an unconditional immediate requests a different bank at
+    // compile time, prefer the existing direct handler to a repeated
+    // guard failure. This is only a translation choice. The handler
+    // always uses the current mode, flags and live opcode on entry.
+    if (!compare && !saved && imm && cond==14 && (opcode&0x10000) &&
+        ARM_MODE_PRIV(arm.mode) && (arm_imm(opcode)&31)!=arm.mode) return 0;
     // Register-counted shifts use the full RPCEmu shifter.
     if (compare && !imm && (opcode&16)) return 0;
     if (cond!=14 || (compare && !imm && (opcode&0xff0)==0x60)) j_restore(e);
@@ -905,21 +911,28 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             // R15 on the SA-110 uses the full pipelined PC in r4.
             _Static_assert(sizeof(*usrregs)==4,"A32 user register pointers");
             if (list&0x7f00) j_li(e,8,(uintptr_t)usrregs);
-            unsigned pos=0;
+            // The pinned CPU's bank mapping guarantees two contiguous
+            // sets, R8..R12 and R13..R14, even in FIQ. Load the live
+            // bank pointer once per set and address sparse lists by the
+            // register number, independently of the memory position.
+            unsigned pos=0, bank=0;
             while (list) {
                 unsigned reg=__builtin_ctz(list);
                 list&=list-1;
                 if (reg==15) {
                     je(e,0xe58c4000|pos);       // STR r4,[r12,#pos]
                 } else {
-                    if (reg>=8) je(e,0xe5989000|reg*4); // LDR r9,[r8,#reg*4]
+                    if (reg>=8 && (!bank || (reg>=13 && bank<13))) {
+                        bank=reg;
+                        je(e,0xe5989000 | bank*4); // LDR r9,[r8,#bank*4]
+                    }
                     if (s) {
                         je(e,0xe59c6000|pos);
                         if (reg<8) j_store(e,reg,6);
-                        else je(e,0xe5896000);
+                        else je(e,0xe5896000 | (reg-bank)*4);
                     } else {
                         if (reg<8) j_load(e,6,reg);
-                        else je(e,0xe5996000);
+                        else je(e,0xe5996000 | (reg-bank)*4);
                         je(e,0xe58c6000|pos);
                     }
                 }

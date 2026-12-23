@@ -13,7 +13,7 @@ FPGA-Design bleiben gleich. ROMs und Festplatten sind nicht enthalten.
 2. Das Desktop-ZIP direkt nach `/media/fat/` entpacken. Es enthält
    `riscpc-desktop`, `Scripts/RiscPC_Result.sh` und `Scripts/RiscPC_Benchmark.sh`.
    Beim vollständigen CI-Archiv ist `SD/` das Wurzelverzeichnis dieser Dateien.
-3. **Scripts → RiscPC_Start** ausführen. Für den Vergleich mit der 63er
+3. **Scripts → RiscPC_Start** ausführen. Für den Vergleich mit der 64er
    StrongARM, 128 MiB, HD4-46, keine zweite Platte und 640 × 480 mit 256
    Farben verwenden. Nach **Start desktop** den Desktop drei Minuten lang
    ohne Tastatur oder Maus stehen lassen. Die Uhr läuft ab aktiver Wimp-
@@ -111,6 +111,9 @@ Block ausführen, wenn die Registerbank und die Befehlsbreite gleich bleiben
 und kein Ereignis aussteht. Für geschützte 26-Bit-Rücksprünge über MOVS und
 LDM mit PSR-Wiederherstellung kann er den aktuellen Befehl direkt an die
 bestehenden Handler geben. Diese prüfen die Register und den Speicher erneut.
+Bei einem unmittelbaren, unbedingten Bankwechsel kann der Übersetzer direkt
+diesen Weg wählen. Für Benutzerregister-Transfers ermittelt er zur Laufzeit
+die Basis der Register R8 bis R12 und R13 bis R14 jeweils nur einmal.
 
 Die Zeile `CPU reuse` enthält Zähler aus dem 20-Sekunden-Profil.
 

@@ -64,6 +64,62 @@ static unsigned msr_trial(unsigned pc,unsigned mode,unsigned kind,unsigned seed)
     return covered;
 }
 
+// Pick nonadjacent user registers across both bank boundaries. The
+// register offset must not be inferred from its position in memory.
+static void sparse_trial(unsigned mode)
+{
+    enum { addr=0x30000, off=2*MIB, n=40 };
+    const uint32_t program[]={
+        0xe2800001,0xe966d501, // ADD and STMDB r6!,{r0,r8,r10,r12,r14,pc}^
+        0xe2899001,0xe28aa004,
+        0xe8f65501,0xe2866004, // LDMIA r6!,{r0,r8,r10,r12,r14}^ and fix r6
+        0xe8d54a00,0xe023300c, // LDMIA r5,{r9,r11,r14}^ and EOR
+        0xe2844001,0xeafffff5
+    };
+    struct sample {
+        ARMState cpu;
+        uint32_t *usr[16];
+        uint32_t pc,op,priv,words[6];
+    } ref[n];
+    memcpy(image+addr/4,program,sizeof program);
+    for (unsigned fast=0;fast<2;fast++) {
+        rpc_batch.reference=!fast;
+        arm_reset(CPUModel_SA110);
+        updatemode(16|USER);
+        for (unsigned r=0;r<15;r++) arm.reg[r]=0xf0012345u*(r+7);
+        updatemode(mode);
+        for (unsigned r=0;r<15;r++) arm.reg[r]=0x62624521u*(r+1);
+        arm.reg[0]=arm.reg[4]=0;
+        arm.reg[5]=RAM+off+256;
+        arm.reg[6]=RAM+off+1024;
+        arm.reg[15]=(addr+8)|(mode&16 ? 0 : (0x0c000000|mode));
+        arm.reg[16]=0xc0|mode;
+        memset(main_ram+off/4+250,0xa5,24);
+        invalidate_mappings();
+        unsigned native=rpc_batch.translated;
+        for (unsigned i=0;i<n;i++) {
+            for (unsigned r=0;r<3;r++) main_ram[off/4+64+r]=0xfeed0000u+17*i+r;
+            if (arm_exec()!=200 || arm.event || arm.mode!=mode || PC!=addr ||
+                arm.reg[6]!=RAM+off+1024 || arm.reg[0]!=20*(i+1))
+                fatal("Sparse transfer state mode=%x window=%u\n",mode,i);
+            struct sample now;
+            memset(&now,0,sizeof now);
+            memcpy(&now.cpu,&arm,sizeof arm);
+            memcpy(now.usr,usrregs,sizeof now.usr);
+            now.pc=current; now.op=last_op; now.priv=memmode;
+            memcpy(now.words,main_ram+off/4+250,sizeof now.words);
+            if (!fast) memcpy(ref+i,&now,sizeof now);
+            else if (memcmp(ref+i,&now,sizeof now))
+                fatal("Sparse transfer mismatch mode=%x window=%u\n",mode,i);
+        }
+        if (!fast && rpc_batch.translated!=native) fatal("Native reference\n");
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE) && defined(RPC_USER_MULTI)
+        if (fast && rpc_batch.translated-native<n*150)
+            fatal("Missing sparse native transfers mode=%x\n",mode);
+#endif
+    }
+}
+
 int main(void)
 {
     image=calloc(1,ROM_WINDOW);
@@ -114,6 +170,8 @@ int main(void)
 #endif
     printf("PASS: %u paired MSR windows, control and flags, 11 banks, width changes, IRQ mask and unmask, steady native=%u/%u\n",
            cases,active,windows*200u);
+    for (unsigned k=0;k<sizeof modes/sizeof *modes;++k) sparse_trial(modes[k]);
+    puts("PASS: 440 paired sparse register windows across 11 banks");
     free(image); free(main_ram); free(video);
     return 0;
 }
