@@ -78,9 +78,9 @@ dispatch:
         if (next != cycle) {
             cycle = next;
             r15 = arm.reg[15];
-            // Only validated unconditional instructions can go directly
-            // to a handler. All other words use the ordinary predicate
-            // and decoder path. The direct handlers retire exactly
+            // Native dispatch validates AL or a taken SWI predicate.
+            // Other words use the ordinary predicate and decoder path.
+            // The direct handlers retire exactly
             // one instruction and use the original exception hooks.
             if (run>>32) {
                 opcode=(unsigned)(run>>32);
@@ -92,6 +92,14 @@ dispatch:
                     return cycle;
                 }
                 pc=(r15-8)&mask;
+                if ((opcode&0x0f000000u)==0x0f000000u) {
+                    ++rpc_batch.direct_calls;
+                    goto guest_call;
+                }
+                if ((opcode&0xfffffff0)==0xe1b0f000) {
+                    ++rpc_batch.direct_returns;
+                    goto restore_psr;
+                }
                 if ((opcode>>25)==0x74) {
                     // Live AL LDM^ with PC. Read from the current bank
                     // before restoring status. rpc_multiple validates the
@@ -111,17 +119,8 @@ dispatch:
                     r15=arm.reg[15];
                     JUMP();
                 }
-                if ((opcode>>24)==0xef) {
-                    ++rpc_batch.direct_calls;
-                    goto guest_call;
-                }
-                if ((opcode&0xfffffff0)!=0xe1b0f000) {
-                    ++rpc_batch.direct_psr;
-                    goto status_write;
-                }
-                // rpc_native validated MOVS pc,Rm before handing off.
-                ++rpc_batch.direct_returns;
-                goto restore_psr;
+                ++rpc_batch.direct_psr;
+                goto status_write;
             }
             lastpc = rpc_batch.fetch_pc;
             last = rpc_batch.fetch_op;
@@ -311,13 +310,25 @@ guest_call:
     // cross the instruction budget, even for this one-word vector.
     pc = (r15 - 8) & mask;
     if (pc <= 8 && ARM_MODE_32(arm.mode)) {
-        const struct mapping *m = rpc_entry(pc,0);
-        if (m->tag == rpc_tag(pc)) {
-            opcode = m->base[pc>>2];
-            if ((opcode & 0xfffff003u) == 0xe59ff000u &&
-                (p = rpc_scalar(pc+8+(opcode&4095),1))) {
-                r15 = (*p + 4) & mask;
-                JUMP();
+        const struct mapping *m=mappings[0];
+        if (m->tag==rpc_tag(0)) {
+            opcode=m->base[pc>>2];
+            if ((opcode&0xfffff003u)==0xe59ff000u) {
+                // Both addresses are below 64 KiB, so the folded data
+                // index is the plain subpage. A literal can be on the
+                // next page and never inherits executable permission.
+                unsigned literal=pc+8+(opcode&4095);
+                const struct mapping *data=mappings[1]+(literal>>10);
+                if (data->tag==rpc_tag(literal)) {
+                    r15=(data->base[(literal>>2)&255]+4)&mask;
+                    JUMP();
+                }
+            } else if (opcode==0xe1b0f00e) {
+                // A direct MOVS pc,lr enters the normal return handler
+                // with exactly the same fetch state as the decoder.
+                pccache=0;
+                pccache2=m->base;
+                goto restore_psr;
             }
         }
     }

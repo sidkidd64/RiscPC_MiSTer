@@ -10,6 +10,8 @@
 #define RPC_BOOT_POLL 1
 #define RPC_GUARD_HANDOFF 1
 #define RPC_CONTROL_HANDOFF 1
+#define RPC_TAKEN_SWI 1
+#define RPC_USER_MULTI 1
 
 // Only diagnostic metadata, never a source of addresses for execution.
 // One bit per emitted A32 word marks a dynamic data grant check.
@@ -18,7 +20,7 @@ struct rpc_probe_state {
     unsigned active, exit[3][8];
     unsigned remaining[3], chain_sum, dispatch_short, dispatch_sum, rearm_start;
     unsigned partial_start, partial_steps_start;
-    unsigned loads_start, ldm_start, deferred_start, control_start;
+    unsigned loads_start, ldm_start, deferred_start, control_start, conditional_start;
 };
 extern struct rpc_probe_state rpc_probe;
 extern uintptr_t rpc_probe_base;
@@ -64,7 +66,7 @@ struct rpc_batch {
     unsigned done, fetch_pc, fetch_op;
     unsigned watches, unwatch, masked, rearmed;
     unsigned partial, partial_steps;
-    unsigned direct_loads, direct_ldm, direct_deferred, direct_control;
+    unsigned direct_loads, direct_ldm, direct_deferred, direct_control, conditional_swi;
     unsigned quiet; // live runs crossing the midpoint without device work
     unsigned boot_poll; // proven one-shot IOMD latch/read pair, boot only
 };

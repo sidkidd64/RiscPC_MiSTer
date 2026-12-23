@@ -218,6 +218,31 @@ static void rpc_sync(unsigned long long now)
     rpc_last_tick = now;
 }
 
+// Group only host polls between full arm_exec calls. The guest still
+// runs every instruction, including the 100-step device boundaries.
+// A skipped poll NEVER advances emulated time by an estimate.
+struct rpc_cadence_stats {
+    unsigned groups[3],catchups,slow;
+    uint64_t peak,group_peak;
+};
+static struct {
+    unsigned enabled,remaining,skipped,io;
+    uint64_t last;
+    struct rpc_cadence_stats stats;
+} cadence;
+
+// An IOMD status/ack or VIDC timing change may be the first visible
+// operation after a deferred check. Settle the old state up to a true
+// timestamp first. Timer writes have their own immediate sync in timer_io.
+static inline void rpc_clock_barrier(int timer_write)
+{
+    if (cadence.skipped && !cadence.io && !timer_write) {
+        rpc_sync(rpc_now());
+        ++cadence.stats.catchups;
+    }
+    cadence.io=1;
+}
+
 static void rpc_clock_selftest(void)
 {
     clocks[0] = (struct countdown){0x4e1f,0x4e1f,0,0};

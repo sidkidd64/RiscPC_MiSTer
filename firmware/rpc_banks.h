@@ -54,14 +54,56 @@ static inline int rpc_control32(uint32_t opcode)
     return 1;
 }
 
+// A live SWI can enter SVC32 from either width of USR or SVC. In both
+// SVC widths the SP stays live and we only need the shadow of the old
+// LR before setting the new link. USR has all seven registers R8..14
+// contiguous. No need to load the previous SVC LR only to overwrite it.
+static inline int rpc_svc_enter(unsigned old)
+{
+    if (((old&15)!=USER && (old&15)!=SUPERVISOR) ||
+        rpc_batch.reference || usrregs[8]!=arm.reg+8) return 0;
+    if ((old&15)==USER) {
+        __builtin_memcpy(arm.user_reg+8,arm.reg+8,7*sizeof(uint32_t));
+        arm.reg[13]=arm.super_reg[0];
+        usrregs[13]=arm.user_reg+13;
+        usrregs[14]=arm.user_reg+14;
+    } else {
+        __builtin_memcpy(arm.user_reg+8,arm.reg+8,5*sizeof(uint32_t));
+        arm.super_reg[0]=arm.reg[13];
+        arm.super_reg[1]=arm.reg[14];
+    }
+    arm.mode=16|SUPERVISOR;
+    return 1;
+}
+
+// The inverse transition reads the handler's *current* registers. A
+// guest can edit the return mode, user bank or saved status at any time.
+static inline int rpc_svc_leave(unsigned mode)
+{
+    if (((mode&15)!=USER && mode!=SUPERVISOR) ||
+        rpc_batch.reference || usrregs[8]!=arm.reg+8) return 0;
+    __builtin_memcpy(arm.user_reg+8,arm.reg+8,5*sizeof(uint32_t));
+    arm.super_reg[0]=arm.reg[13];
+    arm.super_reg[1]=arm.reg[14];
+    if ((mode&15)==USER) {
+        arm.reg[13]=arm.user_reg[13];
+        arm.reg[14]=arm.user_reg[14];
+        usrregs[13]=arm.reg+13;
+        usrregs[14]=arm.reg+14;
+    }
+    arm.mode=mode;
+    return 1;
+}
+
 // Called AFTER the standard exception hook. Keep every FPA and OS call
 // in the guest. The frequent undefined and SWI vectors enter a known
 // 32-bit bank, so R15 need not be converted only to be overwritten.
 static inline int rpc_enter_exception(unsigned bank, unsigned vector, unsigned diff)
 {
     const unsigned old=arm.mode, mode=0x10|bank;
-    if (!prog32 || diff!=4 || (bank!=UNDEFINED && bank!=SUPERVISOR) ||
-        !rpc_swap_banks(old,mode)) return 0;
+    if (!prog32 || diff!=4 || (bank!=UNDEFINED && bank!=SUPERVISOR)) return 0;
+    if (!(bank==SUPERVISOR && rpc_svc_enter(old)) && !rpc_swap_banks(old,mode))
+        return 0;
     uint32_t psr=arm.reg[16], link=arm.reg[15]-4;
     if (!ARM_MODE_32(old)) {
         // Link can borrow into the interrupt mask at the 26-bit edge.
@@ -88,8 +130,17 @@ static inline int rpc_leave_exception(uint32_t dest)
     const unsigned old=arm.mode;
     if (old!=(0x10|UNDEFINED) && old!=(0x10|SUPERVISOR)) return 0;
     uint32_t psr=arm.spsr[old&15], mode=psr&31;
-    if (mode==old || (mode>3 && mode<16) || !rpc_swap_banks(old,mode)) return 0;
     uint32_t next=((dest+4)&~3u)|(arm.reg[15]&3);
+    if (mode==old) {
+        // An in-bank return restores the saved CPSR without touching
+        // inactive register shadows or changing any user aliases.
+        arm.reg[16]=psr;
+        arm.reg[15]=next;
+        return 1;
+    }
+    if ((mode>3 && mode<16) ||
+        (!(old==(16|SUPERVISOR) && rpc_svc_leave(mode)) && !rpc_swap_banks(old,mode)))
+        return 0;
     if (!ARM_MODE_32(mode)) {
         arm.mmask=3;
         arm.r15_mask=0x03fffffc;

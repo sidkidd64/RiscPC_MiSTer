@@ -641,6 +641,77 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
 
 #include "rpc_probe.h"
 
+// Live SA-110 only. The caller never enters this mode in the bootstrap,
+// chart, reference or FPGA simulation paths. One slice is 200 instructions.
+static void rpc_cadence_start(uint64_t now)
+{
+    const char *opt=getenv("RISCPC_CADENCE");
+    cadence.enabled=rpc_profile->cpu==CPUModel_SA110 && !rpc_batch.reference &&
+        !rpc_batch.old_burst && !rpc_batch.no_native && (!opt || strcmp(opt,"1"));
+    cadence.remaining=cadence.skipped=cadence.io=0;
+    cadence.last=now;
+    printf("Host cadence slice=200 max_slices=%u\n",cadence.enabled ? 3 : 1);
+}
+
+// Recheck activity even between adjacent slices. Each complete arm_exec
+// retains its own IRQ, keyboard, floppy and IDE handling. A live interrupt,
+// an I/O access or a new request ends the group at this very boundary.
+static inline int rpc_cadence_skip(void)
+{
+    if (!cadence.remaining || cadence.io || arm.event || rpc_batch.trace ||
+        (arm.mode&15)==IRQ || (arm.mode&15)==FIQ || hdmi_stop || rpc_hid.nedge ||
+        !rpc_devices_idle())
+        return 0;
+    --cadence.remaining;
+    ++cadence.skipped;
+    return 1;
+}
+
+// All limits are in 500 ns ticks. A group of three is admitted only
+// after <=20 us/slice, two after <=28 us/slice. Reserve extra headroom
+// before the earliest possible timer, flyback, audio or host-I/O deadline.
+// The host can still be descheduled. Such a span is always charged in
+// full by rpc_sync and prevents a new group at the next boundary.
+static inline void rpc_cadence_next(uint64_t tick,uint64_t next_io,const struct rpc_audio *pcm)
+{
+    unsigned n=cadence.skipped+1, io=cadence.io;
+    uint64_t dt=tick-cadence.last;
+    cadence.last=tick;
+    cadence.remaining=cadence.skipped=cadence.io=0;
+    if (probe_running) {
+        struct rpc_cadence_stats *s=&cadence.stats;
+        ++s->groups[n-1];
+        if (dt>s->peak) s->peak=dt;
+        if (n>1 && dt>s->group_peak) s->group_peak=dt;
+        if (dt>56*n) ++s->slow;
+    }
+    if (!cadence.enabled || dt>56*n || io || arm.event || pcm->playing || pcm->queued ||
+        pcm->fade_out || pcm->retry || tick>=next_io) return;
+    unsigned fast=dt<=40*n;
+    unsigned margin=fast ? 96 : 140;
+    if (clocks[0].count<margin || clocks[1].count<margin ||
+        rpc_field_phase>=200000-6*margin || (flyback && frame_ticks>=2000-margin) ||
+        tick-pcm->tick>=250-margin || next_io-tick<=margin) return;
+    cadence.remaining=1;
+    if (fast && clocks[0].count>=140 && clocks[1].count>=140 &&
+        rpc_field_phase<200000-6*140 && (!flyback || frame_ticks<2000-140) &&
+        tick-pcm->tick<250-140 && next_io-tick>140) cadence.remaining=2;
+}
+
+static void rpc_cadence_report(void)
+{
+    const struct rpc_cadence_stats *s=&cadence.stats;
+    unsigned omitted=s->groups[1]+2*s->groups[2];
+    unsigned slices=s->groups[0]+s->groups[1]+s->groups[2]+omitted;
+    // Extra catch-up calls are debited here. Existing timer writes and
+    // unrelated wall-clock queries are not host polling opportunities.
+    if (slices) printf("CPU cadence single=%u double=%u triple=%u catchups=%u "
+                       "saved=%.1f%% slow=%u max_us=%llu grouped_max_us=%llu\n",
+        s->groups[0],s->groups[1],s->groups[2],s->catchups,
+        100.0*(omitted-s->catchups)/slices,s->slow,
+        (unsigned long long)(s->peak/2),(unsigned long long)(s->group_peak/2));
+}
+
 // One complete 30 s window in live 640x480x8, independent of the test
 // program, boot phase, reporting interval and any brief mode transitions.
 // A matching video mode alone cannot identify the foreground application.
@@ -671,10 +742,14 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
         if (rpc_batch.reference || rpc_batch.no_native || rpc_batch.old_burst ||
             (setting && !strcmp(setting,"0"))) w->phase=2;
     } else if (w->ms && !w->phase) {
-        if (probe_begin()) { w->phase=1; puts("CPU sampling started"); }
+        if (probe_begin()) {
+            memset(&cadence.stats,0,sizeof cadence.stats);
+            w->phase=1; puts("CPU sampling started");
+        }
         else { w->phase=2; puts("CPU sampling unavailable"); }
     } else if (w->phase==1) {
         probe_finish(elapsed,polls-w->polls,events-w->events,p->acknowledgements!=w->ack);
+        rpc_cadence_report();
         w->phase=2;
     } else if (w->ms && delta && p->acknowledgements!=w->ack)
         printf("Desktop window ms=%llu steps=%llu MIPS=%.3f native=%.1f%% "
@@ -778,6 +853,7 @@ static int hdmi_run(int simulate, int chart)
         if (simulate) {
             now = steps/20000;
         } else {
+            if (rpc_cadence_skip()) continue;
             probe_mark(P_CLOCK);
             unsigned long long tick = rpc_now();
             if (tick >= next_io) {
@@ -790,6 +866,7 @@ static int hdmi_run(int simulate, int chart)
                 probe_mark(P_SYNC);
                 rpc_sync(tick);
                 probe_mark(P_HOST);
+                rpc_cadence_next(tick,next_io,&pcm);
             } else if ((wimp_poll || wimp_idle) &&
                        (!desktop.started || desktop.consumed == DESKTOP_BYTES ||
                         desktop.cancelled)) {
@@ -802,6 +879,7 @@ static int hdmi_run(int simulate, int chart)
                 boot_timer.enabled=0;
                 rpc_batch.boot_poll=0;
                 unsigned long long ready=rpc_now();
+                rpc_cadence_start(ready);
                 if (boot_timer.first_poll_tick>=boot_timer.start_tick &&
                     ready>=boot_timer.first_poll_tick)
                     printf("Boot timing first_poll_ms=%llu ready_ms=%llu steps=%llu "

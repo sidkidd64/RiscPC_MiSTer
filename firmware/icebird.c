@@ -1688,6 +1688,9 @@ __attribute__((used,section("rpc_mmio_pc")))
 static uint32_t io_access(uint32_t a, int write, uint32_t data)
 {
     unsigned reg = a & 0x1fc;
+#ifdef ICEBIRD_HDMI
+    rpc_clock_barrier(write && reg>=0x040 && reg<=0x05c);
+#endif
     uint8_t value = (uint8_t)data;
     const char *name = NULL;
     // Risc PC quadrature counters. Guest writes set the low 16 bits.
@@ -2279,6 +2282,9 @@ static void video_write(uint32_t a, uint32_t v)
         "VCR", "VSWR", "VBSR", "VDSR", "VDER", "VBER", "VCSR", "VCER"
     };
     unsigned group = v >> 28, tag = v >> 24, slot = group << 4;
+#ifdef ICEBIRD_HDMI
+    if (group==8 || group==9 || group==11) rpc_clock_barrier(0);
+#endif
     const char *name = groups[group];
     if (!name || ((group == 8 || group == 9) && (tag & 8)))
         stop("unknown VIDC20 command", v);
@@ -3038,7 +3044,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.63 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.64 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3067,7 +3073,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.63 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.64 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

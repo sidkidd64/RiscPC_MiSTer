@@ -78,6 +78,7 @@ struct j_emit {
     unsigned at, psr, nexit, apsr, forwarded;
     unsigned pending, flags, dirty, owner[10];
     unsigned guards, guarded, targets, skips[J_MAX];
+    unsigned taken_swi;   // predicated SWI whose taken path exits before retirement
     unsigned single_read; // prefix mask, only uncommitted single LDR[B] tag misses
     // Output and patch arrays are written before use. Avoid clearing
     // them on every compile attempt, even for an unsupported first op.
@@ -852,18 +853,50 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (wb) j_store(e,RN,7);
     } else if (group==4) {
         unsigned list=opcode&65535, span=4*__builtin_popcount(list);
-        if ((byte && !(s && (list&0x8000) && e->psr==4)) ||
-            RN==15 || (!(list&0x7fff) && !byte) || (!s && (list&0x8000)) ||
+        // Bit 22 selects user registers unless loading PC, in which
+        // case it restores the PSR. The latter is native only in 26-bit
+        // mode. Keep empty lists and ambiguous writeback in RPCEmu.
+        unsigned restore=byte && s && (list&0x8000);
+        unsigned user=byte && !restore;
+        if (!list || RN==15 || (restore && e->psr!=4) ||
             (update && (list&(1u<<RN)))) return -1;
         j_load(e,6,RN);
         // DB begins exactly at the writeback address. r6 survives
         // j_address and the multi-register transfers unchanged.
-        unsigned keep=update && (up || !pre);
+        unsigned keep=update && (up || !pre || user);
         if (keep) je(e,(up ? 0xe2867000 : 0xe2467000) | span);
         if (!up) je(e,keep ? 0xe1a06007 : 0xe2466000 | span);
         if (pre==up) je(e,0xe2866004);
         j_address(e,s,0,span,n);
-        if (byte) {
+        if (user) {
+            // No host bank alias survives a block boundary. R0..R7
+            // are always shared. Read usrregs[8..14] at execution time,
+            // including the FIQ bank. The checked span in r12 cannot
+            // fault and r7 retains any required writeback. A store of
+            // R15 on the SA-110 uses the full pipelined PC in r4.
+            _Static_assert(sizeof(*usrregs)==4,"A32 user register pointers");
+            if (list&0x7f00) j_li(e,8,(uintptr_t)usrregs);
+            unsigned pos=0;
+            while (list) {
+                unsigned reg=__builtin_ctz(list);
+                list&=list-1;
+                if (reg==15) {
+                    je(e,0xe58c4000|pos);       // STR r4,[r12,#pos]
+                } else {
+                    if (reg>=8) je(e,0xe5989000|reg*4); // LDR r9,[r8,#reg*4]
+                    if (s) {
+                        je(e,0xe59c6000|pos);
+                        if (reg<8) j_store(e,reg,6);
+                        else je(e,0xe5896000);
+                    } else {
+                        if (reg<8) j_load(e,6,reg);
+                        else je(e,0xe5996000);
+                        je(e,0xe58c6000|pos);
+                    }
+                }
+                pos+=4;
+            }
+        } else if (restore) {
             // Bit 22 here means restore PSR. Read the final word first,
             // after granting the complete non-MMIO span. Validate it
             // before writeback or any register load. R12 remains the
@@ -926,6 +959,8 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
                     end=1;
                 }
                 else j_store(e,reg,8);
+            } else if (reg==15) {
+                je(e,0xe58c4000 | off); // SA-110 STM stores pipelined R15
             } else {
                 j_load(e,8,reg);
                 je(e,0xe58c8000 | off);
@@ -1034,6 +1069,8 @@ static void j_finish(struct j_emit *e,unsigned result)
         // transfers and all other guards retain the generic path.
         if (prefix && (e->single_read&(1u<<prefix)))
             je(e,0xe300c880 | prefix); // MOVW r12,#2048+128+prefix
+        else if (prefix && (e->taken_swi&(1u<<prefix)))
+            je(e,0xe301c080 | prefix); // MOVW r12,#4096+128+prefix
         else je(e,0xe3a0c080 | prefix);
         je(e,0xe12fff1e);         // BX lr
     }
@@ -1147,6 +1184,7 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
                         (alu && RD==15 && (opcode&(1u<<20))))) {
             j_restore(&e);
             j_guard(&e,cond,n);
+            if (((opcode>>24)&15)==15) e.taken_swi|=1u<<n;
             je(&e,0xe2844004);
             ++n;
             cursor+=4;
@@ -1373,10 +1411,21 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         // A32 can compare one shifted operand for free. For low
         // bytes n and b, (n<<24)-1 < (b<<24) iff 0 < n <= b
         // (unsigned, n==0 wraps to UINT32_MAX). Ignore all other bits.
-        "mov r10,lr,lsl #24\n"
-        "sub r10,r10,#1\n"
-        "cmp r10,r11,lsl #24\n"
-        "bhs 20f\n"
+        "mov r7,lr,lsl #24\n"
+        "sub r7,r7,#1\n"
+        "rsbs r7,r7,r11,lsl #24\n"
+        // Indirect loops (MOV/LDR/LDM pc) can return to this exact
+        // live descriptor. Its entire grant and code, even when held
+        // only by a snapshot, were checked on entry. Native stores
+        // cannot touch r1 through any alias and no body can change
+        // privilege, mappings or code ownership. Only reuse that proof
+        // immediately, with a matching key and room for the full body.
+        // On every other edge recheck the complete destination.
+        // A non-shifted TEQ preserves C. Route both exceptional
+        // cases with one branch. C=1 on the slow edge identifies
+        // the self-link, C=0 an empty or over-budget candidate.
+        "teqhi r9,r10\n"
+        "bls 20f\n"
         "22:\n"
         "ubfx r10,lr,#8,#8\n"
         "sub r7,r2,#2048\n"
@@ -1479,13 +1528,15 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "cmp r7,r6\n"
         "bne 8f\n"
         "13:\n"
-        "ldrh lr,[r10,#8]\n"
-        "ldrh r12,[r10,#14]\n"
-        "sub r6,r9,r10\n"
-        "bfi r12,lr,#0,#15\n"
-        "mov r6,r6,asr #4\n"
-        "strh r12,[r10,#14]\n"
-        "strh r6,[r10,#8]\n"
+        // A four-way hit has already compared the key. Rotate both
+        // hints with a single pair load, retaining the trace bit and
+        // all entry metadata. Only this context uses the live table.
+        "ldrd r6,r7,[r10,#8]\n"
+        "sub r8,r9,r10\n"
+        "bfi r7,r6,#16,#15\n"
+        "mov r8,r8,asr #4\n"
+        "bfi r6,r8,#0,#16\n"
+        "strd r6,r7,[r10,#8]\n"
         "ldmia r9,{r6,r8,r12,lr}\n"
         "b 9b\n"
         "2:\n"
@@ -1500,6 +1551,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "beq 4b\n"
         "b 18b\n"
         "20:\n"
+        "bhs 4b\n"
         "uxtb r10,lr\n"
         "uxtb r7,r11\n"
         "cmp r10,#0\n"
@@ -1635,8 +1687,8 @@ static inline int j_valid(struct j_block *b,unsigned slot,const uint32_t *base,
     return 1;
 }
 
-// Low register: completed budget. High register: a live AL tail for
-// rpc_burst, zero for standard decode or 1 to return a failed single
+// Low register: completed budget. High register: a validated AL or
+// taken SWI tail, zero for standard decode or 1 to return a failed single
 // read to arm_exec. No AL instruction can equal the scalar sentinel.
 // Full slices and pending interrupts always publish the last native PC.
 enum { J_SCALAR_READ = 1 };
@@ -1718,9 +1770,9 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             rpc_batch.translated+=cycle-native_base;
             return cycle | ((uint64_t)J_SCALAR_READ<<32);
         }
-        if (ret&(64|512)) {
+        if (ret&(64|512|4096)) {
             if (ret&64) ++rpc_batch.handoffs;
-            else ++rpc_batch.deferred;
+            else if (ret&512) ++rpc_batch.deferred;
             // A deferred successor can be on a different page. Its hint
             // supplies no permission. Require a live fetch tag and read
             // the actual word, even on an already linked branch.
@@ -1738,6 +1790,20 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
                 }
                 {
                     uint32_t opcode=fetch->base[(tail>>2)&255];
+                    // Test the common SWI/return pair before testing any
+                    // general status operation. Bit 12 was emitted only
+                    // at a taken guard inside the checked body. Recheck
+                    // the live predicate before bypassing the decoder.
+                    if (ret&4096) {
+                        unsigned cond=opcode>>28;
+                        if (cond>=14 || ((opcode>>24)&15)!=15 ||
+                            !flaglookup[cond][arm.reg[cpsr]>>28]) goto ordinary;
+                        ++rpc_batch.guards;
+                        ++rpc_batch.conditional_swi;
+                        goto direct;
+                    }
+                    if ((opcode>>24)==0xef ||
+                        ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15)) goto direct;
                     if (!psr_bit && done && rpc_control32(opcode)) {
                         if (ret&512) ++rpc_batch.direct_deferred;
                         ++rpc_batch.direct_psr;
@@ -1752,10 +1818,9 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
                         arm.reg[15]+=4;
                         goto successor;
                     }
-                    if ((opcode>>24)==0xef ||
-                        ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15) ||
-                        ((opcode&0xfe508000)==0xe8508000 && RN!=15 && (opcode&0x7fff)) ||
+                    if (((opcode&0xfe508000)==0xe8508000 && RN!=15 && (opcode&0x7fff)) ||
                         ((opcode>>28)==14 && rpc_psr_tail(opcode))) {
+direct:
                         if (ret&512) ++rpc_batch.direct_deferred;
                         cycle+=done;
                         rpc_batch.translated+=cycle-native_base;
