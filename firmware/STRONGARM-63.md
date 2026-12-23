@@ -83,7 +83,10 @@ beschreiben Platz bis zur nächsten Grenze. Der Interpreter kann ihn nutzen.
   Statuswiederherstellung kann der JIT an die vorhandene LDM-Routine
   übergeben. Die Zeile `CPU bridge` zählt diese Übergaben unter `loads` und
   `ldm`. `deferred` zählt nachträglich erkannte Übergaben und kann sich mit
-  anderen Zählern überschneiden. Die Werte sind Ereignisse im Profilfenster.
+  anderen Zählern überschneiden. Bei einfachen MSR CPSR_c zwischen
+  32-Bit-Ausnahmemodi mit gleichen Zugriffsrechten kann der Dispatcher
+  direkt zum nächsten Block wechseln. `control` zählt diese Fälle.
+  Die Werte sind Ereignisse im Profilfenster.
 * Der StrongARM-Desktop vergleicht pro Start zwölf Paare von je 256
   Abfragen von CLOCK_MONOTONIC. Der direkte ARM-Linux-Aufruf muss in
   mindestens acht Paaren gewinnen und im Median mindestens fünf Prozent

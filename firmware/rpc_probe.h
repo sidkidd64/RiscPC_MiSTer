@@ -110,6 +110,7 @@ static int probe_begin(void)
     rpc_probe.loads_start=rpc_batch.direct_loads;
     rpc_probe.ldm_start=rpc_batch.direct_ldm;
     rpc_probe.deferred_start=rpc_batch.direct_deferred;
+    rpc_probe.control_start=rpc_batch.direct_control;
     rpc_probe.partial_start=rpc_batch.partial;
     rpc_probe.partial_steps_start=rpc_batch.partial_steps;
     timer.it_value=timer.it_interval=(struct timeval){.tv_usec=3701};
@@ -177,10 +178,11 @@ static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int
            rpc_probe.remaining[0],rpc_probe.remaining[1],rpc_probe.remaining[2],
            rpc_probe.chain_sum,rpc_probe.dispatch_short,rpc_probe.dispatch_sum,
            rpc_batch.rearmed-rpc_probe.rearm_start);
-    printf("CPU bridge loads=%u ldm=%u deferred=%u\n",
+    printf("CPU bridge loads=%u ldm=%u deferred=%u control=%u\n",
            rpc_batch.direct_loads-rpc_probe.loads_start,
            rpc_batch.direct_ldm-rpc_probe.ldm_start,
-           rpc_batch.direct_deferred-rpc_probe.deferred_start);
+           rpc_batch.direct_deferred-rpc_probe.deferred_start,
+           rpc_batch.direct_control-rpc_probe.control_start);
     printf("CPU partial completed=%u steps=%u\n",
            rpc_batch.partial-rpc_probe.partial_start,
            rpc_batch.partial_steps-rpc_probe.partial_steps_start);

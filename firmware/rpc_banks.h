@@ -30,6 +30,30 @@ static inline int rpc_swap_banks(unsigned om, unsigned m)
     return 1;
 }
 
+// Only MSR CPSR_c, AL, with a live register or rotated immediate.
+// Keep the dispatcher on the same side of the privilege boundary. IRQ,
+// SVC, abort and undefined share the 32-bit PC and user register aliases.
+// A change of width, privilege, FIQ bank or any pending event belongs
+// to the complete handler. The caller has already checked arm.event.
+static inline int rpc_control32(uint32_t opcode)
+{
+    _Static_assert(PSR_BITS_VALID==0xf00000dfu, "SA-110 control mask");
+    uint32_t rhs;
+    if ((opcode&0xfffff000u)==0xe321f000u) rhs=arm_imm(opcode);
+    else if ((opcode&0xfffffff0u)==0xe121f000u && RM!=15) rhs=arm.reg[RM];
+    else return 0;
+    const unsigned banks=(1u<<(16|IRQ))|(1u<<(16|SUPERVISOR))|
+                         (1u<<(16|ABORT))|(1u<<(16|UNDEFINED));
+    unsigned old=arm.mode, mode=rhs&31;
+    if (old>=32 || !(banks&(1u<<old)) || !(banks&(1u<<mode)) || memmode!=1)
+        return 0;
+    // Read R13/R14 before the swap, even when either is the operand.
+    // Reuse RPCEmu's shadow-register updates and preserve the T bit.
+    if (mode!=old && !rpc_swap_banks(old,mode)) return 0;
+    arm.reg[16]=(arm.reg[16]&~0xdfu)|(rhs&0xdfu);
+    return 1;
+}
+
 // Called AFTER the standard exception hook. Keep every FPA and OS call
 // in the guest. The frequent undefined and SWI vectors enter a known
 // 32-bit bank, so R15 need not be converted only to be overwritten.

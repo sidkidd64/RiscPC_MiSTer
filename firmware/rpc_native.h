@@ -1642,7 +1642,7 @@ static inline int j_valid(struct j_block *b,unsigned slot,const uint32_t *base,
 enum { J_SCALAR_READ = 1 };
 static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_native(unsigned cycle)
 {
-    unsigned start=cycle, lastpc=0, last=0;
+    unsigned native_base=cycle, lastpc=0, last=0;
     unsigned psr_bit=cpsr==15, suffix=rpc_tag(0);
     // RPCEmu permits MRC into R15 to change its low bits without a
     // bank change. Keep that unusual 26-bit state in the interpreter.
@@ -1715,7 +1715,7 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             ++rpc_batch.guards;
             ++rpc_batch.direct_loads;
             cycle+=done;
-            rpc_batch.translated+=cycle-start;
+            rpc_batch.translated+=cycle-native_base;
             return cycle | ((uint64_t)J_SCALAR_READ<<32);
         }
         if (ret&(64|512)) {
@@ -1726,21 +1726,45 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             // the actual word, even on an already linked branch.
             if (done<budget && !arm.event) {
                 uint32_t tail=(arm.reg[15]-8)&mask;
-                const struct mapping *fetch=ret&512 ? rpc_entry(tail,0) : mappings[0]+b->fetch;
-                if (fetch->tag==rpc_tag(tail)) {
+                const struct mapping *fetch;
+                if (ret&512) {
+                    fetch=rpc_entry(tail,0);
+                    if (fetch->tag!=rpc_tag(tail)) goto ordinary;
+                } else {
+                    // Same grant as the last retired body. No native
+                    // instruction can remap it or change privilege.
+                    if ((tail^pc)>=1024) goto ordinary;
+                    fetch=mappings[0]+b->fetch;
+                }
+                {
                     uint32_t opcode=fetch->base[(tail>>2)&255];
+                    if (!psr_bit && done && rpc_control32(opcode)) {
+                        if (ret&512) ++rpc_batch.direct_deferred;
+                        ++rpc_batch.direct_psr;
+                        ++rpc_batch.direct_control;
+                        // This C instruction is retired but is not part
+                        // of the emitted A32 count. Publish it on any
+                        // subsequent miss, including the final slot.
+                        ++native_base;
+                        cycle+=done+1;
+                        lastpc=tail;
+                        last=opcode;
+                        arm.reg[15]+=4;
+                        goto successor;
+                    }
                     if ((opcode>>24)==0xef ||
                         ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15) ||
                         ((opcode&0xfe508000)==0xe8508000 && RN!=15 && (opcode&0x7fff)) ||
                         ((opcode>>28)==14 && rpc_psr_tail(opcode))) {
                         if (ret&512) ++rpc_batch.direct_deferred;
                         cycle+=done;
-                        rpc_batch.translated+=cycle-start;
+                        rpc_batch.translated+=cycle-native_base;
                         return cycle | ((uint64_t)opcode<<32);
                     }
                 }
             }
         }
+ordinary:
         if (done) {
             // A guard at prefix zero leaves the prior branch as last op.
             unsigned index=(prefix ? prefix : n)-1;
@@ -1784,6 +1808,7 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             ++rpc_batch.tails;
             break;
         }
+successor:
         if (rpc_batch.boundary-cycle<2) break;
         pc=(arm.reg[15]-8)&mask;
         // Last 1 KiB stays scalar to exclude a mid-block carry into I/F.
@@ -1805,9 +1830,9 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
         } else ++rpc_batch.links;
         b=next;
     }
-    if (cycle!=start) {
+    if (cycle!=native_base) {
         rpc_instruction(lastpc,last,cycle-1);
-        rpc_batch.translated += cycle-start;
+        rpc_batch.translated += cycle-native_base;
     }
     return cycle;
 }

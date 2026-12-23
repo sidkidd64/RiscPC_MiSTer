@@ -107,7 +107,7 @@ jobs:
         working-directory: cpu63
         run: |
           failed=0
-          for test in test_boot test_bridge test_clock test_tails test_links test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product; do
+          for test in test_boot test_bridge test_control test_clock test_tails test_links test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product; do
             arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing \
               -Ilive -Isrc -static "$test.c" arm.o common.o -lm -o "$test"
             echo "Testing $test"
