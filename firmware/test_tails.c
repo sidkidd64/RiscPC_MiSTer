@@ -84,6 +84,9 @@ static void tails(unsigned mode,unsigned kind)
                 }
                 unsigned long long prior=steps;
                 unsigned native=rpc_batch.translated, entries=irq_entries;
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE) && defined(RPC_PARTIAL_JIT)
+                unsigned prior_parts=rpc_batch.partial;
+#endif
                 if (arm_exec()!=200 || steps-prior!=200 || arm.mode!=mode ||
                     arm.event!=held || irq_entries!=entries || keyboard.ready_ticks ||
                     (held && !(keyboard.status&K_EMPTY)) || arm.reg[11]!=199-left)
@@ -92,6 +95,14 @@ static void tails(unsigned mode,unsigned kind)
                     current!=(left ? target+4*((left-1)%LENGTH) : target-4)))
                     fatal("Tail PC mode=%x kind=%u left=%u pc=%08x last=%08x\n",
                           mode,kind,left,PC,current);
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE) && defined(RPC_PARTIAL_JIT)
+                // No subsequent scalar fetch can repair the tag when
+                // the final partial form consumes the whole budget.
+                if (fast && (kind==CHAIN || kind==DIRECT) && (left==4 || left==8) &&
+                    rpc_batch.partial!=prior_parts && pccache!=(current>>10))
+                    fatal("Short fetch page mode=%x kind=%u left=%u pc=%08x tag=%x\n",
+                          mode,kind,left,current,pccache);
+#endif
                 struct state now={.cpu=arm,.pc=current,.op=last_op,.priv=memmode,
                                   .words={data[0],data[1],data[256]}};
                 if (!fast) {

@@ -1725,8 +1725,18 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             break;
         }
         if (ret&1024) {
-            // No second target lookup: let the decoder use the
-            // remaining steps, possibly none, at the exact next PC.
+            // This prefix replaces the final scalar fetches. Hand off
+            // their actual page and live backing together, even on an
+            // exact fit where the decoder never visits its page label.
+            // A trace stays inside one grant. Never install a pointer
+            // for the next PC, which may have just crossed the page.
+            if (pccache!=(lastpc>>10)) {
+                const struct mapping *fetch=mappings[0]+b->fetch;
+                if (fetch->tag==rpc_tag(lastpc)) {
+                    pccache2=fetch->base;
+                    pccache=lastpc>>10;
+                }
+            }
             ++rpc_batch.partial;
             rpc_batch.partial_steps+=prefix;
             break;
