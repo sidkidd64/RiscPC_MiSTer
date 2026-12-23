@@ -36,6 +36,9 @@ if [ "$live" = 1 ]; then
     # condition table for all predicates except AL (always). The inline
     # hook knows the exact batch size, so fail closed on an upstream change.
     grep -Fq 'for (linecyc = 0; linecyc < 200; linecyc++)' src/arm.c
+    # SMLAL(S) multiplies signed 32-bit operands, but shifts the upper
+    # accumulator word and adds the product modulo 2^64. Keep the product
+    # signed and use unsigned arithmetic for assembly and wraparound.
     sed -e '/^#include "arm_common.h"/a #include "rpc_cpu.h"\n#include "rpc_banks.h"' \
         -e '/debugger_exception_hook(mmode, address, arm.reg\[15\]);/a\        if (rpc_enter_exception(mmode,address,diff)) return;' \
         -e '/uint32_t c, om = arm.mode;/a\        if (rpc_swap_banks(om,m)) goto rpc_psr;' \
@@ -49,6 +52,8 @@ if [ "$live" = 1 ]; then
         -e 's/if (flaglookup/if ((opcode >> 28) == 14u || flaglookup/' \
         -e 's/if (arm.arch_v4) {/if (__builtin_expect(arm.arch_v4, 1)) {/' \
         -e 's/mem_read/rpc_read/g; s/mem_write/rpc_write/g' \
+        -e 's/^\([[:space:]]*\)int64_t current = ((int64_t) arm\.reg\[MULRD\] << 32)/\1uint64_t current = ((uint64_t) arm.reg[MULRD] << 32)/' \
+        -e 's/^\([[:space:]]*\)int64_t mulres = (mula \* mulb) + current;/\1uint64_t mulres = (uint64_t)(mula * mulb) + current;/' \
         -e 's/PC >> 12/PC >> 10/g' \
         -e 's/pccache2 = getpccache(PC);/pccache2 = rpc_fetch_page(PC);/' \
         -e 's/opcode = pccache2\[PC >> 2\];/opcode = pccache2[(PC >> 2) \& 255u];/' src/arm.c > fetch.c
@@ -61,6 +66,8 @@ if [ "$live" = 1 ]; then
     grep -Fq 'rpc_devices_idle()) rpc_batch.boundary = 200;' fetch.c
     grep -Fq 'rpc_batch_end();' fetch.c
     test "$(grep -Ec 'rpc_(read|write)(8|32)\(' fetch.c)" = 8
+    test "$(grep -Fc 'uint64_t current = ((uint64_t) arm.reg[MULRD] << 32)' fetch.c)" = 4
+    test "$(grep -Fc 'uint64_t mulres = (uint64_t)(mula * mulb) + current;' fetch.c)" = 2
     grep -Fq 'if ((PC >> 10) != pccache)' fetch.c
     grep -Fq 'pccache = PC >> 10;' fetch.c
     grep -Fq 'pccache2 = rpc_fetch_page(PC);' fetch.c

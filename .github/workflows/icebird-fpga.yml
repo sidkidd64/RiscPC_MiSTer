@@ -51,7 +51,6 @@ jobs:
           for f in test_dispatch.c test_transition.c test_handoff.c test_status.c rpc_ide.h rpc_input.h; do
             cmp "firmware/$f" "previous/firmware/$f"
           done
-          cmp firmware/build.sh previous/firmware/build.sh
           cmp firmware/RiscPC.sh previous/firmware/RiscPC.sh
           cmp firmware/rpc_osd.h previous/firmware/rpc_osd.h
           cmp firmware/rpc_menu.h previous/firmware/rpc_menu.h

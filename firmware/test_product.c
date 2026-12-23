@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Mixed-size integer products in the same trace as shifts, predicates,
-// carries and memory. Compare every slice with the unmodified decoder.
+// carries and memory. Compare every slice with the scalar decoder.
 #define main firmware_main
 #include "icebird.c"
 #undef main
@@ -59,6 +59,53 @@ static unsigned product_trial(unsigned mode,unsigned variant)
     return native;
 }
 
+// Independent constants cover both directions of signed overflow,
+// carry out of bit 63, negative products and the minimum 32-bit factor.
+static void signed_accumulates(void)
+{
+    static const struct {
+        uint32_t a,b;
+        uint64_t acc,result;
+        unsigned nz;
+    } cases[]={
+        {1,1,UINT64_MAX,0,4},
+        {1,1,INT64_MAX,0x8000000000000000ull,8},
+        {0xffffffff,1,0x8000000000000000ull,INT64_MAX,0},
+        {0x80000000,0x80000000,0xc000000000000000ull,0,4},
+        {0x80000000,0xffffffff,1,0x80000001ull,0},
+        {0xffffffff,2,1,UINT64_MAX,8}
+    };
+    for (unsigned flags=0;flags<=1;flags++) {
+        unsigned offset=0x10000+flags*1024;
+        uint32_t *p=main_ram+(MIB+offset)/4;
+        p[0]=0xe0e32190|(flags<<20); // SMLAL(S) r2,r3,r0,r1
+        p[1]=0xe1a04003;             // MOV r4,r3
+        p[2]=0xeafffffe;             // stationary branch after one product
+        for (unsigned fast=0;fast<2;fast++) {
+            rpc_batch.reference=!fast;
+            for (unsigned i=0;i<96;i++) {
+                unsigned k=i%6;
+                arm_reset(CPUModel_SA110);
+                updatemode(16|SUPERVISOR);
+                arm.reg[0]=cases[k].a;
+                arm.reg[1]=cases[k].b;
+                arm.reg[2]=(uint32_t)cases[k].acc;
+                arm.reg[3]=(uint32_t)(cases[k].acc>>32);
+                arm.reg[15]=VA+offset+8;
+                arm.reg[16]=0x700000d3;
+                unsigned status=flags ? cases[k].nz|3 : 7;
+                if (arm_exec()!=200 || arm.event || PC!=VA+offset+8 ||
+                    arm.reg[2]!=(uint32_t)cases[k].result ||
+                    arm.reg[3]!=(uint32_t)(cases[k].result>>32) ||
+                    arm.reg[4]!=arm.reg[3] || arm.reg[16]>>28!=status)
+                    fatal("Signed accumulate flags=%u fast=%u i=%u lo=%x hi=%x status=%x\n",
+                          flags,fast,i,arm.reg[2],arm.reg[3],arm.reg[16]);
+            }
+        }
+    }
+    puts("PASS: 384 signed accumulate slices with known high/low words and flags");
+}
+
 int main(void)
 {
     image=calloc(1,ROM_WINDOW);
@@ -83,6 +130,7 @@ int main(void)
     unsigned native=0;
     for (unsigned i=0;i<4;i++)
         for (unsigned j=0;j<CASES;j++) native+=product_trial(modes[i],j);
+    signed_accumulates();
     printf("PASS: %u paired windows, MUL/MLA and signed/unsigned long multiplies, native=%u\n",
            4*WINDOWS*CASES,native);
     free(main_ram);free(image);free(video);

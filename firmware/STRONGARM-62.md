@@ -103,6 +103,11 @@ Varianten liegen auf derselben geschützten Code-Seite und werden gemeinsam
 ungültig. Die zusätzlichen Kopien können den Platz für andere Blöcke
 verringern. `evicted` und `builds` helfen bei der Beurteilung dieses Effekts.
 
+Für SMLAL und SMLALS berechnet der Interpreter das vorzeichenbehaftete
+Produkt und addiert es modulo 2⁶⁴ zum Akkumulator. So sind Überläufe
+eindeutig definiert. Der Build wendet die Korrektur beim Erzeugen der
+lokalen Decoder-Datei an. Die eingebundene RPCEmu-Revision bleibt gleich.
+
 ## Synthetischer Vergleich
 
 Bei gestopptem Starter das Speed62-ZIP nach `/media/fat/` entpacken und
