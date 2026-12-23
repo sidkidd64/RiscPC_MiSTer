@@ -23,6 +23,7 @@ struct rpc_probe_state {
     unsigned remaining[3], chain_sum, dispatch_short, dispatch_sum, rearm_start;
     unsigned partial_start, partial_steps_start;
     unsigned restore_start, kept_start, read_fill, read_io, read_conflict;
+    unsigned read_second, read_replace;
     unsigned loads_start, ldm_start, deferred_start, control_start, conditional_start;
 };
 extern struct rpc_probe_state rpc_probe;
@@ -169,6 +170,14 @@ struct mapping {
 // selects a candidate. The tag always checks the full VA and privilege.
 // The A32 emitter uses the same data hash, mask and row pitch.
 enum { RPC_GRANTS = 256 };
+#ifndef RPC_NO_WAY66
+// Keep the fetch/read/write ABI of the primary table. A second read
+// grant is two rows past the first. Both belong to the same privilege.
+#define RPC_READ_WAY 3
+enum { RPC_ROWS = 4 };
+#else
+enum { RPC_ROWS = 3 };
+#endif
 extern struct mapping (*mappings)[RPC_GRANTS];
 enum { RPC_TRACKED = 4 }; // writes to VRAM, active page tables or watched code
 

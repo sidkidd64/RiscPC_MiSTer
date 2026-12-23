@@ -81,6 +81,8 @@ struct j_emit {
     unsigned control;     // AL MSR CPSR_c, direct handoff on mode change
     unsigned restore;     // taken 26-bit MOVS or LDM^, before any side effects
     unsigned taken_swi;   // predicated SWI whose taken path exits before retirement
+    unsigned saved_row;   // r7 retains the checked primary row on a miss
+    unsigned read_tag;    // first guard checks r8 against the read tag in r12
     unsigned single_read; // prefix mask, only uncommitted single LDR[B] tag misses
     // Output and patch arrays are written before use. Avoid clearing
     // them on every compile attempt, even for an unsupported first op.
@@ -188,24 +190,34 @@ static inline void j_restore(struct j_emit *e)
 // Fold before extracting the index. Bits 10..17 of va ^ (va >> 6)
 // are exactly rpc_entry's data hash. Launch both grant words early,
 // while their independent full VA + privilege comparison is prepared.
-static inline void j_data_index(struct j_emit *e)
+static inline void j_data_index(struct j_emit *e,unsigned reg,unsigned dest)
 {
-    je(e,0xe0269326);         // EOR r9,r6,r6,LSR #6
+    je(e,0xe0209320 | (reg<<16) | reg); // EOR r9,reg,reg,LSR #6
     je(e,0xe7e79559);         // UBFX r9,r9,#10,#8
-    je(e,0xe0829189);         // ADD r9,r2,r9,LSL #3
+    je(e,0xe0820189 | (dest<<12));     // ADD dest,r2,r9,LSL #3
 }
 
 // VA r6, optional writeback r7. All aborts occur before the first side
 // effect. Only exact, current, untracked grants permit direct access.
 // Store aliases of this block must exit to the live opcode decoder even
 // if they came from a completely different virtual address.
-static void j_address(struct j_emit *e,unsigned load,unsigned byte,unsigned span,unsigned n)
+static void j_address(struct j_emit *e,unsigned load,unsigned byte,unsigned span,
+                      unsigned n,unsigned writeback)
 {
-    unsigned begin=e->at;
+    unsigned begin=e->at, row=9;
     e->apsr=0;                // the grant check clobbers NZCV
-    j_data_index(e);
+#if defined(RPC_READ_WAY) && !defined(RPC_NO_BRIDGE66)
+    // Keep the address of the primary grant in r7 when it is free.
+    // LDRD can read through either register without a writeback.
+    if (load && !writeback) {
+        e->saved_row|=1u<<n;
+        row=7;
+    }
+#endif
+    j_data_index(e,6,row);
     if (load) {
-        je(e,0xe1c980d0);     // LDRD r8,r9,[r9] (tag and base, no writeback)
+        e->read_tag|=1u<<n;
+        je(e,0xe1c080d0 | (row<<16)); // LDRD r8,r9,[row]
         je(e,0xe1a0c006);     // MOV r12,r6
         je(e,0xe7c9c013);     // BFI r12,r3,#0,#10
     } else {
@@ -298,7 +310,7 @@ static unsigned j_mem_group(struct j_emit *e,const uint32_t *src,unsigned n,
         }
     }
     unsigned span=high-low+width;
-    j_address(e,load,byte,byte ? 0 : span,n);
+    j_address(e,load,byte,byte ? 0 : span,n,0);
     if (byte) {
         je(e,0xe288c000 | (span-1)); // last byte in grant
         je(e,0xe35c0b01);            // CMP r12,#1024
@@ -696,7 +708,7 @@ static unsigned j_update(struct j_emit *e,const uint32_t *src,unsigned n,
     j_load(e,6,base);
     if (imm) je(e,((first&(1u<<23)) ? 0xe2866000 : 0xe2466000) | imm);
     unsigned begin=e->at;
-    j_data_index(e);
+    j_data_index(e,6,9);
     je(e,0xe599c000);          // LDR r12,[r9]       read tag
     je(e,0xe5997800);          // LDR r7,[r9,#2048]  write tag
     je(e,0xe1a08006);          // MOV r8,r6
@@ -747,7 +759,7 @@ static unsigned j_stream(struct j_emit *e,const uint32_t *src,unsigned n,
             unsigned right=RD;
             if (i<2 || right==15 || right==base) return 0;
             j_load(e,6,base);
-            j_address(e,0,0,8,n);
+            j_address(e,0,0,8,n,0);
             j_load(e,7,left);
             je(e,0xe58c7000); // STR r7,[r12]
             je(e,0xe2866008);
@@ -802,7 +814,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         // Dropping bit 0 matches odd guest addresses too, and ensures
         // that the halfword never crosses the 1 KiB grant boundary.
         je(e,0xe3c66001); // BIC r6,r6,#1
-        j_address(e,1,1,0,n);
+        j_address(e,1,1,0,n,0);
         je(e,0xe19980f8); // LDRSH r8,[r9,r8]
         if (cond==14) { j_loaded(e,8,RD); e->pending=4; return 0; }
         j_store(e,RD,8);
@@ -818,10 +830,11 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if ((pc^va)>=1024) {
             unsigned begin=e->at;
             unsigned off=(rpc_entry(va,1)-mappings[1])*sizeof(struct mapping);
-            je(e,0xe592c000 | off);     // LDR r12,[r2,#tag]
+            e->read_tag|=1u<<n;
+            je(e,0xe5928000 | off);     // LDR r8,[r2,#tag]
             je(e,0xe5929004 | off);     // LDR r9,[r2,#base]
-            j_li(e,8,va&~1023u);
-            je(e,0xe7c98013);          // BFI r8,r3,#0,#10 (permissions only)
+            j_li(e,12,va&~1023u);
+            je(e,0xe7c9c013);          // BFI r12,r3,#0,#10 (permissions only)
             je(e,0xe158000c);          // CMP r8,r12
             e->apsr=0;
             j_guard(e,1,n);
@@ -861,7 +874,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
                  (group==3 ? (opcode&0xfe0):0));
         }
         if (pre && wb) je(e,0xe1a06007);
-        j_address(e,s,byte,0,n);
+        j_address(e,s,byte,0,n,wb);
         if (s) {
             e->single_read|=1u<<n;
             je(e,byte ? 0xe7d98008 : 0xe7998108); // LDR[B] r8,[r9,r8{,LSL #2}]
@@ -902,7 +915,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (keep) je(e,(up ? 0xe2867000 : 0xe2467000) | span);
         if (!up) je(e,keep ? 0xe1a06007 : 0xe2466000 | span);
         if (pre==up) je(e,0xe2866004);
-        j_address(e,s,0,span,n);
+        j_address(e,s,0,span,n,keep);
         if (user) {
             // No host bank alias survives a block boundary. R0..R7
             // are always shared. Read usrregs[8..14] at execution time,
@@ -1089,6 +1102,31 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
     return end;
 }
 
+#if defined(RPC_READ_WAY) && !defined(RPC_NO_BRIDGE66)
+// A denied primary read can still have an exact grant in the other
+// way. Use the saved primary row or recompute the index from the expected
+// tag: replacing bits 0..9 with permissions never affects the data hash.
+// Preserve r6 (VA) and r7 (possible writeback). Both hits resume BEFORE span
+// checks and data loads. A second miss falls through to the normal
+// guard exit without publishing translations or touching guest state.
+static void j_read_retry(struct j_emit *e,unsigned at,unsigned pending,unsigned saved)
+{
+    _Static_assert(RPC_READ_WAY==3 && sizeof(mappings[0])==2048,
+                   "A32 second read grant offset");
+    // Reserve a marker and BX for every remaining guard, even when
+    // several share one exit. Bailouts have priority over this retry.
+    if (e->at+(saved ? 4 : 7)+pending*2>J_WORDS) return;
+    unsigned begin=e->at;
+    if (!saved) j_data_index(e,12,9);
+    je(e,saved ? 0xe2879a01 : 0xe2899a01); // ADD r9,r7 or r9,#4096
+    je(e,0xe1c980d0);         // LDRD r8,r9,[r9]
+    je(e,0xe158000c);         // CMP r8,r12
+    unsigned back=(at+1)-(e->at+2);
+    je(e,0x0a000000 | (back&0xffffff)); // BEQ after the primary guard
+    for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
+}
+#endif
+
 // Finish a native body before publishing it. MOVW encodes bit 10 for
 // a short form. Earlier conditional exits and guards keep their own
 // counts and always take precedence over this final return.
@@ -1104,8 +1142,16 @@ static void j_finish(struct j_emit *e,unsigned result)
     je(e,0xe12fff1e); // BX lr, return to the dispatch loop
     for (unsigned i=0;i<e->guards;) {
         unsigned prefix=e->guard[i]>>16;
-        do j_patch(e,e->guard[i++]&65535);
-        while (i<e->guards && (e->guard[i]>>16)==prefix);
+        unsigned at=e->guard[i++]&65535;
+        j_patch(e,at);
+#if defined(RPC_READ_WAY) && !defined(RPC_NO_BRIDGE66)
+        if (e->read_tag&(1u<<prefix))
+            j_read_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
+#endif
+        // A span, restore or other guard for this same operation
+        // must never branch back to the read path.
+        while (i<e->guards && (e->guard[i]>>16)==prefix)
+            j_patch(e,e->guard[i++]&65535);
         // Bit 11 hands a single failed read directly to arm_exec. Prefix
         // zero must keep the original chain rollback protocol. Grouped
         // transfers and all other guards retain the generic path.

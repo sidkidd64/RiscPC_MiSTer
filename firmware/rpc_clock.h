@@ -222,11 +222,11 @@ static void rpc_sync(unsigned long long now)
 // runs every instruction, including the 100-step device boundaries.
 // A skipped poll NEVER advances emulated time by an estimate.
 struct rpc_cadence_stats {
-    unsigned groups[3],catchups,slow;
+    unsigned groups[5],catchups,slow;
     uint64_t peak,group_peak;
 };
 static struct {
-    unsigned enabled,remaining,skipped,io;
+    unsigned enabled,legacy,remaining,skipped,io;
     uint64_t last;
     struct rpc_cadence_stats stats;
 } cadence;

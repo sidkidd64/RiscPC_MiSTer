@@ -648,9 +648,10 @@ static void rpc_cadence_start(uint64_t now)
     const char *opt=getenv("RISCPC_CADENCE");
     cadence.enabled=rpc_profile->cpu==CPUModel_SA110 && !rpc_batch.reference &&
         !rpc_batch.old_burst && !rpc_batch.no_native && (!opt || strcmp(opt,"1"));
+    cadence.legacy=opt && !strcmp(opt,"3");
     cadence.remaining=cadence.skipped=cadence.io=0;
     cadence.last=now;
-    printf("Host cadence slice=200 max_slices=%u\n",cadence.enabled ? 3 : 1);
+    printf("Host cadence slice=200 max_slices=%u\n",!cadence.enabled ? 1 : cadence.legacy ? 3 : 5);
 }
 
 // Recheck activity even between adjacent slices. Each complete arm_exec
@@ -667,11 +668,19 @@ static inline int rpc_cadence_skip(void)
     return 1;
 }
 
-// All limits are in 500 ns ticks. A group of three is admitted only
-// after <=20 us/slice, two after <=28 us/slice. Reserve extra headroom
-// before the earliest possible timer, flyback, audio or host-I/O deadline.
-// The host can still be descheduled. Such a span is always charged in
-// full by rpc_sync and prevents a new group at the next boundary.
+// T0/T1 expire just after count reaches zero. The 60 Hz field rate
+// bounds both video modes. Reserve the entire group, including the
+// final slice that samples the clock, before the next timer or link event.
+static inline int rpc_cadence_room(uint64_t until_io,unsigned margin)
+{
+    return clocks[0].count>=margin && clocks[1].count>=margin &&
+           rpc_field_phase<200000-6*margin && (!flyback || frame_ticks<2000-margin) &&
+           until_io>margin;
+}
+
+// All limits are in 500 ns ticks. An estimated duration only selects
+// the next poll. The host can still be descheduled. Charge such a span
+// in full and do not group again immediately after a slow interval.
 static inline void rpc_cadence_next(uint64_t tick,uint64_t next_io,const struct rpc_audio *pcm)
 {
     unsigned n=cadence.skipped+1, io=cadence.io;
@@ -688,26 +697,39 @@ static inline void rpc_cadence_next(uint64_t tick,uint64_t next_io,const struct 
     if (!cadence.enabled || dt>56*n || io || arm.event || pcm->playing || pcm->queued ||
         pcm->fade_out || pcm->retry || tick>=next_io) return;
     unsigned fast=dt<=40*n;
+    uint64_t age=tick-pcm->tick, until_io=next_io-tick;
+    if (fast && !cadence.legacy) {
+        // A quiet slice took at most 20 us on average. Budget 24 us
+        // per slice for timers and the link. Audio is checked on the
+        // final slice, so only skipped polls must precede its 125 us
+        // deadline. Allow one of them to cost 45 us and the rest 21 us.
+        if (age>=250-90) return;
+        unsigned skip=1+(age<250-132)+(age<250-174)+(age<250-216);
+        if (rpc_cadence_room(until_io,48*(skip+1))) cadence.remaining=skip;
+        else if (skip>1 && rpc_cadence_room(until_io,96)) cadence.remaining=1;
+        return;
+    }
+    // Preserve the v65 policy for slower slices and the explicit
+    // three-slice setting, including the full PCM margin.
     unsigned margin=fast ? 96 : 140;
-    if (clocks[0].count<margin || clocks[1].count<margin ||
-        rpc_field_phase>=200000-6*margin || (flyback && frame_ticks>=2000-margin) ||
-        tick-pcm->tick>=250-margin || next_io-tick<=margin) return;
+    if (age>=250-margin || !rpc_cadence_room(until_io,margin)) return;
     cadence.remaining=1;
-    if (fast && clocks[0].count>=140 && clocks[1].count>=140 &&
-        rpc_field_phase<200000-6*140 && (!flyback || frame_ticks<2000-140) &&
-        tick-pcm->tick<250-140 && next_io-tick>140) cadence.remaining=2;
+    if (fast && age<250-140 && rpc_cadence_room(until_io,140)) cadence.remaining=2;
 }
 
 static void rpc_cadence_report(void)
 {
     const struct rpc_cadence_stats *s=&cadence.stats;
-    unsigned omitted=s->groups[1]+2*s->groups[2];
-    unsigned slices=s->groups[0]+s->groups[1]+s->groups[2]+omitted;
+    unsigned omitted=0,slices=0;
+    for (unsigned i=0;i<5;i++) {
+        omitted+=i*s->groups[i];
+        slices+=(i+1)*s->groups[i];
+    }
     // Extra catch-up calls are debited here. Existing timer writes and
     // unrelated wall-clock queries are not host polling opportunities.
-    if (slices) printf("CPU cadence single=%u double=%u triple=%u catchups=%u "
+    if (slices) printf("CPU cadence single=%u double=%u triple=%u quad=%u quint=%u catchups=%u "
                        "saved=%.1f%% slow=%u max_us=%llu grouped_max_us=%llu\n",
-        s->groups[0],s->groups[1],s->groups[2],s->catchups,
+        s->groups[0],s->groups[1],s->groups[2],s->groups[3],s->groups[4],s->catchups,
         100.0*(omitted-s->catchups)/slices,s->slow,
         (unsigned long long)(s->peak/2),(unsigned long long)(s->group_peak/2));
 }

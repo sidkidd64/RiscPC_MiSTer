@@ -191,6 +191,9 @@ static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int
            rpc_batch.watch_kept-rpc_probe.kept_start,
            rpc_batch.restore_guards-rpc_probe.restore_start,
            rpc_probe.read_fill,rpc_probe.read_conflict,rpc_probe.read_io);
+    // A32 hits are intentionally not instrumented on the hot path.
+    printf("CPU read_way fallback_hits=%u evictions=%u\n",
+           rpc_probe.read_second,rpc_probe.read_replace);
     printf("CPU partial completed=%u steps=%u\n",
            rpc_batch.partial-rpc_probe.partial_start,
            rpc_batch.partial_steps-rpc_probe.partial_steps_start);

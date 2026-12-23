@@ -355,11 +355,11 @@ static unsigned long long ram_zero32;
 // User and privileged handlers frequently touch the very same VA.
 // Keep their successful translations in separate banks. Neither a
 // permission change nor a code watch may leave a stale grant in either.
-static struct mapping grants[2][3][RPC_GRANTS] __attribute__((aligned(8)));
+static struct mapping grants[2][RPC_ROWS][RPC_GRANTS] __attribute__((aligned(8)));
 struct mapping (*mappings)[RPC_GRANTS] = grants[0];
 // Physical addresses are only needed on the slow path. Keep each
 // interpreter entry to a tag and a pointer (8 bytes on Cortex-A9).
-static uint32_t mapped_pa[2][3][RPC_GRANTS];
+static uint32_t mapped_pa[2][RPC_ROWS][RPC_GRANTS];
 static uint8_t table_used[(RPC_RAM_MAX + 2*MIB) / 1024];
 static struct rpc_watch *watched[RPC_RAM_MAX / 1024];
 static int watch_ram;
@@ -2002,6 +2002,27 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
     uint32_t *saved = &mapped_pa[memmode][kind][m - mappings[kind]];
     uint32_t tag = rpc_tag(va);
     if ((m->tag & ~RPC_TRACKED) != tag) {
+#ifdef RPC_READ_WAY
+        // A slower C load should pay the miss cost only once when a
+        // new page becomes hot. Swap both live pointers and physical
+        // quarters on a hit. Generated A32 can read either way directly.
+        if (kind==1) {
+            unsigned i=m-mappings[1];
+            struct mapping *old=&mappings[RPC_READ_WAY][i];
+            if (old->tag==tag) {
+                if (__builtin_expect(rpc_probe.active,0)) ++rpc_probe.read_second;
+                struct mapping tmp=*old;
+                *old=*m;
+                *m=tmp;
+                uint32_t *other=&mapped_pa[memmode][RPC_READ_WAY][i];
+                uint32_t base=*other;
+                *other=*saved;
+                *saved=base;
+                *pa=base | (va&1023);
+                return m->base+((va>>2)&255);
+            }
+        }
+#endif
         uint32_t addr = physical(va, kind);
         // Only during the separate profiling interval. Count misses
         // reaching the shared memory path, not cached reads or JIT PCs.
@@ -2015,6 +2036,19 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
             *pa = addr;
             return NULL;
         }
+#ifdef RPC_READ_WAY
+        // Only a successful plain-memory read may displace a grant.
+        // MMIO and gaps took the return above. Invalidate BOTH banks
+        // and ALL rows on a CP15 or page-table change (invalidate_mappings).
+        if (kind==1 && (m->tag&2)) {
+            unsigned i=m-mappings[1];
+            struct mapping *old=&mappings[RPC_READ_WAY][i];
+            if (__builtin_expect(rpc_probe.active,0) && (old->tag&2))
+                ++rpc_probe.read_replace;
+            *old=*m;
+            mapped_pa[memmode][RPC_READ_WAY][i]=*saved;
+        }
+#endif
         *saved = addr & ~1023u;
         m->base = word(*saved, kind == 2);
         // The inline path requires an exact tag. Decide once at fill time
@@ -3097,7 +3131,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.65 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.66 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3126,7 +3160,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.65 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.66 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

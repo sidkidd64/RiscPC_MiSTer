@@ -35,7 +35,7 @@ static void compare_time(struct cadence_state s)
 
 static struct rpc_audio out;
 static uint32_t samples[PCM_FRAMES],control[PCM_CONTROL+1];
-static void simulate_cadence(unsigned rate)
+static unsigned simulate_cadence(unsigned rate,unsigned legacy)
 {
     const unsigned slices=131072;
     const uint64_t start=UINT32_MAX-40;
@@ -51,7 +51,10 @@ static void simulate_cadence(unsigned rate)
     sync_lines();
     rpc_audio_start(&out,samples,control,now);
     rpc_last_tick=now;
+    if (legacy) setenv("RISCPC_CADENCE","3",1);
+    else unsetenv("RISCPC_CADENCE");
     rpc_cadence_start(now);
+    REQUIRE(cadence.enabled && cadence.legacy==legacy);
     struct cadence_state reference=sample_time();
     memset(&cadence.stats,0,sizeof cadence.stats);
     probe_running=1;
@@ -73,7 +76,7 @@ static void simulate_cadence(unsigned rate)
         restore_time(before);
         if (now-audio>=250) audio=now;
         if (i+1<slices && rpc_cadence_skip()) {
-            REQUIRE(cadence.skipped<=2);
+            REQUIRE(cadence.skipped<=(legacy ? 2 : 4));
             if (now-cadence.last<=40*cadence.skipped) {
                 // In the tested envelope no predicted edge, audio call
                 // or link deadline may move even one 200-step slice.
@@ -101,11 +104,15 @@ static void simulate_cadence(unsigned rate)
     }
     probe_running=0;
     const unsigned *g=cadence.stats.groups;
-    REQUIRE(g[0]+2*g[1]+3*g[2]==slices && g[1]+2*g[2]==skipped);
+    REQUIRE(g[0]+2*g[1]+3*g[2]+4*g[3]+5*g[4]==slices);
+    REQUIRE(g[1]+2*g[2]+3*g[3]+4*g[4]==skipped);
     REQUIRE(skipped>slices/3 && g[0] && g[1] && g[2]);
+    if (legacy) REQUIRE(!g[3] && !g[4]);
+    else REQUIRE(g[3] && g[4]);
     REQUIRE(cadence.stats.slow==stalls && cadence.stats.peak>(UINT64_C(1)<<33));
     printf("Synthetic 50/60 Hz clock, including injected host stalls. ");
     rpc_cadence_report();
+    return slices-skipped;
 }
 
 static void test_admission(void)
@@ -124,6 +131,14 @@ static void test_admission(void)
     rpc_cadence_start(now);
     REQUIRE(!cadence.enabled);
     rpc_batch.reference=0;
+    rpc_batch.old_burst=1;
+    rpc_cadence_start(now);
+    REQUIRE(!cadence.enabled);
+    rpc_batch.old_burst=0;
+    rpc_batch.no_native=1;
+    rpc_cadence_start(now);
+    REQUIRE(!cadence.enabled);
+    rpc_batch.no_native=0;
     rpc_cadence_start(now);
     clocks[0].count=clocks[1].count=300;
     rpc_field_phase=1000;
@@ -132,7 +147,7 @@ static void test_admission(void)
     for (unsigned dt=1;dt<=80;dt++) {
         cadence.last=now-dt;
         rpc_cadence_next(now,now+2000,&out);
-        REQUIRE(cadence.remaining==(dt<=40 ? 2 : dt<=56 ? 1 : 0));
+        REQUIRE(cadence.remaining==(dt<=40 ? 4 : dt<=56 ? 1 : 0));
     }
 #define BLOCK(value,bad) do { unsigned old=(value); (value)=(bad); \
         cadence.remaining=2; REQUIRE(!rpc_cadence_skip()); (value)=old; } while (0)
@@ -152,11 +167,52 @@ static void test_admission(void)
     REQUIRE(!cadence.remaining);
 }
 
+// Move each individual deadline across the admission threshold, also
+// testing the very last permissible deferred boundary. No timer expiry,
+// flyback edge, PCM tick or link poll may fall in a skipped interval.
+static void test_deadlines(void)
+{
+    const uint64_t now=UINT64_C(1)<<35;
+    unsigned cases=0;
+    for (unsigned n=1;n<=5;n++) {
+        for (unsigned age=0;age<250;age++) {
+            out.tick=now-age;
+            unsigned skip=age<160 ? 1+(159-age)/42 : 0;
+            cadence.skipped=n-1;
+            cadence.last=now-40*n;
+            rpc_cadence_next(now,now+2000,&out);
+            REQUIRE(cadence.remaining==skip);
+            for (unsigned limit=0;limit<5;limit++) {
+                for (unsigned left=0;left<=241;left++) {
+                    clocks[0].count=limit==0 ? left : 300;
+                    clocks[1].count=limit==1 ? left : 300;
+                    rpc_field_phase=limit==2 ? 200000-6*left : 1000;
+                    flyback=limit==3;
+                    frame_ticks=flyback ? 2000-left : 5000;
+                    cadence.last=now-40*n;
+                    cadence.skipped=n-1;
+                    rpc_cadence_next(now,now+(limit==4 ? left : 2000),&out);
+                    unsigned room=left+(limit<2);
+                    unsigned expected=skip;
+                    if (room<=48*(skip+1)) expected=skip && room>96;
+                    REQUIRE(cadence.remaining==expected);
+                    ++cases;
+                    if (cadence.remaining) {
+                        REQUIRE(age+90+42*(cadence.remaining-1)<250);
+                        REQUIRE(48*(cadence.remaining+1)<room);
+                    }
+                }
+            }
+        }
+    }
+    printf("PASS: %u grouped timer, flyback, audio and host deadline combinations\n",cases);
+}
+
 static void test_io(void)
 {
     // Trigger a due T0 on the first IOMD read after a deferred check.
-    cadence.remaining=2;
-    REQUIRE(rpc_cadence_skip());
+    cadence.remaining=4;
+    for (unsigned i=0;i<4;i++) REQUIRE(rpc_cadence_skip());
     bank_a.mask=IOMD_IRQA_TIMER_0; bank_a.status=0;
     clocks[0]=(struct countdown){19999,0,0,0};
     rpc_last_tick=rpc_now()-2;
@@ -181,9 +237,14 @@ int main(void)
     rpc_realtime=rpc_pcm_live=1;
     arm.mode=16|SUPERVISOR;
     test_admission();
+    test_deadlines();
     test_io();
-    simulate_cadence(5);
-    simulate_cadence(6);
-    puts("PASS: 262144 cadence slices, 50/60 Hz, PCM, IRQ, IOMD, VIDC, input and host stalls");
+    for (unsigned rate=5;rate<=6;rate++) {
+        unsigned prior=simulate_cadence(rate,1);
+        unsigned updated=simulate_cadence(rate,0);
+        REQUIRE(updated<prior);
+        printf("Synthetic %u Hz host polls old=%u new=%u\n",10*rate,prior,updated);
+    }
+    puts("PASS: 524288 cadence slices, 50/60 Hz, PCM, IRQ, IOMD, VIDC, input and host stalls");
     return 0;
 }

@@ -66,11 +66,16 @@ static void bridge(unsigned kind,unsigned mode)
         for (unsigned j=0;j<WINDOWS;j++) {
             if (kind==RETURN) frame(j);
             else {
-                // Both data addresses share one tag row. Each load
-                // invalidates the grant needed by the next one.
+                // Force a real cold load on both one- and two-way builds.
+                // Keep the remaining iterations hot to exercise reuse.
                 rpc_write32(DATA_ALIAS,0xfe124700u+j*0x01010101u);
                 rpc_write32(DATA_ALIAS+CONFLICT,0xaade0123u-j);
-                if (!(j%4)) rpc_entry(DATA,1)->tag=0;
+                if (!(j%4)) {
+                    rpc_entry(DATA,1)->tag=0;
+#ifdef RPC_READ_WAY
+                    rpc_entry(DATA,RPC_READ_WAY)->tag=0;
+#endif
+                }
             }
             unsigned long long before=steps;
             unsigned n=(j+1)*200;

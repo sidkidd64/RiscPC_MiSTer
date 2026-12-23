@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.65. Read the current log without launching a core.
+# RiscPC v0.0.66. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -19,7 +19,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         for (i=6; i<=NF; i++)
             if ($i=="RAM" && $(i-1)=="MiB") model=model " " $(i-2) " MiB"
         line = mean = quiet = older = ""
-        ended = reached = 0
+        ended = reached = all_steps = all_ms = 0
         found = total = elapsed = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
         profile = boot = ""
@@ -85,13 +85,15 @@ if [ -f "$log" ] && [ -r "$log" ]; then
                 quiet = mips " MIPS"
             }
             if (ended) next
-            if (input+0 != 0 || polls != "0") { ended=1; next }
+            if (fps+0 <= 0 || input+0 != 0 || polls != "0") { ended=1; next }
             j = found % 3
             total += steps - instructions[j]
             elapsed += ms - duration[j]
             instructions[j] = steps
             duration[j] = ms
             found++
+            all_steps += steps
+            all_ms += ms
             if (steps+0 >= 15000*ms) reached++
             if (found >= 3) {
                 mean = sprintf("%.3f MIPS", total / elapsed / 1000)
@@ -107,6 +109,10 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             print "3 ruhige Fenster im Mittel " mean
             print "Desktop-Ziel  " goal
             print "Fenster ab 15 MIPS  " reached " von " found
+            printf "Gesamt %.0f s  %.3f MIPS\n", all_ms/1000, all_steps/all_ms/1000
+            if (found>=10)
+                print "15 MIPS in allen Fenstern  " (reached==found ? "Ja" : "Nein")
+            else print "Dauertest ab 10 Fenstern"
         } else print "Noch keine 3 ruhigen Fenster in Folge."
         if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
         if (profile) print profile
