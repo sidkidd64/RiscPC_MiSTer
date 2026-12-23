@@ -132,6 +132,52 @@ static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar, unsi
         fatal("Adjacent chain did not complete both rewrites\n");
 }
 
+// Alternate between two targets in set zero from set 4095. Both
+// successor hints must preserve negative displacements across the
+// full table, and the returns travel back with a positive displacement.
+// A same-page branch starts a trace. Change its destination through an
+// alias after warm-up while leaving the first instruction unchanged.
+static const unsigned distant_callers[]={0x02103db8,0x02107db0,0x0210bda8,0x0210fda0};
+enum { LEFT=0x03803074, RIGHT=0x0380707c };
+static void distant_trial(unsigned mode, unsigned caller, unsigned scalar)
+{
+    const unsigned alias=caller+OTHER_B-START_B;
+    rpc_write32(alias,0xea000000);    // B word 2
+    rpc_write32(alias+4,0xe2866001);  // ADD r6,r6,#1 (never executed)
+    rpc_write32(alias+8,0xe2800001);  // ADD r0,r0,#1
+    rpc_write32(alias+12,0xe3100001); // TST r0,#1
+    rpc_write32(alias+16,0x01a0f007); // MOVEQ pc,r7
+    rpc_write32(alias+20,0xe1a0f008); // MOV pc,r8
+    arm_reset(CPUModel_SA110);
+    updatemode(mode);
+    for (unsigned i=0;i<15;++i) arm.reg[i]=0;
+    arm.reg[7]=LEFT;
+    arm.reg[8]=RIGHT;
+    arm.reg[10]=caller;
+    arm.reg[15]=caller+8;
+    arm.reg[cpsr]|=(mode&16 ? 0xc0 : 0x0c000000) | mode;
+    rpc_batch.reference=scalar;
+    unsigned links=rpc_batch.chains;
+    for (unsigned j=0;j<256;++j) {
+        if (j==80 || j==160) rpc_write32(alias+8,j==80 ? 0xe2800003 : 0xe2800005);
+        if (arm_exec()!=200 || arm.mode!=mode || arm.event)
+            fatal("Distant chain boundary mode=%x window=%u\n",mode,j);
+        struct chain_state now={.pc=current,.op=last_op};
+        memcpy(now.regs,arm.reg,sizeof now.regs);
+        if (scalar) baseline[j]=now;
+        else if (memcmp(&now,baseline+j,sizeof now))
+            fatal("Distant chain mismatch mode=%x window=%u pc=%08x op=%08x\n",
+                  mode,j,current,last_op);
+    }
+    if (arm.reg[6] || arm.reg[1]<3500 || arm.reg[2]<3500 || arm.reg[0]<23000)
+        fatal("Distant chain failed to exercise both targets and alias writes\n");
+    if (scalar && rpc_batch.chains!=links) fatal("Scalar followed distant link\n");
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+    if (!scalar && rpc_batch.chains-links<11000)
+        fatal("Insufficient distant links mode=%x links=%u\n",mode,rpc_batch.chains-links);
+#endif
+}
+
 int main(void)
 {
     const uint32_t a[]={
@@ -210,6 +256,9 @@ int main(void)
     memcpy(main_ram+(MIB+0x100)/4,b,sizeof b);
     memcpy(main_ram+(3*MIB+0x300)/4,c,sizeof c);
     main_ram[(3*MIB+0x300)/4]=0xe2522002; // different physical instruction
+    image[(LEFT%MIB)/4]=0xe2811001;
+    image[(RIGHT%MIB)/4]=0xe2822001;
+    image[(LEFT%MIB)/4+1]=image[(RIGHT%MIB)/4+1]=0xe1a0f00a;
     watch_ram=1;
     rpc_rom_base=image;
     rpc_rom_bytes=ROM_WINDOW;
@@ -237,6 +286,11 @@ int main(void)
             adjacent_trial(modes[i],offset,0,call);
         }
     puts("PASS: 1024 paired windows, same and adjacent grants, deferred MSR, hot rewrites, indirect calls and pair returns");
+    for (unsigned i=0;i<4;i++) {
+        distant_trial(modes[i],distant_callers[i],1);
+        distant_trial(modes[i],distant_callers[i],0);
+    }
+    puts("PASS: 1024 paired windows, opposite-end successor slots and trace rewrites");
     free(image); free(main_ram); free(video);
     return 0;
 }

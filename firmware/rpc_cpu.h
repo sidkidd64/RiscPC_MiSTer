@@ -5,6 +5,27 @@
 #define RPC_CPU_H
 #include "cp15.h"
 #define RPC_TAIL_HANDOFF 1
+#define RPC_STATUS_HANDOFF 1
+
+// Only diagnostic metadata, never a source of addresses for execution.
+// One bit per emitted A32 word marks a dynamic data grant check.
+enum { RPC_PROBE_BYTES=4096*1024 };
+struct rpc_probe_state { unsigned active, exit[3][8]; };
+extern struct rpc_probe_state rpc_probe;
+extern uintptr_t rpc_probe_base;
+extern uint16_t rpc_probe_grants[RPC_PROBE_BYTES/64];
+
+// Exact MSR (register or rotated immediate), or a P-form compare.
+// Never admit a register encoding that aliases a multiply or ARMv4
+// halfword operation. Predicate evaluation remains at the call site.
+static inline int rpc_psr_tail(uint32_t op)
+{
+    if ((op&0x0c00f000)!=0x0000f000) return 0;
+    if ((op&0x01900000)==0x01100000)
+        return (op&(1u<<25)) || (op&0x90)!=0x90;
+    return (op&0x0fb0f000)==0x0320f000 ||
+           ((op&0x0fb0fff0)==0x0120f000 && (op&15)!=15);
+}
 
 struct rpc_batch {
     unsigned long long completed;
@@ -13,7 +34,7 @@ struct rpc_batch {
     unsigned old_burst, no_native, translated, blocks;
     unsigned evictions, modified, guards, links, chains;
     unsigned deferred, tails, cold, fetch_misses, empty_guards;
-    unsigned handoffs, direct_calls, direct_returns;
+    unsigned handoffs, direct_calls, direct_returns, direct_psr;
     // Contiguous stores share one base register on the HPS.
     unsigned done, fetch_pc, fetch_op;
     unsigned watches, unwatch, masked;

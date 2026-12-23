@@ -17,7 +17,7 @@ static struct rpc_uop rpc_ops[RPC_GRANTS][256];
 static uint32_t shift3(uint32_t);
 static inline uint32_t shift4(uint32_t);
 
-static __attribute__((noinline,noclone,hot)) unsigned rpc_burst(unsigned cycle)
+static __attribute__((noinline,noclone,hot,section("rpc_decode"))) unsigned rpc_burst(unsigned cycle)
 {
     const unsigned limit = rpc_batch.boundary, start = cycle;
     uint32_t mask = arm.r15_mask;
@@ -78,9 +78,9 @@ dispatch:
         if (next != cycle) {
             cycle = next;
             r15 = arm.reg[15];
-            // Only unconditional calls and unshifted PSR returns can go
-            // directly to a handler. All other words use the ordinary
-            // predicate and decoder path. Both handlers retire exactly
+            // Only validated unconditional instructions can go directly
+            // to a handler. All other words use the ordinary predicate
+            // and decoder path. The direct handlers retire exactly
             // one instruction and use the original exception hooks.
             if (run>>32) {
                 opcode=(unsigned)(run>>32);
@@ -88,6 +88,10 @@ dispatch:
                 if ((opcode>>24)==0xef) {
                     ++rpc_batch.direct_calls;
                     goto guest_call;
+                }
+                if ((opcode&0xfffffff0)!=0xe1b0f000) {
+                    ++rpc_batch.direct_psr;
+                    goto status_write;
                 }
                 // rpc_native validated MOVS pc,Rm before handing off.
                 ++rpc_batch.direct_returns;
@@ -312,14 +316,27 @@ read_psr:
         arm.reg[RD] = arm.reg[16];
     }
     FINISH();
-teqp:
-    // Legacy PSR updates can change register banks and fetch privilege.
-    // Re-enter through the new mode, exactly as with a MOVS pc return.
-    arm.reg[15] = r15;
+status_write:
+    // A native tail does not have a decoded cell. Recompute the operand
+    // from the live opcode. Use RPCEmu's bank/mask conversion and publish
+    // the precise PC before a potentially invalid mode. Any change to
+    // memmode invalidates the old fetch before dispatch. No pending IRQ
+    // can enter this path, even if the instruction clears the I bit.
+    arm.reg[15]=r15;
     rpc_instruction(pc,opcode,cycle);
-    rhs = opcode & (1u<<25) ? cell->arg :
-          opcode & 0xff0 ? shift4(opcode) : arm.reg[RM];
-    arm_compare_rd15(opcode, GETADDR(RN) ^ rhs);
+    rhs=(opcode&(1u<<25)) ? arm_imm(opcode) :
+        (opcode&0xff0) ? shift4(opcode) : arm.reg[RM];
+    if (opcode&(1u<<20)) {
+        lhs=GETADDR(RN);
+        switch ((opcode>>21)&3) {
+        case 0: d=lhs&rhs; break;
+        case 1: d=lhs^rhs; break;
+        case 2: d=lhs-rhs; break;
+        default: d=lhs+rhs; break;
+        }
+        arm_compare_rd15(opcode,d);
+    } else if (opcode&(1u<<22)) arm_write_spsr(opcode,rhs);
+    else arm_write_cpsr(opcode,rhs);
     mask = arm.r15_mask;
     r15 = arm.reg[15];
     JUMP();
@@ -466,8 +483,8 @@ decode: {
         }
         handler = &&alu_other;
         if (opcode & (1u<<25)) cell->arg = arm_imm(opcode);
-        if (RD == 15 && (opcode & 0x01f00000) == 0x01300000) {
-            handler = &&teqp;
+        if (rpc_psr_tail(opcode)) {
+            handler = &&status_write;
             break;
         }
         if (RN == 15 || RD == 15) break;

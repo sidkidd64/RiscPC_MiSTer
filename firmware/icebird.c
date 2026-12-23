@@ -38,6 +38,9 @@ static unsigned long long gap_reads;
 #include "rpc_cpu.h"
 const uint32_t *rpc_rom_base;
 uint32_t rpc_rom_bytes;
+struct rpc_probe_state rpc_probe;
+uintptr_t rpc_probe_base;
+uint16_t rpc_probe_grants[RPC_PROBE_BYTES/64];
 struct rpc_batch rpc_batch = { .trace = 1 };
 #define current (rpc_batch.fetch_pc)
 #define last_op (rpc_batch.fetch_op)
@@ -2944,7 +2947,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.59 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.60 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2973,7 +2976,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.59 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.60 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

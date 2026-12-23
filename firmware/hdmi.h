@@ -639,26 +639,44 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     p->published_ms = now;
 }
 
+#include "rpc_probe.h"
+
 // One complete 30 s window in live 640x480x8, independent of the test
 // program, boot phase, reporting interval and any brief mode transitions.
 // A matching video mode alone cannot identify the foreground application.
 struct rpc_window {
     unsigned long long ms, total, ack;
-    unsigned native, polls, events;
+    unsigned native, polls, events, phase;
 };
 static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
                         unsigned long long now)
 {
     if (!rpc_realtime || !wimp_init || !(wimp_poll || wimp_idle) ||
         p->width!=640 || p->height!=480 || p->bpp!=8 || !p->acknowledgements) {
+        if (probe_running) {
+            probe_finish(now-w->ms,wimp_poll+wimp_idle-w->polls,p->keys+p->mouse-w->events,0);
+            w->phase=2;
+        }
         w->ms=0;
         return;
     }
     unsigned long long elapsed=now-w->ms;
-    if (w->ms && elapsed<30000) return;
+    if (w->ms && elapsed<(w->phase==0 ? 15000 : w->phase==1 ? 20000 : 30000)) return;
     unsigned long long delta=steps-w->total;
     unsigned polls=wimp_poll+wimp_idle, events=p->keys+p->mouse;
-    if (w->ms && delta && p->acknowledgements!=w->ack)
+    // Let the desktop settle, sample once and only then start scoring.
+    // No profiling interval is ever emitted as a Desktop window.
+    if (!w->ms && !w->phase) {
+        const char *setting=getenv("RISCPC_PROFILE");
+        if (rpc_batch.reference || rpc_batch.no_native || rpc_batch.old_burst ||
+            (setting && !strcmp(setting,"0"))) w->phase=2;
+    } else if (w->ms && !w->phase) {
+        if (probe_begin()) { w->phase=1; puts("CPU sampling started"); }
+        else { w->phase=2; puts("CPU sampling unavailable"); }
+    } else if (w->phase==1) {
+        probe_finish(elapsed,polls-w->polls,events-w->events,p->acknowledgements!=w->ack);
+        w->phase=2;
+    } else if (w->ms && delta && p->acknowledgements!=w->ack)
         printf("Desktop window ms=%llu steps=%llu MIPS=%.3f native=%.1f%% "
                "ACK_fps=%.2f polls=%u input=%u screen=640x480/8\n",
                elapsed,delta,delta/(1000.0*elapsed),
@@ -666,7 +684,7 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
                1000.0*(p->acknowledgements-w->ack)/elapsed,
                polls-w->polls,events-w->events);
     *w=(struct rpc_window){now,steps,p->acknowledgements,
-                           rpc_batch.translated,polls,events};
+                           rpc_batch.translated,polls,events,w->phase};
 }
 
 static int hdmi_run(int simulate, int chart)
@@ -712,7 +730,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
     unsigned defer0=0, tail0=0, cold0=0, miss0=0, empty0=0;
-    unsigned handoff0=0, calls0=0, returns0=0;
+    unsigned handoff0=0, calls0=0, returns0=0, psr0=0;
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
@@ -734,7 +752,9 @@ static int hdmi_run(int simulate, int chart)
             usleep(1000);
             continue;
         }
+        PROBE_WRITE(probe_guest,1);
         if (arm_exec() != 200) stop("early return",current);
+        PROBE_WRITE(probe_guest,0);
         ++batch;
         if (batch == 5000) {
             desktop_probe();
@@ -817,9 +837,10 @@ static int hdmi_run(int simulate, int chart)
                        rpc_batch.fetch_misses-miss0, rpc_batch.empty_guards-empty0);
                 defer0=rpc_batch.deferred; tail0=rpc_batch.tails; cold0=rpc_batch.cold;
                 miss0=rpc_batch.fetch_misses; empty0=rpc_batch.empty_guards;
-                printf("JIT handoff planned=%u SWI=%u return=%u\n",
+                printf("JIT handoff planned=%u SWI=%u return=%u PSR=%u\n",
                        rpc_batch.handoffs-handoff0,rpc_batch.direct_calls-calls0,
-                       rpc_batch.direct_returns-returns0);
+                       rpc_batch.direct_returns-returns0,rpc_batch.direct_psr-psr0);
+                psr0=rpc_batch.direct_psr;
                 handoff0=rpc_batch.handoffs; calls0=rpc_batch.direct_calls;
                 returns0=rpc_batch.direct_returns;
             }
@@ -869,6 +890,9 @@ static int hdmi_run(int simulate, int chart)
             then = now;
         }
     }
+    if (probe_running)
+        probe_finish(hdmi_ms()-window.ms,wimp_poll+wimp_idle-window.polls,
+                     port.keys+port.mouse-window.events,0);
     if (simulate) return 1;
     if (rpc_pcm_live && !port.detached && port.status[1] == IB_ID && hdmi_core()) {
         port.status[PCM_CONTROL] = 0;

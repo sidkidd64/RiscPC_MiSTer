@@ -98,6 +98,85 @@ static void leaf(unsigned mode,unsigned variant)
 #endif
     }
 }
+
+// Change the live literal in the final word of the executing AP quarter,
+// exercise the neighbouring quarter and remap the entire code section.
+// Some triplets overwrite Rd from unrelated operands. A conditional join
+// enters the final triplet at its ADD and must prevent folding that load.
+static void literals_and_updates(unsigned mode)
+{
+    const uint32_t program[]={
+        0xe59f43f7, // LDR r4,[pc,#0x3f7] rotated final word at +0x3ff
+        0xe5df53f2, // LDRB r5,[pc,#0x3f2] final word byte at +0x3fe
+        0xe59f63f0, // LDR r6,[pc,#0x3f0] first word in next AP quarter
+        0xe51a1001, // LDR r1,[r10,#-1]
+        0xe0b11004, // ADCS r1,r1,r4
+        0xe50a1001, // STR r1,[r10,#-1]
+        0xe5da2003, // LDRB r2,[r10,#3]
+        0xe0322065, // EORS r2,r2,r5,RRX
+        0xe5ca2003, // STRB r2,[r10,#3]
+        0xe59b7004, // LDR r7,[r11,#4]
+        0xe2847007, // ADD r7,r4,#7
+        0xe58b7004, // STR r7,[r11,#4]
+        0xe59b8008, // LDR r8,[r11,#8]
+        0xe0d481c6, // SBCS r8,r4,r6,ASR #3
+        0xe58b8008, // STR r8,[r11,#8]
+        0xe2800001, // ADD r0,r0,#1
+        0xe3100001, // TST r0,#1
+        0x0a000000, // BEQ word 19
+        0xe59b3000, // LDR r3,[r11]
+        0xe0833006, // ADD r3,r3,r6
+        0xe58b3000, // STR r3,[r11]
+        0xeaffffe9  // B word 0
+    };
+    const uint32_t start=BASE+0x8000, data=RAM+3*MIB+0x400;
+    struct update_state { uint32_t regs[17],pc,op,literals[2],data[8]; };
+    static struct update_state wanted[N];
+    for (unsigned run=0;run<2;++run) {
+        cp15_write(0xee080f17,0);
+        arm_reset(CPUModel_SA110);
+        updatemode(mode);
+        memset(arm.reg,0,15*sizeof(uint32_t));
+        arm.reg[11]=data+4;
+        arm.reg[15]=start+8;
+        arm.reg[cpsr]|=(mode&16 ? 0x300000c0 : 0x3c000000)|mode;
+        rpc_batch.reference=!run;
+        unsigned before=rpc_batch.translated;
+        for (unsigned k=0;k<8;++k) rpc_write32(data-4+4*k,0x732f354du*(k+1));
+        for (unsigned i=0;i<N;++i) {
+            uint32_t pa=RAM+((i&64) ? 2*MIB : MIB), alias=pa+0x8000;
+            if (!(i%64)) {
+                rpc_write32(RAM+(BASE>>20)*4,pa|0xc02);
+                for (unsigned k=0;k<sizeof program/4;++k) rpc_write32(alias+4*k,program[k]);
+                rpc_write32(alias+0x400,0x23456789u+i);
+            }
+            if (!(i%5) || !(i%64)) rpc_write32(alias+0x3fc,0x7142b365u+i*0x10309u);
+            // Occasionally target the executing code page through an alias.
+            arm.reg[10]=i%19 ? data : alias+0x400;
+            if (!(i%7)) rpc_entry(data-1,1)->tag=0;
+            if (!(i%11)) rpc_entry(data+3,2)->tag=0;
+            if (!(i%13)) rpc_entry(start+0x400,1)->tag=0;
+            rpc_entry(start,1)->tag=0;
+            if (arm_exec()!=200 || arm.event || arm.mode!=mode)
+                fatal("Update boundary mode=%x window=%u\n",mode,i);
+            struct update_state now={.pc=current,.op=last_op};
+            memcpy(now.regs,arm.reg,sizeof now.regs);
+            memcpy(now.literals,main_ram+(alias-RAM+0x3fc)/4,sizeof now.literals);
+            memcpy(now.data,main_ram+(data-RAM-4)/4,sizeof now.data);
+            if (!run) wanted[i]=now;
+            else if (memcmp(wanted+i,&now,sizeof now))
+                fatal("Update mismatch mode=%x window=%u PC=%08x expected=%08x\n",
+                      mode,i,current,wanted[i].pc);
+        }
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+        if (run && rpc_batch.translated-before<10000)
+            fatal("Insufficient update coverage mode=%x\n",mode);
+#else
+        (void)before;
+#endif
+    }
+}
+
 int main(void)
 {
     image=calloc(1,ROM_WINDOW);
@@ -111,6 +190,7 @@ int main(void)
     rpc_batch.trace=0;
     cp_count=32;
     main_ram[BASE>>20]=(RAM+MIB)|0xc02;
+    for (unsigned i=0;i<4;i++) main_ram[(RAM>>20)+i]=(RAM+i*MIB)|0xc02;
     watch_ram=1;
     for (unsigned i=0;i<3;i++) translations[i]=6;
     cp15_write(0xee020f10,RAM);
@@ -122,6 +202,8 @@ int main(void)
     for (unsigned i=0;i<4;i++)
         for (unsigned j=0;j<7;j++) leaf(modes[i],j);
     printf("PASS: %u paired leaf windows, LR writes, alternate entries, live literals and guards\n",28*N);
+    for (unsigned i=0;i<4;i++) literals_and_updates(modes[i]);
+    printf("PASS: %u paired update windows, changed literals, aliases, remaps and grants\n",4*N);
     free(main_ram);free(image);free(video);
     return 0;
 }

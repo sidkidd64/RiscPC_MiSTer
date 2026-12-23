@@ -24,11 +24,16 @@ enum { J_SETS=4096, J_WAYS=4, J_SLOTS=J_SETS*J_WAYS,
 struct j_block {
     uint32_t key;
     const uint32_t *trusted; // exact 1 KiB backing base, NULL for snapshots
-    uint16_t link, cell;
+    // Signed displacement in j_cache slots. Zero points at this same
+    // slot. All writes derive from two slots in this fixed table, so
+    // replacement can change the key but never move the hinted slot.
+    int16_t link;
+    uint16_t cell;
     uint8_t count, fetch;
     // Cold blocks do not participate in linking. Once published the same
     // two bytes hold a second validated successor (e.g. taken/not taken).
-    // Bit 15 marks a non-linear trace that requires continuous trust.
+    // Low 15 bits are another signed slot delta. Bit 15 marks a
+    // non-linear trace that requires continuous trust.
     union { uint16_t other; uint8_t heat; };
 };
 static struct j_block j_cache[J_SLOTS] __attribute__((aligned(64)));
@@ -48,7 +53,11 @@ static struct j_page {
     uint16_t slot[J_PER_PAGE];
     unsigned used;
 } j_pages[J_PAGES];
-_Static_assert(sizeof(struct j_block)==16 && J_SLOTS<=65536, "A32 index layout");
+_Static_assert(sizeof(struct j_block)==16 && J_SLOTS<=16384, "A32 signed 15-bit link layout");
+static inline uint16_t j_secondary(int16_t delta,unsigned trace)
+{
+    return ((uint16_t)delta & (J_TRACE-1)) | (trace ? J_TRACE : 0);
+}
 _Static_assert(sizeof(struct mapping)==8 && offsetof(struct mapping,base)==4, "A32 mapping layout");
 _Static_assert(sizeof(mappings[0])==2048, "A32 grant table layout");
 _Static_assert(J_UNIT % 4==0 && 4096%J_UNIT==0 && J_WORDS*4<=4096 &&
@@ -60,6 +69,7 @@ struct j_emit {
     unsigned guards, guarded, targets, skips[J_MAX];
     // Output and patch arrays are written before use. Avoid clearing
     // them on every compile attempt, even for an unsupported first op.
+    uint16_t check[(J_WORDS+15)/16];
     uint32_t code[J_WORDS], path[J_MAX];
     unsigned exits[3*J_MAX], guard[3*J_MAX], starts[J_MAX];
 };
@@ -153,24 +163,34 @@ static inline void j_restore(struct j_emit *e)
     if (!e->apsr) je(e,0xe128f000 | e->psr);
     e->apsr=1;
 }
+// Fold before extracting the index. Bits 10..17 of va ^ (va >> 6)
+// are exactly rpc_entry's data hash. Launch both grant words early,
+// while their independent full VA + privilege comparison is prepared.
+static inline void j_data_index(struct j_emit *e)
+{
+    je(e,0xe0269326);         // EOR r9,r6,r6,LSR #6
+    je(e,0xe7e79559);         // UBFX r9,r9,#10,#8
+    je(e,0xe0829189);         // ADD r9,r2,r9,LSL #3
+}
+
 // VA r6, optional writeback r7. All aborts occur before the first side
 // effect. Only exact, current, untracked grants permit direct access.
 // Store aliases of this block must exit to the live opcode decoder even
 // if they came from a completely different virtual address.
 static void j_address(struct j_emit *e,unsigned load,unsigned byte,unsigned span,unsigned n)
 {
+    unsigned begin=e->at;
     e->apsr=0;                // the grant check clobbers NZCV
-    je(e,0xe1a08526);         // r8 = va >> 10
-    je(e,0xe0289826);         // r9 = r8 ^ (va >> 16)
-    je(e,0xe20990ff);         // AND r9,r9,#255
-    je(e,0xe0829189);         // ADD r9,r2,r9,LSL #3
+    j_data_index(e);
     if (load) {
-        je(e,0xe183c508);     // ORR r12,r3,r8,LSL #10
         je(e,0xe1c980d0);     // LDRD r8,r9,[r9] (tag and base, no writeback)
+        je(e,0xe1a0c006);     // MOV r12,r6
+        je(e,0xe7c9c013);     // BFI r12,r3,#0,#10
     } else {
         je(e,0xe599c800);     // LDR r12,[r9,#2048]
-        je(e,0xe1838508);     // ORR r8,r3,r8,LSL #10
+        je(e,0xe1a08006);     // MOV r8,r6
         je(e,0xe5999804);     // LDR r9,[r9,#2052]
+        je(e,0xe7c98013);     // BFI r8,r3,#0,#10
     }
     je(e,0xe158000c);         // CMP r8,r12 (equality only)
     j_guard(e,1,n);           // BNE
@@ -178,6 +198,7 @@ static void j_address(struct j_emit *e,unsigned load,unsigned byte,unsigned span
         je(e,0xe1590001);     // CMP r9,r1
         j_guard(e,0,n);
     }
+    for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
     if (!span) {
         // One byte/word operation: use a register offset directly in
         // LDR/STR. Keep r6 intact for the SA-110 unaligned load rotation.
@@ -501,6 +522,61 @@ static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
     return 1;
 }
 
+// LDR[B] Rd,[Rn,#imm] / data operation on Rd / STR[B] Rd,[Rn,#imm].
+// Read and write grants have the same index, but independently require
+// the exact current tag. Compare their backing, reject code aliases and
+// leave before the load on any miss. There are no joins, PC operands,
+// privilege changes or observable memory accesses inside this triplet.
+static unsigned j_update(struct j_emit *e,const uint32_t *src,unsigned n,
+                         unsigned offset)
+{
+    uint32_t first=src[0];
+    unsigned rd=(first>>12)&15, base=(first>>16)&15;
+    if ((first&0xff300000)!=0xe5100000 || base==15 || rd==15 || rd==base ||
+        offset>=252 || n+2>=J_MAX || (e->targets&(6u<<n)) ||
+        src[2]!=(first^(1u<<20))) return 0;
+    uint32_t opcode=src[1];
+    unsigned imm=j_displacement(first&4095), op=(opcode>>21)&15;
+    // A regular AL data operation, no special encodings, PC or register
+    // shifts. j_alu keeps Rd in r8 and leaves our checked r12 untouched.
+    if (imm==~0u || (opcode&0xfc000000)!=0xe0000000 ||
+        RD!=rd || RN==15 || (op>=8 && op<=11) ||
+        (!(opcode&(1u<<25)) && ((opcode&16) || RM==15))) return 0;
+    j_load(e,6,base);
+    if (imm) je(e,((first&(1u<<23)) ? 0xe2866000 : 0xe2466000) | imm);
+    unsigned begin=e->at;
+    j_data_index(e);
+    je(e,0xe599c000);          // LDR r12,[r9]       read tag
+    je(e,0xe5997800);          // LDR r7,[r9,#2048]  write tag
+    je(e,0xe1a08006);          // MOV r8,r6
+    je(e,0xe7c98013);          // BFI r8,r3,#0,#10
+    je(e,0xe158000c);          // CMP r8,r12
+    je(e,0x01580007);          // CMPEQ r8,r7
+    j_guard(e,1,n);
+    je(e,0xe5997004);          // LDR r7,[r9,#4]     read backing
+    je(e,0xe5999804);          // LDR r9,[r9,#2052]  write backing
+    je(e,0xe1570009);          // CMP r7,r9
+    j_guard(e,1,n);
+    je(e,0xe1590001);          // CMP r9,r1
+    j_guard(e,0,n);
+    for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
+    e->apsr=0;
+    unsigned byte=first&(1u<<22);
+    je(e,byte ? 0xe7e98056 : 0xe7e78156);
+    je(e,byte ? 0xe089c008 : 0xe089c108);
+    je(e,0xe59c8000 | byte);   // LDR[B] r8,[r12]
+    if (!byte) {
+        je(e,0xe1a06186);      // LSL r6,r6,#3
+        je(e,0xe1a08678);      // ROR r8,r8,r6
+    }
+    j_loaded(e,8,rd);
+    e->pending=4;
+    j_alu(e,opcode,n+1);
+    je(e,0xe58c8000 | byte);   // STR[B] r8,[r12]
+    e->pending+=4;
+    return 3;
+}
+
 // Merge post-indexed stereo stores separated only by ALU/MAC operations.
 // The base is unavailable to the intervening instructions, so its final
 // writeback can retire early once both stores have passed a single guard.
@@ -580,22 +656,30 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (cond==14) { j_loaded(e,8,RD); e->pending=4; return 0; }
         j_store(e,RD,8);
     } else if (group==2 && RN==15 && pre && !update && s && (!byte || RD!=15)) {
-        // PC-relative literals have a fixed virtual address for this
-        // block key. Fold the hash and offset only. The live read grant
-        // (distinct from fetch), privilege and actual bytes can change.
+        // A PC-relative literal in this exact 1 KiB AP quarter can use
+        // r1. physical() applies identical permissions to fetch and read,
+        // and mapped_word() gives both the same live backing. No native
+        // instruction changes the translation or privilege. Across a
+        // quarter boundary the independent read grant is still required.
         uint32_t va=(pc+8)&(e->psr==4 ? 0x03fffffcu : 0xfffffffcu);
         va+=up ? opcode&4095u : 0u-(opcode&4095u);
-        unsigned off=(rpc_entry(va,1)-mappings[1])*sizeof(struct mapping);
-        je(e,0xe592c000 | off);     // LDR r12,[r2,#tag]
-        je(e,0xe5929004 | off);     // LDR r9,[r2,#base]
-        j_li(e,8,va&~1023u);
-        je(e,0xe1838008);          // ORR r8,r3,r8
-        je(e,0xe158000c);          // CMP r8,r12
-        e->apsr=0;
-        j_guard(e,1,n);
-        if (byte) je(e,0xe5d98000 | (va&1023));
+        unsigned base=1;
+        if ((pc^va)>=1024) {
+            unsigned begin=e->at;
+            unsigned off=(rpc_entry(va,1)-mappings[1])*sizeof(struct mapping);
+            je(e,0xe592c000 | off);     // LDR r12,[r2,#tag]
+            je(e,0xe5929004 | off);     // LDR r9,[r2,#base]
+            j_li(e,8,va&~1023u);
+            je(e,0xe1838008);          // ORR r8,r3,r8
+            je(e,0xe158000c);          // CMP r8,r12
+            e->apsr=0;
+            j_guard(e,1,n);
+            for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
+            base=9;
+        }
+        if (byte) je(e,0xe5d08000 | (base<<16) | (va&1023));
         else {
-            je(e,0xe5998000 | (va&1020));
+            je(e,0xe5908000 | (base<<16) | (va&1020));
             if (va&3) je(e,0xe1a08068 | ((va&3)<<10)); // ROR r8,r8,#8/16/24
         }
         if (RD==15) { j_pc(e); end=1; }
@@ -803,7 +887,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
     return end;
 }
 
-static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
+static __attribute__((noinline,cold,section("rpc_build"))) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
 {
     struct j_emit e;
@@ -853,6 +937,7 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
         if (offset>=254) e.apsr=0;
         if (group==2) {
             unsigned count=j_mem_group(&e,base+offset,n,offset);
+            if (!count && (opcode&(1u<<20))) count=j_update(&e,base+offset,n,offset);
             if (!count && (opcode&0xfff00fff)==0xe4800004) {
                 count=j_stream(&e,base+offset,n,offset);
                 if (count) link=0;
@@ -1011,9 +1096,14 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
         memcpy(j_snapshot[slot],src,n*4);
         rpc_watch_code(j_watch+slot,base,&block->trusted);
     }
+    _Static_assert(J_UNIT==64 && J_PAGES*4096==RPC_PROBE_BYTES &&
+                   __atomic_always_lock_free(2,0), "sampling map");
+    __atomic_store_n(&rpc_probe_base,(uintptr_t)j_pool,__ATOMIC_RELAXED);
+    for (unsigned i=0;i<units;++i)
+        __atomic_store_n(&rpc_probe_grants[j_head+i],e.check[i],__ATOMIC_RELAXED);
     owners->slot[owners->used++]=(uint16_t)slot;
     block->cell=(uint16_t)j_head;
-    block->other=block->link | (trace ? J_TRACE : 0);
+    block->other=j_secondary(block->link,trace);
     j_head+=units;
     block->count=n;
     ++rpc_batch.blocks;
@@ -1044,7 +1134,7 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
                offsetof(struct j_block,heat)==14,
                "A32 linked block layout");
 
-static __attribute__((naked,noipa)) uint64_t j_chain(
+static __attribute__((naked,noipa,section("rpc_links"))) uint64_t j_chain(
     uint32_t *regs, const uint32_t *fetch, struct mapping *rw, unsigned tag,
     unsigned state, struct j_block *cache, const uint32_t *pool,
     const uint32_t *snapshot, unsigned keymask, unsigned bias)
@@ -1073,12 +1163,13 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "blx r8\n"
         "cmp r12,#128\n"
         "bhs 6f\n"
-        "ldrh r6,[r10,#8]\n"
+        // Relative hints use the active descriptor as base. The
+        // actual PC and mode still have to match the full target key.
+        "ldrsh r6,[r10,#8]\n"
         "ldrd r8,r9,[sp,#64]\n"
-        "ldr lr,[sp,#52]\n"
         "sub r11,r11,r12\n"
         "sub r7,r4,r9\n"
-        "add r9,lr,r6,lsl #4\n"
+        "add r9,r10,r6,lsl #4\n"
         "and r7,r7,r8\n"
         // Save the last retired descriptor, budget and prefix. All
         // four aligned fields of the next descriptor share one load.
@@ -1087,8 +1178,14 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "cmp r6,r7\n"
         "bne 5f\n"
         "9:\n"
-        // A normal hit needs just the full tag and backing check.
-        // Reuse the current 1 KiB grant only on a tag miss (label 2).
+        // A cold or too-long successor never executes. Reject it
+        // before touching the destination's fetch grant. Only a
+        // nonzero count <= budget may reach either validation path.
+        "uxtb r10,lr\n"
+        "uxtb r7,r11\n"
+        "cmp r10,#1\n"
+        "cmphs r7,r10\n"
+        "blo 20f\n"
         "ubfx r10,lr,#8,#8\n"
         "sub r7,r2,#2048\n"
         "bfi r6,r3,#0,#10\n"
@@ -1096,25 +1193,15 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "ldmia r7,{r7,r10}\n"
         "cmp r7,r6\n"
         "cmpeq r8,r10\n"
-        "bne 2f\n"
-        "mov r1,r10\n"
+        "moveq r1,r10\n"
         "11:\n"
-        "uxtb r6,lr\n"
-        "uxtb r7,r11\n"
-        "ldr r8,[sp,#56]\n"
-        "cmp r6,#1\n"
-        "cmphs r7,r6\n"
-        "bhs 4b\n"
-        "cmp r6,#0\n"
-        "beq 21f\n"
-        "ldmia sp,{r10,r11,r12}\n"
-        "orr r12,r12,#256\n"       // valid hot successor would exceed budget
-        "b 15f\n"
+        "ldreq r8,[sp,#56]\n"
+        "beq 4b\n"
+        "b 2f\n"
         "5:\n"
         "ldrh r12,[r10,#14]\n"      // preserve the trace bit if rotating
-        "ldr r8,[sp,#52]\n"
-        "bic r6,r12,#0x8000\n"
-        "add r9,r8,r6,lsl #4\n"
+        "sbfx r6,r12,#0,#15\n"
+        "add r9,r10,r6,lsl #4\n"
         "ldr r6,[r9]\n"
         "cmp r6,r7\n"
         "ldmeqia r9,{r6,r8,r12,lr}\n"
@@ -1123,6 +1210,7 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         // j_lookup's exact four-way set after two hint misses.
         "tst r7,#2\n"
         "beq 8f\n"
+        "ldr r8,[sp,#52]\n"
         "mov r6,r7,lsr #2\n"
         "eor r6,r6,r7,lsr #13\n"
         "eor r6,r6,r7,lsr #21\n"
@@ -1141,17 +1229,14 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "bne 8f\n"
         "13:\n"
         "ldrh lr,[r10,#8]\n"
-        "sub r6,r9,r8\n"
+        "sub r6,r9,r10\n"
         "bfi r12,lr,#0,#15\n"
-        "mov r6,r6,lsr #4\n"
+        "mov r6,r6,asr #4\n"
         "strh r12,[r10,#14]\n"
         "strh r6,[r10,#8]\n"
         "ldmia r9,{r6,r8,r12,lr}\n"
         "b 9b\n"
         "2:\n"
-        // Reject unpublished entries before either grant fallback.
-        "tst lr,#255\n"
-        "beq 21f\n"
         // A tag miss can only reuse the live grant on the very same
         // VA page. A different trusted backing must always exit.
         "cmp r7,r6\n"
@@ -1166,16 +1251,13 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "cmp r8,r1\n"
         "beq 11b\n"
         "18:\n"
-        // Only a linear mutable block can use a snapshot. Check count
-        // and budget before reading; offset = descriptor delta * 6.
+        // Only a linear mutable block can use a snapshot. The count
+        // and budget were checked at 9. Offset = descriptor delta * 6.
         "cmp r8,#0\n"
         "bne 8f\n"
         "tst lr,#0x80000000\n"
         "bne 8f\n"
         "uxtb r8,lr\n"
-        "uxtb lr,r11\n"
-        "cmp lr,r8\n"
-        "blo 8f\n"
         "ldr r6,[sp,#52]\n"
         "ubfx r7,r7,#2,#8\n"
         "ldr r10,[sp,#60]\n"
@@ -1206,14 +1288,19 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "ldr r12,[r9,#8]\n"
         "ldr r8,[sp,#56]\n"
         "b 4b\n"
+        "20:\n"
+        "cmp r10,#0\n"
+        "beq 21f\n"
+        "ldmia sp,{r10,r11,r12}\n"
+        "orr r12,r12,#256\n"       // published count would exceed budget
+        "b 15f\n"
         // A matched, unpublished descriptor would just decrement heat in
         // the C loop and return to the decoder. Do it here. Let C compile
         // at heat==1 and keep the last retired PC intact on a short tail.
         "21:\n"
-        "uxtb r6,r11\n"
-        "cmp r6,#2\n"
+        "cmp r7,#2\n"
         "blo 8f\n"
-        "ldrb r7,[r9,#14]\n"
+        "ubfx r7,lr,#16,#8\n"
         "cmp r7,#1\n"
         "bls 8f\n"
         "sub r7,r7,#1\n"
@@ -1249,13 +1336,10 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
     );
 }
 
-static inline struct j_block *j_lookup(uint32_t key,uint32_t pc)
+static __attribute__((noinline,cold)) struct j_block *j_replace(
+        uint32_t key,uint32_t pc,unsigned h)
 {
-    unsigned h=((pc>>2) ^ (pc>>13) ^ (pc>>21)) & (J_SETS-1);
     struct j_block *set=j_cache + h*J_WAYS;
-    for (unsigned i=0;i<J_WAYS;i++)
-        if (set[i].key==key) return set+i;
-
     // Prefer empty or deferred entries. Give warming entries the same
     // round-robin protection as published ones: otherwise several new
     // targets cycling through a formerly hot set continually replace the
@@ -1276,11 +1360,43 @@ static inline struct j_block *j_lookup(uint32_t key,uint32_t pc)
     return b;
 }
 
+// Classify the next instruction on selected exits while sampling only.
+// Never populate a missing grant, read a device or use stale block data.
+static __attribute__((noinline,cold)) void j_exit_class(unsigned reason)
+{
+    unsigned addr=PC, category=7;
+    const struct mapping *m=rpc_entry(addr,0);
+    if (m->tag==rpc_tag(addr)) {
+        unsigned op=m->base[(addr>>2)&255], group=(op>>25)&7;
+        if ((op&0x0f000000)==0x0f000000) category=0;
+        else if (rpc_psr_tail(op)) category=1;
+        else if ((group==4 && (op&0x00508000)==0x00508000) ||
+                 (group<=1 && (op&0x0010f000)==0x0010f000)) category=2;
+        else if (group==2 || group==3) category=op&(1u<<20) ? 3 : 4;
+        else category=group==4 ? 5 : 6;
+    }
+    ++rpc_probe.exit[reason][category];
+}
+
+// After warm-up replacement is uncommon. Keep the four tag checks
+// inline, with neither a loop counter nor replacement state on a hit.
+static inline __attribute__((always_inline)) struct j_block *j_lookup(
+        uint32_t key,uint32_t pc)
+{
+    unsigned h=((pc>>2) ^ (pc>>13) ^ (pc>>21)) & (J_SETS-1);
+    struct j_block *set=j_cache + h*J_WAYS;
+    if (set[0].key==key) return set;
+    if (set[1].key==key) return set+1;
+    if (set[2].key==key) return set+2;
+    if (set[3].key==key) return set+3;
+    return j_replace(key,pc,h);
+}
+
 // Low return register: completed budget. High register: only a live,
-// unconditional SWI or unshifted MOVS pc,Rm. A nonzero high register
+// unconditional SWI, status update or MOVS pc,Rm. A nonzero high register
 // obliges rpc_burst to retire that instruction before returning. Full
 // slices and pending interrupts always publish the final native PC here.
-static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
+static __attribute__((noinline,hot,section("rpc_dispatch"))) uint64_t rpc_native(unsigned cycle)
 {
     unsigned start=cycle, lastpc=0, last=0;
     unsigned psr_bit=cpsr==15, suffix=rpc_tag(0);
@@ -1339,6 +1455,8 @@ static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
             src=mappings[0][b->fetch].base+((pc>>2)&255);
             n=b->count;
         }
+        if (__builtin_expect(rpc_probe.active && (ret&(128|512)),0))
+            j_exit_class(ret&512 ? 2 : !!(ret&64));
         if (ret&64) {
             ++rpc_batch.handoffs;
             // Direct handlers record their own PC/opcode before any
@@ -1350,7 +1468,8 @@ static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
                 if ((tail^pc)<1024) {
                     uint32_t opcode=mappings[0][b->fetch].base[(tail>>2)&255];
                     if ((opcode>>24)==0xef ||
-                        ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15)) {
+                        ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15) ||
+                        ((opcode>>28)==14 && rpc_psr_tail(opcode))) {
                         cycle+=done;
                         rpc_batch.translated+=cycle-start;
                         return cycle | ((uint64_t)opcode<<32);
@@ -1386,7 +1505,7 @@ static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
         // becomes zero, so the pipelined PC is 03fffff8, also excluded.
         if (masked26 && pc>=0x03fffc00u) break;
         uint32_t key=pc|2|psr_bit;
-        struct j_block *next=j_cache+b->link;
+        struct j_block *next=b+b->link;
         // An evicted or indirect successor is never entered by address.
         // Look up the actual target and repeat all permission checks.
         if (next->key!=key) {
@@ -1394,8 +1513,8 @@ static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
             // A colliding lookup may have just evicted b. Never replace
             // a new cold entry's heat counter with a successor hint.
             if (b->count) {
-                b->other=(b->other&J_TRACE)|b->link;
-                b->link=(uint16_t)(next-j_cache);
+                b->other=j_secondary(b->link,b->other&J_TRACE);
+                b->link=(int16_t)(next-b);
             }
         } else ++rpc_batch.links;
         b=next;
