@@ -10,10 +10,29 @@
 // Only diagnostic metadata, never a source of addresses for execution.
 // One bit per emitted A32 word marks a dynamic data grant check.
 enum { RPC_PROBE_BYTES=4096*1024 };
-struct rpc_probe_state { unsigned active, exit[3][8]; };
+struct rpc_probe_state {
+    unsigned active, exit[3][8];
+    unsigned remaining[3], chain_sum, dispatch_short, dispatch_sum, rearm_start;
+};
 extern struct rpc_probe_state rpc_probe;
 extern uintptr_t rpc_probe_base;
 extern uint16_t rpc_probe_grants[RPC_PROBE_BYTES/64];
+
+// Add sampling ranges without touching the imported RPCEmu sources.
+// Inlined code remains in its caller's bucket. 'used' keeps an anchor
+// for each linker range, even if an LTO test runs no guest instructions.
+#define RPC_SAMPLE_RANGE(fn,key) \
+    extern __typeof__(fn) fn __attribute__((used,section(#key)))
+RPC_SAMPLE_RANGE(arm_exec,rpc_scalar_pc);
+RPC_SAMPLE_RANGE(opSWI,rpc_trap_pc);
+RPC_SAMPLE_RANGE(exception,rpc_trap_pc);
+RPC_SAMPLE_RANGE(updatemode_at,rpc_trap_pc);
+RPC_SAMPLE_RANGE(getpccache,rpc_memory_pc);
+RPC_SAMPLE_RANGE(readmemfl,rpc_memory_pc);
+RPC_SAMPLE_RANGE(readmemfb,rpc_memory_pc);
+RPC_SAMPLE_RANGE(writememfl,rpc_memory_pc);
+RPC_SAMPLE_RANGE(writememfb,rpc_memory_pc);
+#undef RPC_SAMPLE_RANGE
 
 // Exact MSR (register or rotated immediate), or a P-form compare.
 // Never admit a register encoding that aliases a multiply or ARMv4
@@ -37,7 +56,7 @@ struct rpc_batch {
     unsigned handoffs, direct_calls, direct_returns, direct_psr;
     // Contiguous stores share one base register on the HPS.
     unsigned done, fetch_pc, fetch_op;
-    unsigned watches, unwatch, masked;
+    unsigned watches, unwatch, masked, rearmed;
     unsigned quiet; // live runs crossing the midpoint without device work
 };
 extern struct rpc_batch rpc_batch;
@@ -45,21 +64,48 @@ extern struct rpc_batch rpc_batch;
 // slot, outside the hot dispatch table. A watched backing page cannot
 // have any direct write grant, even through a different VA.
 struct rpc_watch {
-    struct rpc_watch **prev, *next;
+    struct rpc_watch **prev;
+    union {
+        struct rpc_watch *next;      // linked
+        const uint32_t *revoked;     // detached by a store
+    };
     const uint32_t **trusted;
+    unsigned retry;
 };
 static inline void rpc_unlink(struct rpc_watch *w)
 {
+    w->retry=0;
     if (!w->prev) return;
     *w->prev=w->next;
     if (w->next) w->next->prev=w->prev;
     w->prev=NULL;
 }
 extern void rpc_watch_code(struct rpc_watch *,const uint32_t *,const uint32_t **);
+// Only a freshly compiled linear block gets one retry. A second store
+// after rearming leaves it on snapshots until the next compilation.
+enum { RPC_REARM_HITS=32 };
+static inline void rpc_watch_linear(struct rpc_watch *w,const uint32_t *base,
+                                    const uint32_t **trusted)
+{
+    rpc_watch_code(w,base,trusted);
+    w->retry=*trusted ? RPC_REARM_HITS : 0;
+}
+// Called only after comparing every opcode with a linear snapshot.
+// Never transfer eligibility to a remapped page, even for identical code.
+static inline void rpc_confirm_linear(struct rpc_watch *w,const uint32_t *base,
+                                      const uint32_t **trusted)
+{
+    if (!w->retry || w->prev) return;
+    if (w->revoked!=base) { w->retry=0; return; }
+    if (--w->retry) return;
+    rpc_watch_code(w,base,trusted);
+    if (*trusted) ++rpc_batch.rearmed;
+}
 extern const uint32_t *rpc_rom_base;
 extern uint32_t rpc_rom_bytes;
 extern int rpc_devices_idle(void);
-extern void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle);
+extern void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle)
+    __attribute__((used,section("rpc_boundary_pc")));
 
 static inline void rpc_instruction(uint32_t pc, uint32_t op, unsigned cycle)
 {
@@ -155,7 +201,7 @@ extern int rpc_vram_write(uint32_t addr, uint32_t value, unsigned byte, uint32_t
 // upstream path for device registers, descriptor writes, unusual VRAM stores,
 // cross-quarter accesses and aborts. The register order and writeback order
 // below match RPCEmu's arm_common.c for the SA-110.
-static inline int rpc_multiple(uint32_t opcode, uint32_t address, uint32_t writeback)
+static inline __attribute__((section("rpc_memory_pc"))) int rpc_multiple(uint32_t opcode, uint32_t address, uint32_t writeback)
 {
     uint32_t addr = address & ~3u, mask = opcode & 0x7fff;
     int load = !!(opcode & (1u << 20));

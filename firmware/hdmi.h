@@ -752,9 +752,9 @@ static int hdmi_run(int simulate, int chart)
             usleep(1000);
             continue;
         }
-        PROBE_WRITE(probe_guest,1);
+        probe_mark(P_CPU);
         if (arm_exec() != 200) stop("early return",current);
-        PROBE_WRITE(probe_guest,0);
+        probe_mark(P_HOST);
         ++batch;
         if (batch == 5000) {
             desktop_probe();
@@ -768,11 +768,18 @@ static int hdmi_run(int simulate, int chart)
         if (simulate) {
             now = steps/20000;
         } else {
+            probe_mark(P_CLOCK);
             unsigned long long tick = rpc_now();
-            if (tick >= next_io && !hdmi_online(&port,tick/2000)) break;
+            if (tick >= next_io) {
+                probe_mark(P_LINK);
+                if (!hdmi_online(&port,tick/2000)) break;
+            }
+            probe_mark(P_AUDIO);
             rpc_audio_tick(&pcm,tick);
             if (rpc_realtime) {
+                probe_mark(P_SYNC);
                 rpc_sync(tick);
+                probe_mark(P_HOST);
             } else if ((wimp_poll || wimp_idle) &&
                        (!desktop.started || desktop.consumed == DESKTOP_BYTES ||
                         desktop.cancelled)) {
@@ -787,10 +794,13 @@ static int hdmi_run(int simulate, int chart)
             if (tick < next_io) continue;
             next_io = tick + 2000; // poll the link every 1 ms
             now = tick/2000;
+            probe_mark(P_LINK);
             rpc_drain(&port);
             if (hdmi_stop) break;
         }
+        probe_mark(P_VIDEO);
         hdmi_update(&port,now);
+        probe_mark(P_HOST);
         if (!simulate) rpc_measure(&window,&port,now);
         if (simulate == 2 && steps == 5000000) {
             uint32_t *last = buffers[port.accepted&1];

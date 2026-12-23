@@ -75,6 +75,100 @@ static void trace_alias(unsigned mode)
     }
 }
 
+// Exercise the watch list itself on every host. A physical remap loses
+// eligibility even if the bytes match. A RAM page newly used as a table
+// must be rejected when the retry falls due.
+static void retry_limits(void)
+{
+    enum { OFF=0x5000, PAGE=(MIB+OFF)>>10 };
+    const uint32_t *a=main_ram+(MIB+OFF)/4, *trusted=NULL;
+    struct rpc_watch w={0};
+    unsigned before=rpc_batch.rearmed;
+    rpc_watch_linear(&w,video,&trusted);
+    CHECK(!trusted && !w.retry);
+    watch_ram=0;
+    rpc_watch_linear(&w,a,&trusted);
+    CHECK(!trusted && !w.retry);
+    watch_ram=1;
+    for (unsigned test=0;test<3;test++) {
+        rpc_watch_linear(&w,a,&trusted);
+        CHECK(trusted==a && watched[PAGE]==&w);
+        rpc_write32(ALIAS+OFF+256,1);
+        CHECK(!trusted && !watched[PAGE]);
+        if (!test) rpc_confirm_linear(&w,a+MIB/4,&trusted);
+        for (unsigned i=1;i<RPC_REARM_HITS;i++) rpc_confirm_linear(&w,a,&trusted);
+        CHECK(!trusted && !watched[PAGE]);
+        if (test==1) table_used[PAGE]=1;
+        rpc_confirm_linear(&w,a,&trusted);
+        table_used[PAGE]=0;
+        if (test==2) {
+            CHECK(trusted==a && watched[PAGE]==&w);
+            rpc_write8(OTHER+OFF+257,2);
+        }
+        for (unsigned i=0;i<RPC_REARM_HITS;i++) rpc_confirm_linear(&w,a,&trusted);
+        CHECK(!trusted && !watched[PAGE]);
+    }
+    CHECK(rpc_batch.rearmed==before+1);
+}
+
+// Warm a single linear loop. Stores in the same page leave its bytes
+// unchanged twice, then patch a live opcode through an alias.
+static void retry_alias(void)
+{
+    enum { OFF=0x6000, PAGE=(MIB+OFF)>>10, FIRST=32,
+           SECOND=FIRST+2*RPC_REARM_HITS, PATCH=SECOND+2*RPC_REARM_HITS };
+    const uint32_t program[]={0xe2800001,0xe0211000,0xe2822003,0xe1a0f00a};
+    struct { uint32_t regs[17],pc,op; } ref[PATCH+32];
+    for (unsigned run=0;run<2;run++) {
+        arm_reset(CPUModel_SA110);
+        updatemode(0x13);
+        arm.reg[16]=0xd3;
+        arm.reg[10]=OTHER+OFF;
+        arm.reg[15]=arm.reg[10]+8;
+        rpc_batch.reference=!run;
+        for (unsigned i=0;i<4;i++) rpc_write32(ALIAS+OFF+4*i,program[i]);
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+        unsigned before=rpc_batch.rearmed;
+#endif
+        for (unsigned j=0;j<PATCH+32;j++) {
+            if (j==FIRST || j==SECOND) {
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+                if (run) {
+                    CHECK(watched[PAGE] && rpc_batch.rearmed==before+(j==SECOND));
+                    for (int priv=0;priv<=1;priv++) {
+                        mem_set_privilege(priv);
+                        CHECK(!rpc_scalar(ALIAS+OFF,2) && !rpc_scalar(OTHER+OFF,2));
+                    }
+                }
+#endif
+                rpc_write32(ALIAS+OFF+256,j);
+                CHECK(!watched[PAGE]);
+                // Recreate direct write grants in both banks.
+                for (int priv=0;priv<=1;priv++) {
+                    mem_set_privilege(priv);
+                    rpc_write32(ALIAS+OFF+260,j+1);
+                    rpc_write32(OTHER+OFF+264,j+2);
+                    CHECK(rpc_scalar(ALIAS+OFF,2) && rpc_scalar(OTHER+OFF,2));
+                }
+            }
+            if (j==PATCH) {
+                CHECK(!watched[PAGE]);
+                rpc_write8(ALIAS+OFF,7);
+            }
+            unsigned prev=arm.reg[0];
+            CHECK(arm_exec()==200 && !arm.event);
+            CHECK(arm.reg[0]==prev+50*(j<PATCH ? 1 : 7));
+            if (!run) {
+                memcpy(ref[j].regs,arm.reg,sizeof ref[j].regs);
+                ref[j].pc=current; ref[j].op=last_op;
+            } else {
+                CHECK(ref[j].pc==current && ref[j].op==last_op);
+                CHECK(!memcmp(ref[j].regs,arm.reg,sizeof ref[j].regs));
+            }
+        }
+    }
+}
+
 int main(void)
 {
     image=calloc(1,ROM_WINDOW); main_ram=calloc(1,128*MIB); video=calloc(1,2*MIB);
@@ -166,8 +260,9 @@ int main(void)
     CHECK(rpc_batch.unwatch>=5 && rpc_batch.modified>=5);
 #endif
     trace_alias(3); trace_alias(0x13);
-    printf("PASS: BL traces, RAM watches=%u revoked=%u, linked veneers, remap, byte/word/STM aliases, chains=%u\n",
-           rpc_batch.watches,rpc_batch.unwatch,rpc_batch.chains);
+    retry_limits(); retry_alias();
+    printf("PASS: BL traces, RAM watches=%u revoked=%u rearmed=%u, linked veneers, remap, byte/word/STM aliases, chains=%u\n",
+           rpc_batch.watches,rpc_batch.unwatch,rpc_batch.rearmed,rpc_batch.chains);
     free(image);free(main_ram);free(video);
     return 0;
 }

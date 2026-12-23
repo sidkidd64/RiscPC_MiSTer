@@ -127,24 +127,30 @@ static void j_pc(struct j_emit *e)
     je(e,0xe1a08128); // LSR r8,r8,#2
     je(e,0xe7d94118); // BFI r4,r8,#2,#24
 }
-// A 26-bit user return writes NZCV and the address, keeping both IRQ
-// masks and the mode. Test the live mode before ANY register write, as
-// the same translation can be visited from SVC, IRQ or FIQ. Privileged
-// returns can switch register banks and must run through the decoder.
-static void j_user26(struct j_emit *e,unsigned n)
+// MOVS pc,Rm or LDM {...,pc}^ in 26-bit mode. R8 contains the live
+// target. The first +4 precedes the mask merge, the last follows it.
+// USR keeps its mode and I/F. Privileged returns can stay in this chain
+// if the bank is unchanged. With a held IRQ, changing I/F must return to
+// RPCEmu before any side effect so the interrupt is taken precisely.
+// Only the taken path reaches this code, and that path ends the block.
+// A failed predicate skips every change, including the host flags.
+static void j_return26(struct j_emit *e,unsigned n)
 {
-    je(e,0xe3140003); // TST r4,#3
-    j_guard(e,1,n);
-    e->apsr=0;
-}
-static void j_user_return(struct j_emit *e)
-{
-    // Apply the first pipeline adjustment before masking (LOADREG).
-    // The common retirement path adds the final four after merging.
+    _Static_assert(offsetof(ARMState,reg)==0 && offsetof(ARMState,event)<4096,
+                   "ARM event layout");
     je(e,0xe2888004); // ADD r8,r8,#4
-    je(e,0xe3c883c3); // BIC r8,r8,#0x0c000003
-    je(e,0xe2044303); // AND r4,r4,#0x0c000000 (mode already zero)
-    je(e,0xe1844008); // ORR r4,r4,r8
+    je(e,0xe0289004); // EOR r9,r8,r4
+    je(e,0xe21993c3); // ANDS r9,r9,#0x0c000003 (changed I/F and mode)
+    je(e,0x13140003); // TSTNE r4,#3
+    je(e,0x00288009); // EOREQ r8,r8,r9 (merge old I/F and mode in USR)
+    unsigned same=e->at;
+    je(e,0x0a000000); // BEQ unchanged or user
+    je(e,0xe3190003); // TST r9,#3
+    je(e,0xe5909000 | offsetof(ARMState,event));
+    je(e,0x03590000); // CMPEQ r9,#0
+    j_guard(e,1,n);
+    j_patch(e,same);
+    je(e,0xe1a04008); // MOV r4,r8
 }
 // RPCEmu GETADDR(Rn) strips mode and flags from the 26-bit PC.
 // A plain Rm operand (including MOV lr,pc) reads the full guest R15.
@@ -399,6 +405,105 @@ static void j_product(struct j_emit *e,uint32_t opcode)
     if (flags) e->apsr=e->flags=1;
     e->pending+=4;
 }
+// Continue through status operations in the current native body. A change
+// of address width or bank still belongs to the decoder. Never commit a
+// speculative flag/mask update before checking the live bank and IRQ state.
+// j_commit has materialised guest inputs, R15, and CPSR before this point.
+static int j_status(struct j_emit *e,uint32_t opcode,unsigned n)
+{
+    _Static_assert(offsetof(ARMState,reg)==0 && offsetof(ARMState,mode)<4096 &&
+                   offsetof(ARMState,event)<4096 && offsetof(ARMState,spsr)<4096 &&
+                   PSR_BITS_VALID==0xf00000dfu, "SA-110 status layout");
+    unsigned cond=opcode>>28, imm=opcode&(1u<<25), compare=opcode&(1u<<20);
+    unsigned saved=opcode&(1u<<22), skip=0, user=0;
+    if (cond==15 || !rpc_psr_tail(opcode)) return 0;
+    // Keep MSR CPSR_c in the existing direct handler for mode switches.
+    // Register-counted shifts use the full RPCEmu shifter.
+    if (!compare && !saved && (opcode&0x10000)) return 0;
+    if (compare && !imm && (opcode&16)) return 0;
+    if (cond!=14 || (compare && !imm && (opcode&0xff0)==0x60)) j_restore(e);
+    if (cond!=14) {
+        skip=e->at;
+        je(e,((cond^1)<<28)|0x0a000000);
+    }
+    e->forwarded=e->apsr=0;
+    if (compare && e->psr==4) {
+        // TSTP, TEQP, CMPP, CMNP use GETADDR(Rn) but full Rm. On
+        // SA-110 the result supplies PSR bits, not arithmetic flags.
+        static const uint32_t ops[4]={0xe0068000,0xe0268000,0xe0468000,0xe0868000};
+        j_base(e,RN);
+        if (!imm) j_load(e,7,RM);
+        je(e,ops[(opcode>>21)&3] | (imm ? 0x02000000|(opcode&4095) : (opcode&0xfe0)|7));
+        je(e,0xe3140003);       // TST r4,#3
+        unsigned privileged=e->at;
+        je(e,0x1a000000);       // BNE privileged
+        je(e,0xe7db8014);       // BFI r8,r4,#0,#28 (USR keeps IF,PC,mode)
+        unsigned join=e->at;
+        je(e,0xea000000);
+        j_patch(e,privileged);
+        je(e,0xe0246008);       // EOR r6,r4,r8
+        je(e,0xe3160003);       // TST r6,#3
+        j_guard(e,1,n);         // change of bank
+        je(e,0xe5907000|offsetof(ARMState,event));
+        je(e,0xe3570000);       // pending interrupt: let the scalar path retire
+        j_guard(e,1,n);
+        je(e,0xe1a07124);       // LSR r7,r4,#2
+        je(e,0xe7d98117);       // BFI r8,r7,#2,#24
+        j_patch(e,join);
+        je(e,0xe1a04008);       // MOV r4,r8
+    } else if (compare || saved) {
+        // In 32-bit mode a P-form compare copies the live SPSR in
+        // privileged modes, including the SYS case in pinned RPCEmu.
+        // MSR SPSR is instead ignored in both USER and SYS.
+        je(e,0xe5909000 | offsetof(ARMState,mode));
+        je(e,0xe219700f);       // ANDS r7,r9,#15
+        if (!compare) je(e,0x1357000f); // CMPNE r7,#15
+        user=e->at;
+        je(e,0x0a000000);       // BEQ no write
+        je(e,0xe0807107);       // ADD r7,r0,r7,LSL #2
+        je(e,0xe5976000 | offsetof(ARMState,spsr));
+        if (compare) {
+            je(e,0xe206801f);   // AND r8,r6,#31
+            je(e,0xe1580009);   // CMP r8,r9
+            j_guard(e,1,n);
+            je(e,0xe5907000|offsetof(ARMState,event));
+            je(e,0xe3570000);
+            j_guard(e,1,n);
+            je(e,0xe1a05006);   // MOV r5,r6
+        } else {
+            unsigned mask=msrlookup[RN]&PSR_BITS_VALID;
+            if (imm) je(e,0xe3a08000|(opcode&4095));
+            else j_load(e,8,RM);
+            j_li(e,9,mask);
+            je(e,0xe1c66009);   // BIC r6,r6,r9
+            je(e,0xe0088009);   // AND r8,r8,r9
+            je(e,0xe1866008);   // ORR r6,r6,r8
+            je(e,0xe5876000 | offsetof(ARMState,spsr));
+        }
+        j_patch(e,user);
+    } else {
+        // MSR CPSR without control. A stale 26-bit shadow may still
+        // request a bank change, even with no writable fields selected.
+        je(e,0xe5909000|offsetof(ARMState,mode));
+        je(e,0xe205601f);       // AND r6,r5,#31
+        je(e,0xe1560009);       // CMP r6,r9
+        j_guard(e,1,n);
+        if (opcode&0x80000) {
+            if (imm) je(e,0xe3a08000|(opcode&4095));
+            else j_load(e,8,RM);
+            je(e,0xe7db8015);   // BFI r8,r5,#0,#28
+            je(e,0xe1a05008);   // MOV r5,r8
+            if (e->psr==4) {
+                je(e,0xe7db8014);
+                je(e,0xe1a04008);
+            }
+        }
+    }
+    if (cond!=14) j_patch(e,skip);
+    je(e,0xe2844004);
+    return 1;
+}
+
 static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
 {
     // Canonical MRS Rd,CPSR. Rn=15 forced j_commit before entry,
@@ -466,10 +571,8 @@ static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
             je(e,((cond^1)<<28)|0x0a000000);
         }
         if (e->forwarded!=RM+1) j_load(e,8,RM);
-        if (opcode&(1u<<20)) {
-            j_user26(e,n);
-            j_user_return(e);
-        } else j_pc(e);
+        if (opcode&(1u<<20)) j_return26(e,n);
+        else j_pc(e);
         if (cond!=14) {
             // Return on the taken path. A failed predicate leaves r8
             // and APSR untouched, so the fall-through can stay native.
@@ -736,9 +839,8 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
     } else if (group==4) {
         unsigned list=opcode&65535, span=4*__builtin_popcount(list);
         if ((byte && !(s && (list&0x8000) && e->psr==4)) ||
-            RN==15 || !(list&0x7fff) || (!s && (list&0x8000)) ||
+            RN==15 || (!(list&0x7fff) && !byte) || (!s && (list&0x8000)) ||
             (update && (list&(1u<<RN)))) return -1;
-        if (byte) j_user26(e,n); // bit 22 means restore PSR for LDM with PC
         j_load(e,6,RN);
         // DB begins exactly at the writeback address. r6 survives
         // j_address and the multi-register transfers unchanged.
@@ -747,6 +849,17 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (!up) je(e,keep ? 0xe1a06007 : 0xe2466000 | span);
         if (pre==up) je(e,0xe2866004);
         j_address(e,s,0,span,n);
+        if (byte) {
+            // Bit 22 here means restore PSR. Read the final word first,
+            // after granting the complete non-MMIO span. Validate it
+            // before writeback or any register load. R12 remains the
+            // first checked word, and no later instruction can fault.
+            je(e,0xe59c8000 | (span-4)); // LDR r8,[r12,#last]
+            j_return26(e,n);
+            list&=0x7fff;
+            end=1;
+            if (cond!=14) e->apsr=1; // skipped path retains j_restore
+        }
         // The entire span is word-aligned, granted and in one AP
         // quarter. Move register pairs with one multiword transfer.
         // Keep r7 for writeback and handle the PC separately.
@@ -784,8 +897,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (s && (list&0x8000) && (list&0x7fff) && (!update || keep)) {
             je(e,0xe89c0140); // LDMIA r12,{r6,r8}
             j_store(e,__builtin_ctz(list),6);
-            if (byte) j_user_return(e);
-            else j_pc(e);
+            j_pc(e);
             end=1;
             list=0;
         }
@@ -796,8 +908,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             if (s) {
                 je(e,0xe59c8000 | off);
                 if (reg==15) {
-                    if (byte) j_user_return(e);
-                    else j_pc(e);
+                    j_pc(e);
                     end=1;
                 }
                 else j_store(e,reg,8);
@@ -952,6 +1063,13 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
                 continue;
             }
         }
+        // A status update is a commit point, but it need not end the
+        // translation. RD==15 ensured j_commit before j_status.
+        if (alu && RD==15 && j_status(&e,opcode,n)) {
+            ++n;
+            cursor+=4;
+            continue;
+        }
         // SWIs, coprocessor operations and PSR returns must still enter
         // the full decoder on the taken path. A failed predicate retires
         // without changing anything except PC. The prefix is committed
@@ -1024,10 +1142,12 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     }
     // Do not rebuild a one-word prefix on every visit. Retry eventually
     // because a writable code page can change without changing the VA.
-    // Single-word branch veneers and MOV pc,Rm returns can link two hot
-    // neighbours. Do not spend a cache entry on an arbitrary prefix.
+    // Single-word branches and returns can link two hot neighbours.
+    // Keep the 26-bit PSR checks even for these return-only stubs.
     if (!n || (n==1 && ((src[0]>>25)&7)!=5 &&
-               (src[0]&0xfffffff0)!=0xe1a0f000)) { block->heat=128; return; }
+               (src[0]&0xfffffff0)!=0xe1a0f000 &&
+               !(e.psr==4 && ((src[0]&0xfffffff0)==0xe1b0f000 ||
+                              (src[0]&0xfe508000)==0xe8508000)))) { block->heat=128; return; }
     j_commit(&e,0);
     // Only straight-line fall-through uses the decoder hint. Early
     // branches land past this MOV and retain their normal link search.
@@ -1087,14 +1207,14 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     if (mprotect(page,4096,PROT_READ|PROT_EXEC)) goto unavailable;
     __builtin___clear_cache((char *)dst,(char *)(dst+e.at));
     // All unsealed code gets a snapshot. Watched RAM may skip the
-    // byte comparison only until its first store. Never omit the exact
+    // byte comparison only while the watch is active. Never omit the exact
     // fetch permission and backing page check (including on remap).
     if (rom) block->trusted=base;
     if (trace) memcpy(j_snapshot[slot],e.path,n*4);
     else if (!rom) {
         block->trusted=NULL;
         memcpy(j_snapshot[slot],src,n*4);
-        rpc_watch_code(j_watch+slot,base,&block->trusted);
+        rpc_watch_linear(j_watch+slot,base,&block->trusted);
     }
     _Static_assert(J_UNIT==64 && J_PAGES*4096==RPC_PROBE_BYTES &&
                    __atomic_always_lock_free(2,0), "sampling map");
@@ -1204,7 +1324,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "add r9,r10,r6,lsl #4\n"
         "ldr r6,[r9]\n"
         "cmp r6,r7\n"
-        "ldmeqia r9,{r6,r8,r12,lr}\n"
+        "ldmiaeq r9,{r6,r8,r12,lr}\n"
         "beq 9b\n"
         // A masked 26-bit IRQ forces the C path. Otherwise search
         // j_lookup's exact four-way set after two hint misses.
@@ -1251,6 +1371,8 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "cmp r8,r1\n"
         "beq 11b\n"
         "18:\n"
+        ".global rpc_snapshot_begin\n"
+        "rpc_snapshot_begin:\n"
         // Only a linear mutable block can use a snapshot. The count
         // and budget were checked at 9. Offset = descriptor delta * 6.
         "cmp r8,#0\n"
@@ -1288,6 +1410,8 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "ldr r12,[r9,#8]\n"
         "ldr r8,[sp,#56]\n"
         "b 4b\n"
+        ".global rpc_snapshot_end\n"
+        "rpc_snapshot_end:\n"
         "20:\n"
         "cmp r10,#0\n"
         "beq 21f\n"
@@ -1362,7 +1486,7 @@ static __attribute__((noinline,cold)) struct j_block *j_replace(
 
 // Classify the next instruction on selected exits while sampling only.
 // Never populate a missing grant, read a device or use stale block data.
-static __attribute__((noinline,cold)) void j_exit_class(unsigned reason)
+static __attribute__((noinline,cold,used,section("rpc_exit_probe"))) void j_exit_class(unsigned reason)
 {
     unsigned addr=PC, category=7;
     const struct mapping *m=rpc_entry(addr,0);
@@ -1390,6 +1514,18 @@ static inline __attribute__((always_inline)) struct j_block *j_lookup(
     if (set[2].key==key) return set+2;
     if (set[3].key==key) return set+3;
     return j_replace(key,pc,h);
+}
+
+// A remap must reject a trusted ROM or watched RAM backing. A revoked
+// trace has no linear snapshot. Only exact linear matches count toward
+// a possible retry, and only on C entry, never in the A32 link loop.
+static inline int j_valid(struct j_block *b,unsigned slot,const uint32_t *base,
+                          const uint32_t *src,unsigned n)
+{
+    if (b->trusted) return b->trusted==base;
+    if ((b->other&J_TRACE) || memcmp(src,j_snapshot[slot],n*4)) return 0;
+    rpc_confirm_linear(j_watch+slot,base,&b->trusted);
+    return 1;
 }
 
 // Low return register: completed budget. High register: only a live,
@@ -1431,11 +1567,14 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             n=b->count;
             if (!n) break;
         }
-        if (n>rpc_batch.boundary-cycle) break;
-        // A remap must reject a trusted ROM or watched RAM backing.
-        // After a RAM store, compare every instruction with its snapshot.
-        if (b->trusted ? b->trusted!=m->base :
-            (b->other&J_TRACE) || memcmp(src,j_snapshot[slot],n*4)!=0) {
+        if (n>rpc_batch.boundary-cycle) {
+            if (__builtin_expect(rpc_probe.active,0)) {
+                ++rpc_probe.dispatch_short;
+                rpc_probe.dispatch_sum+=rpc_batch.boundary-cycle;
+            }
+            break;
+        }
+        if (!j_valid(b,slot,m->base,src,n)) {
             rpc_unlink(j_watch+slot);
             b->heat=J_HEAT; b->count=0;
             ++rpc_batch.modified;
@@ -1497,7 +1636,17 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
         }
         // Bits 8 and 9 avoid repeating the same successor lookup in C.
         if (ret&512) { ++rpc_batch.deferred; break; }
-        if (ret&256) { ++rpc_batch.tails; break; }
+        if (ret&256) {
+            // A fully spent slice is different from a partial tail.
+            // Retirements include any refunds from short branch joins.
+            if (__builtin_expect(rpc_probe.active,0)) {
+                unsigned left=rpc_batch.boundary-cycle;
+                ++rpc_probe.remaining[left<2 ? left : 2];
+                rpc_probe.chain_sum+=left;
+            }
+            ++rpc_batch.tails;
+            break;
+        }
         if (rpc_batch.boundary-cycle<2) break;
         pc=(arm.reg[15]-8)&mask;
         // Last 1 KiB stays scalar to exclude a mid-block carry into I/F.

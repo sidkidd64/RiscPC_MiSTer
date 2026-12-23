@@ -466,12 +466,16 @@ static inline void track_store(uint32_t a, uint32_t value, unsigned width)
     unsigned page = backing_page(a);
     if (a>=RAM && watched[page]) {
         // A single store revokes trust for every VA in this 1 KiB page.
-        // Leave the snapshots intact: mixed code/data pages now use live
-        // comparisons. A slot only arms again on fresh compilation.
+        // Keep the exact backing for a single possible retry after a
+        // run of matching linear snapshots. Traces have no retry.
         do {
             struct rpc_watch *w=watched[page];
+            const uint32_t *base=*w->trusted;
+            unsigned retry=w->retry;
             *w->trusted=NULL;
             rpc_unlink(w);
+            w->revoked=base;
+            w->retry=retry;
         } while (watched[page]);
         ++rpc_batch.unwatch;
     }
@@ -1656,6 +1660,9 @@ static int iomd_bank(uint32_t a)
     return (a & 0xffc70000u) == 0x03000000u;
 }
 
+#ifdef ICEBIRD_HDMI
+__attribute__((used,section("rpc_mmio_pc")))
+#endif
 static uint32_t io_access(uint32_t a, int write, uint32_t data)
 {
     unsigned reg = a & 0x1fc;
@@ -1839,6 +1846,9 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
     return *word(pa, 0);
 }
 
+#ifdef ICEBIRD_HDMI
+__attribute__((section("rpc_memory_pc")))
+#endif
 static uint32_t physical(uint32_t va, unsigned kind)
 {
     if (!mmu) return va & 0x1fffffffu;
@@ -2947,7 +2957,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.60 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.61 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2976,7 +2986,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.60 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.61 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

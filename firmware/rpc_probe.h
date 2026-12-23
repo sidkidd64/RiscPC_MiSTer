@@ -5,31 +5,51 @@
 #include <sys/time.h>
 #include <sys/ucontext.h>
 
-enum { P_GRANT, P_BODY, P_CHAIN, P_NATIVE, P_DECODE, P_BUILD, P_CPU, P_HOST, P_COUNT };
-static unsigned probe_hits[P_COUNT], probe_guest;
+// Every tick increments one leaf only. The first eight columns retain
+// their v60 totals after the detail counts are folded back at the end.
+enum { P_GRANT, P_BODY, P_CHAIN, P_NATIVE, P_DECODE, P_BUILD, P_CPU, P_HOST,
+       P_BASE_COUNT, P_SNAPSHOT=P_BASE_COUNT,
+       P_SCALAR, P_TRAP, P_MEMORY, P_MMIO, P_BOUNDARY, P_EXIT_PROBE,
+       P_CLOCK, P_AUDIO, P_SYNC, P_LINK, P_VIDEO, P_COUNT };
+static unsigned probe_hits[P_COUNT], probe_phase=P_HOST;
 static int probe_running;
 _Static_assert(__atomic_always_lock_free(sizeof(unsigned),0), "signal-safe counters");
 #define PROBE_READ(v) __atomic_load_n(&(v),__ATOMIC_RELAXED)
 #define PROBE_WRITE(v,n) __atomic_store_n(&(v),(n),__ATOMIC_RELAXED)
 
+// Coarse markers only in the desktop loop. The guest instruction path
+// uses the interrupted PC directly. No per-instruction writes or clocks.
+static inline void probe_mark(unsigned group)
+{
+    if (__builtin_expect(probe_running,0)) PROBE_WRITE(probe_phase,group);
+}
+
 // The measured functions use 'used' as well as a named section. Even
 // standalone video tests which never run the CPU may retain the signal
 // handler under LTO. Their linker must still see these section bounds.
-// Linker-defined bounds include only the out-of-line functions. Calls
-// into support code count as cpu_other, or host outside arm_exec.
+// Linker-defined bounds cover out-of-line functions. Other guest support
+// calls count as cpu_other. Host phases include all nested helpers.
 #define PROBE_RANGE(key) \
     extern const char __start_##key[], __stop_##key[]
 #define PROBE_IN(key) (ip>=(uintptr_t)__start_##key && ip<(uintptr_t)__stop_##key)
 PROBE_RANGE(rpc_decode);
+PROBE_RANGE(rpc_scalar_pc);
+PROBE_RANGE(rpc_trap_pc);
+PROBE_RANGE(rpc_memory_pc);
+PROBE_RANGE(rpc_mmio_pc);
+PROBE_RANGE(rpc_boundary_pc);
 #if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
 PROBE_RANGE(rpc_dispatch);
 PROBE_RANGE(rpc_links);
 PROBE_RANGE(rpc_build);
+PROBE_RANGE(rpc_exit_probe);
+extern const char rpc_snapshot_begin[], rpc_snapshot_end[];
 #endif
 
 static inline unsigned probe_group(uintptr_t ip)
 {
-    if (!PROBE_READ(probe_guest)) return P_HOST;
+    unsigned phase=PROBE_READ(probe_phase);
+    if (phase!=P_CPU) return phase;
 #if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
     uintptr_t base=PROBE_READ(rpc_probe_base);
     uintptr_t offset=ip-base;
@@ -37,11 +57,21 @@ static inline unsigned probe_group(uintptr_t ip)
         unsigned mask=PROBE_READ(rpc_probe_grants[offset>>6]);
         return mask&(1u<<((offset>>2)&15)) ? P_GRANT : P_BODY;
     }
-    if (PROBE_IN(rpc_links)) return P_CHAIN;
+    if (PROBE_IN(rpc_links)) {
+        if (ip>=(uintptr_t)rpc_snapshot_begin && ip<(uintptr_t)rpc_snapshot_end)
+            return P_SNAPSHOT;
+        return P_CHAIN;
+    }
+    if (PROBE_IN(rpc_exit_probe)) return P_EXIT_PROBE;
     if (PROBE_IN(rpc_dispatch)) return P_NATIVE;
     if (PROBE_IN(rpc_build)) return P_BUILD;
 #endif
     if (PROBE_IN(rpc_decode)) return P_DECODE;
+    if (PROBE_IN(rpc_scalar_pc)) return P_SCALAR;
+    if (PROBE_IN(rpc_trap_pc)) return P_TRAP;
+    if (PROBE_IN(rpc_memory_pc)) return P_MEMORY;
+    if (PROBE_IN(rpc_mmio_pc)) return P_MMIO;
+    if (PROBE_IN(rpc_boundary_pc)) return P_BOUNDARY;
     return P_CPU;
 }
 
@@ -74,7 +104,9 @@ static int probe_begin(void)
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGPROF,&action,NULL)) return 0;
     for (unsigned i=0;i<P_COUNT;++i) PROBE_WRITE(probe_hits[i],0);
+    PROBE_WRITE(probe_phase,P_HOST);
     memset(&rpc_probe,0,sizeof rpc_probe);
+    rpc_probe.rearm_start=rpc_batch.rearmed;
     timer.it_value=timer.it_interval=(struct timeval){.tv_usec=3701};
     if (setitimer(ITIMER_PROF,&timer,NULL)) {
         sigaction(SIGPROF,&old,NULL);
@@ -82,6 +114,32 @@ static int probe_begin(void)
     }
     probe_running=rpc_probe.active=1;
     return 1;
+}
+
+static const char *const probe_names[P_COUNT]={
+    "jit_grant","jit_body","chain","dispatch","decoded","compile","cpu_other","host",
+    "snapshot","scalar","trap","memory","mmio","boundary","exit_probe",
+    "clock_read","audio","sync","link","video"
+};
+static void probe_totals(const unsigned *hits,unsigned *summary)
+{
+    memcpy(summary,hits,P_BASE_COUNT*sizeof(*hits));
+    summary[P_CHAIN]+=hits[P_SNAPSHOT];
+    for (unsigned i=P_SCALAR;i<P_CLOCK;++i) summary[P_CPU]+=hits[i];
+    for (unsigned i=P_CLOCK;i<P_COUNT;++i) summary[P_HOST]+=hits[i];
+}
+
+// Detail lines partition one summary column. Percentages always refer
+// to the same full set of samples, including the parent residual.
+static void probe_detail(const unsigned *hits,unsigned total,unsigned group,
+                         unsigned first,unsigned end)
+{
+    printf("CPU detail %s",probe_names[group]);
+    for (unsigned i=first;i<end;++i) printf(" %s=%u",probe_names[i],hits[i]);
+    printf(" rest=%u\nCPU percent %s",hits[group],probe_names[group]);
+    for (unsigned i=first;i<end;++i)
+        printf(" %s=%.1f%%",probe_names[i],100.0*hits[i]/total);
+    printf(" rest=%.1f%%\n",100.0*hits[group]/total);
 }
 
 // This child runs one desktop only. Ignore any final pending tick after
@@ -98,14 +156,22 @@ static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int
     printf("CPU profile ms=%llu samples=%u polls=%u input=%u complete=%u quiet=%u\n",
            ms,total,polls,input,!!complete,complete && !polls && !input && total>=100 && !failed);
     if (failed || total<100) { puts("CPU profile insufficient samples"); return; }
-    static const char *const names[P_COUNT]={
-        "jit_grant","jit_body","chain","dispatch","decoded","compile","cpu_other","host"
-    };
+    unsigned summary[P_BASE_COUNT];
+    probe_totals(count,summary);
     printf("CPU samples");
-    for (unsigned i=0;i<P_COUNT;++i) printf(" %s=%u",names[i],count[i]);
+    for (unsigned i=0;i<P_BASE_COUNT;++i) printf(" %s=%u",probe_names[i],summary[i]);
     printf("\nCPU share");
-    for (unsigned i=0;i<P_COUNT;++i) printf(" %s=%.1f%%",names[i],100.0*count[i]/total);
+    for (unsigned i=0;i<P_BASE_COUNT;++i)
+        printf(" %s=%.1f%%",probe_names[i],100.0*summary[i]/total);
     puts("");
+    probe_detail(count,total,P_CHAIN,P_SNAPSHOT,P_SCALAR);
+    probe_detail(count,total,P_CPU,P_SCALAR,P_CLOCK);
+    probe_detail(count,total,P_HOST,P_CLOCK,P_COUNT);
+    printf("CPU budget chain_zero=%u chain_one=%u chain_many=%u chain_sum=%u "
+           "dispatch_short=%u dispatch_sum=%u rearmed=%u\n",
+           rpc_probe.remaining[0],rpc_probe.remaining[1],rpc_probe.remaining[2],
+           rpc_probe.chain_sum,rpc_probe.dispatch_short,rpc_probe.dispatch_sum,
+           rpc_batch.rearmed-rpc_probe.rearm_start);
     for (unsigned i=0;i<3;++i) {
         const unsigned *p=rpc_probe.exit[i];
         printf("CPU exits %s SWI=%u PSR=%u ret=%u load=%u store=%u multi=%u other=%u unknown=%u\n",
