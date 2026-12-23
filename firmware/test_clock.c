@@ -14,6 +14,49 @@ static uint32_t clock_random(void)
     return clock_seed;
 }
 
+// Check every placement of zero through twelve slower batches. A cold
+// start or one preemption must not decide the path. Pair wins are counted
+// before sorting and the 5% threshold is applied before ns rounding.
+static void test_clock_choice(void)
+{
+    struct rpc_clock_trial trial;
+    for (unsigned mask=0;mask<4096;++mask) {
+        unsigned wins=0;
+        for (unsigned i=0;i<12;++i) {
+            unsigned fast=(mask>>i)&1;
+            wins+=fast;
+            trial.ticks[0][i]=600;
+            trial.ticks[1][i]=fast ? 510 : UINT32_MAX;
+        }
+        if (rpc_clock_choose(&trial)!=(wins>=8) || trial.wins!=wins ||
+            trial.ns[0]!=1172 || (wins>=7 && trial.ns[1]!=996))
+            fatal("Clock vote mask=%u\n",mask);
+    }
+    for (unsigned extra=0;extra<=1;extra++) {
+        for (unsigned i=0;i<12;i++) {
+            trial.ticks[0][i]=2000;
+            trial.ticks[1][i]=i<6 ? 1900+extra : 1900;
+        }
+        if (rpc_clock_choose(&trial)!=!extra)
+            fatal("Clock threshold extra=%u\n",extra);
+    }
+    // A low median alone is insufficient. Sorting before comparing
+    // would turn these six paired wins into twelve.
+    for (unsigned i=0;i<12;i++) {
+        trial.ticks[0][i]=i<6 ? 500 : 800;
+        trial.ticks[1][i]=i<6 ? 600 : 350;
+    }
+    if (rpc_clock_choose(&trial) || trial.wins!=6) fatal("Clock pairing\n");
+    // A single unusually fast libc batch cannot veto eleven clear wins.
+    for (unsigned i=0;i<12;i++) {
+        trial.ticks[0][i]=i ? 580 : 320;
+        trial.ticks[1][i]=i ? 505 : 510;
+    }
+    if (!rpc_clock_choose(&trial) || trial.wins!=11)
+        fatal("Clock outlier\n");
+    puts("PASS: 4096 paired clock votes, median threshold and outlier rejection");
+}
+
 static void test_reads(void)
 {
     const uint32_t seconds[]={0,1,2147,2148,INT32_MAX,UINT32_MAX};
@@ -96,6 +139,7 @@ static void check_update(unsigned i,unsigned rate,uint64_t delta)
 
 int main(void)
 {
+    test_clock_choice();
     test_reads();
     rpc_clock_selftest();
     rpc_last_tick=UINT32_MAX-127;

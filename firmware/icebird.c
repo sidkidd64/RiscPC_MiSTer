@@ -853,6 +853,13 @@ static struct countdown clocks[2] = {
     {0xffff, 0xffff, 0, 0}, {0xffff, 0xffff, 0, 0}
 };
 static unsigned timer_accesses;
+#ifdef ICEBIRD_HDMI
+static struct {
+    unsigned enabled;
+    uint32_t pc, store;
+    unsigned long long latch_step, laps, start_tick, first_poll_tick;
+} boot_timer;
+#endif
 
 // FDC startup only. Delays use diagnostic ticks, not physical drive timing.
 static struct {
@@ -1649,6 +1656,21 @@ static uint32_t timer_io(uint32_t a, int write, uint8_t value)
         if (part > 1) stop("unsupported timer read", a);
         value = (uint8_t)(t->snapshot >> (8 * part));
     }
+#ifdef ICEBIRD_HDMI
+    // Both accesses pass through the normal MMU, permissions, device
+    // decoder and timer logic. The CPU may recognise a repeated poll
+    // only immediately after this pair, before the next timer boundary.
+    if (boot_timer.enabled && !i) {
+        if (write && part==3) {
+            boot_timer.pc=current;
+            boot_timer.store=last_op;
+            boot_timer.latch_step=steps;
+        } else if (!write && !part && boot_timer.latch_step+1==steps &&
+                   current==boot_timer.pc+4 && timer_accesses>=24) {
+            rpc_batch.boot_poll=1;
+        }
+    }
+#endif
     if (timer_accesses++ < 24)
         printf("IOMD %c T%u%s addr=%08x value=%02x pc=%08x\n",
                write ? 'W' : 'R', i, labels[part], a, (unsigned)value, current);
@@ -1817,6 +1839,59 @@ static int empty_simm(uint32_t a, int writing, unsigned width)
 // ICEBIRD_WORD_FETCH: fetch.c dereferences the translated word directly.
 static uint32_t sysreg[7] = { [0] = 0x4401a102, [1] = 0x70 };
 static unsigned translations[3];
+
+#ifdef ICEBIRD_HDMI
+// The boot clock moves only on 100-instruction boundaries. In a tight
+// T0LAT/T0LOW loop a taken back edge therefore has a fixed point: the
+// same count is latched, the same byte loaded, and the same comparison
+// made. Retire only complete additional laps up to the next tick.
+unsigned rpc_boot_repeat(unsigned cycle,const uint32_t *page)
+{
+    rpc_batch.boot_poll=0;
+    unsigned end=rpc_batch.boundary;
+    if (!boot_timer.enabled || rpc_realtime || arm.event || rpc_batch.trace ||
+        rpc_batch.reference || rpc_batch.old_burst || rpc_batch.no_native ||
+        !arm.arch_v4 || !arm.stm_writeback_at_end ||
+        cycle<2 || cycle==101 || cycle+4>end || end!=(cycle<100 ? 100u : 200u) ||
+        rpc_batch.done!=cycle || boot_timer.latch_step+1!=steps ||
+        (mmu && (translations[1]<6 || translations[2]<6)) ||
+        timer_accesses<24 || timer_accesses>~0u-50u ||
+        clocks[0].snapshot!=clocks[0].count) return cycle;
+
+    uint32_t pc=boot_timer.pc;
+    if ((pc&1023)>1008 || pc>arm.r15_mask-20 || PC!=pc+8 ||
+        current!=pc+4 || pccache!=(pc>>10)) return cycle;
+    const struct mapping *m=rpc_entry(pc,0);
+    if (m->tag!=rpc_tag(pc) || m->base!=page) return cycle;
+    const uint32_t *body=page+((pc>>2)&255);
+    uint32_t store=body[0], load=body[1], cmp=body[2], branch=body[3];
+    // AL STR[B] and LDR[B], immediate pre-index without writeback.
+    // The loaded register cannot be a base. No repeated operation can
+    // alter either effective address, the translation tables or access mode.
+    unsigned rd=load>>12&15, rn1=store>>16&15, rn2=load>>16&15;
+    if (store!=boot_timer.store || load!=last_op ||
+        (store&0xff300000)!=0xe5000000 || (load&0xff300000)!=0xe5100000 ||
+        rn1==15 || rn2==15 || rd==15 || rd==rn1 || rd==rn2 ||
+        (store>>12&15)==15) return cycle;
+    // CMP/TEQ with unshifted registers, followed by BEQ/BNE back to
+    // the latch. A change of timer value must take the normal exit.
+    unsigned rn=cmp>>16&15, rm=cmp&15;
+    uint32_t compare=cmp&0xfff0fff0;
+    if ((compare!=0xe1500000 && compare!=0xe1300000) || rn==15 || rm==15 ||
+        (branch&0xefffffff)!=0x0afffffb) return cycle;
+    uint32_t a=arm.reg[rn], b=arm.reg[rm];
+    if ((a==b)!=(branch==0x0afffffb)) return cycle;
+    if (compare==0xe1500000) arm_flags_sub(a,b,a-b);
+    else arm_flags_logical(a^b);
+    unsigned laps=(end-cycle)/4;
+    timer_accesses+=2*laps;
+    boot_timer.laps+=laps;
+    rpc_batch.accelerated+=4*laps;
+    cycle+=4*laps;
+    rpc_instruction(pc+4,load,cycle-1);
+    return cycle;
+}
+#endif
 
 // A diagnostic translation must never touch a device, signal a fault or
 // change the guest's fault registers, even for an invalid indirect pointer.
@@ -2702,6 +2777,11 @@ int opSWI(uint32_t op)
     }
     if (name)
         printf("Wimp_%s first call pc=%08x steps=%llu\n", name, current, steps);
+#ifdef ICEBIRD_HDMI
+    if (name && (number==0x400c7 || number==0x400e1) &&
+        wimp_poll+wimp_idle==1 && boot_timer.start_tick)
+        boot_timer.first_poll_tick=rpc_now();
+#endif
     if (desktop.consumed > RETURN_MAKE && (number == 0x400c7 || number == 0x400e1) &&
         wimp_poll + wimp_idle == 1)
         checkpoint("poll");
@@ -2812,6 +2892,7 @@ int rpc_devices_idle(void)
 // debugger_exception_hook and retain tracing through the first SWI/FPA return.
 void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle)
 {
+    rpc_batch.boot_poll=0;
     if (cycle == 100 || (!cycle && rpc_batch.completed)) tick_timers();
     if (rpc_batch.trace) {
         if (paint.resume && pc == paint.resume && arm.mode == paint.mode) paint_return();
@@ -2957,7 +3038,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.62 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.63 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -2986,7 +3067,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.62 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.63 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

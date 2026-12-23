@@ -78,6 +78,7 @@ struct j_emit {
     unsigned at, psr, nexit, apsr, forwarded;
     unsigned pending, flags, dirty, owner[10];
     unsigned guards, guarded, targets, skips[J_MAX];
+    unsigned single_read; // prefix mask, only uncommitted single LDR[B] tag misses
     // Output and patch arrays are written before use. Avoid clearing
     // them on every compile attempt, even for an unsupported first op.
     uint16_t check[(J_WORDS+15)/16];
@@ -788,6 +789,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             je(e,0xe158000c);          // CMP r8,r12
             e->apsr=0;
             j_guard(e,1,n);
+            e->single_read|=1u<<n;
             for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
             base=9;
         }
@@ -825,6 +827,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (pre && wb) je(e,0xe1a06007);
         j_address(e,s,byte,0,n);
         if (s) {
+            e->single_read|=1u<<n;
             je(e,byte ? 0xe7d98008 : 0xe7998108); // LDR[B] r8,[r9,r8{,LSL #2}]
             if (!byte && !(RN==15 && group==2 && !(opcode&3))) {
                 je(e,0xe1a06186); // LSL r6,r6,#3
@@ -1026,7 +1029,12 @@ static void j_finish(struct j_emit *e,unsigned result)
         unsigned prefix=e->guard[i]>>16;
         do j_patch(e,e->guard[i++]&65535);
         while (i<e->guards && (e->guard[i]>>16)==prefix);
-        je(e,0xe3a0c080 | prefix); // MOV r12,#guard + prefix
+        // Bit 11 hands a single failed read directly to arm_exec. Prefix
+        // zero must keep the original chain rollback protocol. Grouped
+        // transfers and all other guards retain the generic path.
+        if (prefix && (e->single_read&(1u<<prefix)))
+            je(e,0xe300c880 | prefix); // MOVW r12,#2048+128+prefix
+        else je(e,0xe3a0c080 | prefix);
         je(e,0xe12fff1e);         // BX lr
     }
 }
@@ -1336,6 +1344,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "ldr r12,[sp,#72]\n"        // C-selected initial cell
         "b 1f\n"
         "4:\n"
+        "ldr r8,[sp,#56]\n"         // shared pool load after all successful checks
         "mov r12,r12,lsr #16\n"
         "mov r10,r9\n"
         "1:\n"
@@ -1346,8 +1355,8 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "bhs 6f\n"
         // Relative hints use the active descriptor as base. The
         // actual PC and mode still have to match the full target key.
-        "ldrsh r6,[r10,#8]\n"
         "ldrd r8,r9,[sp,#64]\n"
+        "ldrsh r6,[r10,#8]\n"
         "sub r11,r11,r12\n"
         "sub r7,r4,r9\n"
         "add r9,r10,r6,lsl #4\n"
@@ -1371,16 +1380,74 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "22:\n"
         "ubfx r10,lr,#8,#8\n"
         "sub r7,r2,#2048\n"
-        "bfi r6,r3,#0,#10\n"
         "add r7,r7,r10,lsl #3\n"
         "ldmia r7,{r7,r10}\n"
+        "bfi r6,r3,#0,#10\n"
         "cmp r7,r6\n"
+        "moveq r1,r10\n"            // only a matching tag can replace the grant
         "cmpeq r8,r10\n"
-        "moveq r1,r10\n"
-        "11:\n"
-        "ldreq r8,[sp,#56]\n"
         "beq 4b\n"
-        "b 2f\n"
+        // A mutable target with a valid tag falls straight through.
+        // On a miss keep r1 and check the previous page at label 2.
+        "cmp r7,r6\n"
+        "bne 2f\n"
+        "18:\n"
+        ".global rpc_snapshot_begin\n"
+        "rpc_snapshot_begin:\n"
+        // Never compare a trusted mismatch or a revoked trace.
+        // Offset = descriptor delta * 6. Preserve the selected cell
+        // in our consumed fifth argument slot (AAPCS32, state).
+        "orrs r8,r8,lr,lsr #31\n"
+        "bne 8f\n"
+        "str r12,[sp,#48]\n"
+        "uxtb r8,lr\n"
+        "ldr r6,[sp,#52]\n"
+        // The matched target's offset is always in bits 9..2 of
+        // the unpipelined R15 in either mode, even at the grant end.
+        "sub r7,r4,#8\n"
+        "ldr r10,[sp,#60]\n"
+        "ubfx r7,r7,#2,#8\n"
+        "sub r6,r9,r6\n"
+        "add lr,r1,r7,lsl #2\n"
+        "add r7,r6,r6,lsl #1\n"
+        "subs r8,r8,#4\n"
+        "add r10,r10,r7,lsl #1\n"
+        // Compare four words per back edge. The second pair can
+        // load unconditionally: all four words are inside the grant.
+        // LDM preserves Z so an earlier mismatch cannot be masked.
+        "blo 24f\n"
+        "3:\n"
+        "ldmia lr!,{r6,r7}\n"
+        "ldmia r10!,{r11,r12}\n"
+        "cmp r6,r11\n"
+        "cmpeq r7,r12\n"
+        "ldmia lr!,{r6,r7}\n"
+        "ldmia r10!,{r11,r12}\n"
+        "cmpeq r6,r11\n"
+        "cmpeq r7,r12\n"
+        "bne 8f\n"
+        "subs r8,r8,#4\n"
+        "bhs 3b\n"
+        "24:\n"
+        // r8 is -4..-1. Its low bits give the exact remainder.
+        "tst r8,#2\n"
+        "beq 12f\n"
+        "ldmia lr!,{r6,r7}\n"
+        "ldmia r10!,{r11,r12}\n"
+        "cmp r6,r11\n"
+        "cmpeq r7,r12\n"
+        "bne 8f\n"
+        "12:\n"
+        "tst r8,#1\n"
+        "ldrne r7,[lr]\n"
+        "ldrne r12,[r10]\n"
+        "cmpne r7,r12\n"
+        "bne 8f\n"
+        "ldr r11,[sp,#4]\n"
+        "ldr r12,[sp,#48]\n"
+        "b 4b\n"
+        ".global rpc_snapshot_end\n"
+        "rpc_snapshot_end:\n"
         "5:\n"
         // Fetch the second candidate once just like the first.
         // Only a full set hit needs to rotate the old trace bit.
@@ -1422,61 +1489,16 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "ldmia r9,{r6,r8,r12,lr}\n"
         "b 9b\n"
         "2:\n"
-        // A tag miss can only reuse the live grant on the very same
-        // VA page. A different trusted backing must always exit.
-        "cmp r7,r6\n"
-        "moveq r1,r10\n"
-        "ldr r7,[r9]\n"
-        "beq 18f\n"
+        // A tag miss can reuse only the active 1 KiB page. r6 now
+        // holds the expected tag, with the target page in bits 31..10.
         "ldr r10,[sp]\n"
-        "ldr r6,[r10]\n"
+        "ldr r7,[r10]\n"
         "eor r6,r6,r7\n"
         "cmp r6,#1024\n"
         "bhs 8f\n"
         "cmp r8,r1\n"
-        "beq 11b\n"
-        "18:\n"
-        ".global rpc_snapshot_begin\n"
-        "rpc_snapshot_begin:\n"
-        // Never compare a trusted mismatch or a revoked trace.
-        // Offset = descriptor delta * 6. Preserve the selected cell
-        // in our consumed fifth argument slot (AAPCS32, state).
-        "orrs r8,r8,lr,lsr #31\n"
-        "bne 8f\n"
-        "str r12,[sp,#48]\n"
-        "uxtb r8,lr\n"
-        "ldr r6,[sp,#52]\n"
-        "ubfx r7,r7,#2,#8\n"
-        "ldr r10,[sp,#60]\n"
-        "add lr,r1,r7,lsl #2\n"
-        "sub r6,r9,r6\n"
-        "add r7,r6,r6,lsl #1\n"
-        "add r10,r10,r7,lsl #1\n"
-        // Check a pair only when both words are within the grant.
-        // The odd tail is at most one word and may end the page.
-        // r11 is still saved in our last-retired record on either exit.
-        "subs r8,r8,#2\n"
-        "blo 12f\n"
-        "3:\n"
-        "ldmia lr!,{r6,r7}\n"
-        "ldmia r10!,{r11,r12}\n"
-        "cmp r6,r11\n"
-        "cmpeq r7,r12\n"
-        "bne 8f\n"
-        "subs r8,r8,#2\n"
-        "bhs 3b\n"
-        "12:\n"
-        "tst r8,#1\n"     // -1 if odd, -2 if even
-        "ldrne r7,[lr]\n"
-        "ldrne r12,[r10]\n"
-        "cmpne r7,r12\n"
-        "bne 8f\n"
-        "ldr r11,[sp,#4]\n"
-        "ldr r12,[sp,#48]\n"
-        "ldr r8,[sp,#56]\n"
-        "b 4b\n"
-        ".global rpc_snapshot_end\n"
-        "rpc_snapshot_end:\n"
+        "beq 4b\n"
+        "b 18b\n"
         "20:\n"
         "uxtb r10,lr\n"
         "uxtb r7,r11\n"
@@ -1613,10 +1635,11 @@ static inline int j_valid(struct j_block *b,unsigned slot,const uint32_t *base,
     return 1;
 }
 
-// Low return register: completed budget. High register: only a live,
-// unconditional SWI, status update or MOVS pc,Rm. A nonzero high register
-// obliges rpc_burst to retire that instruction before returning. Full
-// slices and pending interrupts always publish the final native PC here.
+// Low register: completed budget. High register: a live AL tail for
+// rpc_burst, zero for standard decode or 1 to return a failed single
+// read to arm_exec. No AL instruction can equal the scalar sentinel.
+// Full slices and pending interrupts always publish the last native PC.
+enum { J_SCALAR_READ = 1 };
 static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_native(unsigned cycle)
 {
     unsigned start=cycle, lastpc=0, last=0;
@@ -1681,24 +1704,36 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             rpc_batch.chains+=hops;
             b=j_cache+(state>>16);
             pc=b->key&~3u;
-            src=mappings[0][b->fetch].base+((pc>>2)&255);
             n=b->count;
         }
         if (__builtin_expect(rpc_probe.active && (ret&(128|512)),0))
             j_exit_class(ret&512 ? 2 : !!(ret&64));
-        if (ret&64) {
-            ++rpc_batch.handoffs;
-            // Direct handlers record their own PC/opcode before any
-            // observable effects. Skip reconstructing the previous word,
-            // including the trace snapshot lookup, only in those cases.
-            // Fetch the live tail through the same validated AP quarter.
+        // The rejected LDR has no side effects. The full scalar decoder
+        // is about to re-fetch it and publish its PC before any MMIO.
+        // Avoid a redundant decoded-cache visit and a second grant miss.
+        if ((ret&2048) && done<budget && !arm.event) {
+            ++rpc_batch.guards;
+            ++rpc_batch.direct_loads;
+            cycle+=done;
+            rpc_batch.translated+=cycle-start;
+            return cycle | ((uint64_t)J_SCALAR_READ<<32);
+        }
+        if (ret&(64|512)) {
+            if (ret&64) ++rpc_batch.handoffs;
+            else ++rpc_batch.deferred;
+            // A deferred successor can be on a different page. Its hint
+            // supplies no permission. Require a live fetch tag and read
+            // the actual word, even on an already linked branch.
             if (done<budget && !arm.event) {
                 uint32_t tail=(arm.reg[15]-8)&mask;
-                if ((tail^pc)<1024) {
-                    uint32_t opcode=mappings[0][b->fetch].base[(tail>>2)&255];
+                const struct mapping *fetch=ret&512 ? rpc_entry(tail,0) : mappings[0]+b->fetch;
+                if (fetch->tag==rpc_tag(tail)) {
+                    uint32_t opcode=fetch->base[(tail>>2)&255];
                     if ((opcode>>24)==0xef ||
                         ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15) ||
+                        ((opcode&0xfe508000)==0xe8508000 && RN!=15 && (opcode&0x7fff)) ||
                         ((opcode>>28)==14 && rpc_psr_tail(opcode))) {
+                        if (ret&512) ++rpc_batch.direct_deferred;
                         cycle+=done;
                         rpc_batch.translated+=cycle-start;
                         return cycle | ((uint64_t)opcode<<32);
@@ -1709,13 +1744,8 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
         if (done) {
             // A guard at prefix zero leaves the prior branch as last op.
             unsigned index=(prefix ? prefix : n)-1;
-            if (b->other&J_TRACE) {
-                lastpc=j_snapshot[b-j_cache][index];
-                last=mappings[0][b->fetch].base[(lastpc>>2)&255];
-            } else {
-                lastpc=pc+index*4;
-                last=src[index];
-            }
+            lastpc=b->other&J_TRACE ? j_snapshot[b-j_cache][index] : pc+index*4;
+            last=mappings[0][b->fetch].base[(lastpc>>2)&255];
             cycle+=done;
         }
         if (ret&128) {
@@ -1742,7 +1772,7 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             break;
         }
         // Bits 8 and 9 avoid repeating the same successor lookup in C.
-        if (ret&512) { ++rpc_batch.deferred; break; }
+        if (ret&512) break;
         if (ret&256) {
             // A fully spent slice is different from a partial tail.
             // Retirements include any refunds from short branch joins.

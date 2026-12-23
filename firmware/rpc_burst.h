@@ -84,7 +84,33 @@ dispatch:
             // one instruction and use the original exception hooks.
             if (run>>32) {
                 opcode=(unsigned)(run>>32);
+                if (opcode==J_SCALAR_READ) {
+                    // The next instruction in arm_exec is precisely this
+                    // load. rpc_execute restores the 100-step boundary
+                    // before any device or MMU side effects are possible.
+                    rpc_batch.accelerated+=cycle-start;
+                    return cycle;
+                }
                 pc=(r15-8)&mask;
+                if ((opcode>>25)==0x74) {
+                    // Live AL LDM^ with PC. Read from the current bank
+                    // before restoring status. rpc_multiple validates the
+                    // whole aligned span and never commits a failed load.
+                    unsigned bytes=arm_ldm_stm_offset(opcode);
+                    addr=arm.reg[RN];
+                    wb=(opcode&(1u<<23)) ? addr+bytes : addr-bytes;
+                    if (!(opcode&(1u<<23))) addr=wb;
+                    if ((((opcode>>23)^(opcode>>24))&1)==0) addr+=4; // IB or DA
+                    rpc_instruction(pc,opcode,cycle);
+                    if (!rpc_multiple(opcode,addr,wb)) {
+                        rpc_batch.accelerated+=cycle-start;
+                        return cycle;
+                    }
+                    ++rpc_batch.direct_ldm;
+                    mask=arm.r15_mask;
+                    r15=arm.reg[15];
+                    JUMP();
+                }
                 if ((opcode>>24)==0xef) {
                     ++rpc_batch.direct_calls;
                     goto guest_call;
@@ -565,6 +591,10 @@ stop:
 
 static inline unsigned rpc_execute(unsigned cycle)
 {
+    if (__builtin_expect(rpc_batch.boot_poll,0)) {
+        unsigned end=rpc_boot_repeat(cycle,pccache2);
+        if (end!=cycle) return end;
+    }
     // A masked IRQ can stay pending for a whole sound bank. Only native
     // bodies are safe here: no device work or writes to the mode or masks.
     // Keep FIQ, abort, reference, tracing and decoded execution scalar.

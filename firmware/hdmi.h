@@ -737,6 +737,13 @@ static int hdmi_run(int simulate, int chart)
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
+    if (!simulate && !chart) {
+        const char *opt=getenv("RISCPC_BOOT_POLL");
+        boot_timer.enabled=rpc_profile->cpu==CPUModel_SA110 &&
+            !rpc_batch.reference && !rpc_batch.old_burst && !rpc_batch.no_native &&
+            (!opt || strcmp(opt,"0"));
+        boot_timer.start_tick=rpc_now();
+    }
     while (!hdmi_stop) {
         if (chart) {
             unsigned long long now = hdmi_ms();
@@ -792,6 +799,16 @@ static int hdmi_run(int simulate, int chart)
                 rpc_drain(&port);
                 if (hdmi_stop) break;
                 rpc_realtime = 1;
+                boot_timer.enabled=0;
+                rpc_batch.boot_poll=0;
+                unsigned long long ready=rpc_now();
+                if (boot_timer.first_poll_tick>=boot_timer.start_tick &&
+                    ready>=boot_timer.first_poll_tick)
+                    printf("Boot timing first_poll_ms=%llu ready_ms=%llu steps=%llu "
+                           "timer_laps=%llu timer_steps=%llu\n",
+                           (boot_timer.first_poll_tick-boot_timer.start_tick)/2000,
+                           (ready-boot_timer.start_tick)/2000,steps,
+                           boot_timer.laps,4*boot_timer.laps);
                 puts("Wimp ready. Desktop clock and MiSTer input active.");
             }
             if (tick < next_io) continue;

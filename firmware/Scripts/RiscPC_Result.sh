@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.62. Read the current log without launching a core.
+# RiscPC v0.0.63. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -21,8 +21,14 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         line = mean = quiet = older = ""
         found = total = elapsed = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
-        profile = ""
+        profile = boot = ""
         samples = 0
+    }
+    /^Boot timing / {
+        if (NF==7 && $3~/^first_poll_ms=[0-9]+$/ && $4~/^ready_ms=[0-9]+$/ &&
+            $5~/^steps=[0-9]+$/ && $6~/^timer_laps=[0-9]+$/ && $7~/^timer_steps=[0-9]+$/ &&
+            substr($4,10)+0 >= substr($3,15)+0 && substr($7,13)+0 == 4*substr($6,12))
+            boot=sprintf("Bis Wimp %.2f s  Eingabe ab %.2f s",substr($3,15)/1000,substr($4,10)/1000)
     }
     /^CPU profile ms=/ {
         samples = 0
@@ -99,6 +105,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
     END {
         print "RiscPC 640x480 256 Farben"
         if (model) print model
+        if (boot) print boot
         if (mean) {
             print "3 ruhige Fenster im Mittel " mean
             print "Desktop-Ziel  " goal

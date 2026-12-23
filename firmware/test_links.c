@@ -32,13 +32,19 @@ static unsigned check_link(unsigned mode,unsigned words)
         for (unsigned j=0;j<runs;j++) {
             // Enter from the same caller each time, so that a checked
             // link rather than the C entry point sees each changed word.
-            arm.reg[15]=(ENTRY+8)|(arm.reg[15]&~arm.r15_mask);
+            // Snapshot addressing uses the pipelined PC. In a 32-bit
+            // mode an MRC may leave either low bit set. Exercise all
+            // four patterns at every length, including offsets where
+            // the pipeline has already crossed the end of the grant.
+            unsigned low=(mode&16 ? j : mode)&3u;
+            arm.reg[15]=(ENTRY+8)|(arm.reg[15]&~(arm.r15_mask|3u))|low;
             if (j>=WARM && (j-WARM)%SPACING==0) {
                 unsigned i=(j-WARM)/SPACING;
                 rpc_write32(MIRROR+offset+4*i,i+1==words ? 0xe1a0f00c : 0xe2811002);
             }
             unsigned long long prior=steps;
-            if (arm_exec()!=200 || steps!=prior+200 || arm.mode!=mode || arm.event)
+            if (arm_exec()!=200 || steps!=prior+200 || arm.mode!=mode || arm.event ||
+                (arm.reg[15]&3u)!=low)
                 fatal("Snapshot boundary mode=%u words=%u slice=%u\n",mode,words,j);
             struct link_result now={.cpu=arm,.pc=current,.op=last_op,.priv=memmode};
             if (!fast) truth[j]=now;

@@ -41,8 +41,19 @@ static inline uint64_t rpc_arm_tick(void)
 {
     // Use the syscall's own layout, independent of libc's time_t.
     struct { int32_t sec; uint32_t ns; } t;
-    if (syscall(SYS_clock_gettime,CLOCK_MONOTONIC,&t) ||
-        t.sec<0 || t.ns>=1000000000u) return UINT64_MAX;
+#if defined(__GNUC__) && !defined(__thumb__)
+    // Linux ARM EABI. Supply only the two actual arguments, skipping
+    // syscall()'s variadic register shuffle and errno translation. r7
+    // may be a frame pointer in Thumb builds, which keep the wrapper.
+    register long status __asm__("r0")=CLOCK_MONOTONIC;
+    register void *buf __asm__("r1")=&t;
+    register long nr __asm__("r7")=SYS_clock_gettime;
+    __asm__ volatile("svc #0" : "+r"(status), "=m"(t)
+                     : "r"(buf), "r"(nr) : "cc", "memory");
+#else
+    long status=syscall(SYS_clock_gettime,CLOCK_MONOTONIC,&t);
+#endif
+    if (status || t.sec<0 || t.ns>=1000000000u) return UINT64_MAX;
     return rpc_tick32((uint32_t)t.sec,t.ns);
 }
 #endif
@@ -61,21 +72,50 @@ static unsigned long long rpc_now(void)
     return rpc_libc_tick();
 }
 
+// Keep the total of 6,144 timed reads. Shorter pairs reduce sensitivity
+// to isolated preemptions. Compare medians in ticks before rounding to ns.
+enum { RPC_CLOCK_PAIRS=12, RPC_CLOCK_READS=256 };
+struct rpc_clock_trial {
+    uint32_t ticks[2][RPC_CLOCK_PAIRS];
+    uint64_t ns[2];
+    unsigned wins;
+};
+
+static inline int rpc_clock_choose(struct rpc_clock_trial *trial)
+{
+    trial->wins=0;
+    for (unsigned i=0;i<RPC_CLOCK_PAIRS;++i)
+        trial->wins+=trial->ticks[1][i]<trial->ticks[0][i];
+    uint64_t middle[2];
+    for (unsigned k=0;k<2;k++) {
+        uint32_t *v=trial->ticks[k];
+        for (unsigned i=1;i<RPC_CLOCK_PAIRS;++i) {
+            uint32_t t=v[i];
+            unsigned j=i;
+            while (j && v[j-1]>t) { v[j]=v[j-1]; --j; }
+            v[j]=t;
+        }
+        // Twice the median, so half ticks are retained in the decision.
+        middle[k]=(uint64_t)v[RPC_CLOCK_PAIRS/2-1]+v[RPC_CLOCK_PAIRS/2];
+        trial->ns[k]=(middle[k]*250+RPC_CLOCK_READS/2)/RPC_CLOCK_READS;
+    }
+    return trial->wins>=8 && middle[1] && middle[1]*20<=middle[0]*19;
+}
+
 #ifdef RPC_ARM_MONOTONIC
 // Bracket each batch with the existing reference. Disqualify the direct
 // path on any failed read, backwards step or inconsistent clock domain.
-enum { RPC_CLOCK_READS=512 };
-static uint64_t rpc_clock_cost(int direct)
+static uint32_t rpc_clock_cost(int direct)
 {
     uint64_t start=rpc_libc_tick(), last=start;
     for (unsigned i=0;i<RPC_CLOCK_READS;++i) {
         uint64_t t=direct ? rpc_arm_tick() : rpc_libc_tick();
-        if (t==UINT64_MAX || t<last) return UINT64_MAX;
+        if (t==UINT64_MAX || t<last) return 0;
         last=t;
     }
     uint64_t end=rpc_libc_tick();
-    if (end<last) return UINT64_MAX;
-    return (end-start)*500/RPC_CLOCK_READS;
+    if (end<last || end-start>UINT32_MAX) return 0;
+    return (uint32_t)(end-start);
 }
 #endif
 
@@ -88,27 +128,21 @@ static void rpc_clock_select(void)
         puts("Host clock MONOTONIC path=libc forced=1");
         return;
     }
-    uint64_t best[2]={UINT64_MAX,UINT64_MAX};
-    unsigned wins=0;
-    for (unsigned round=0;round<6;++round) {
-        uint64_t ns[2];
+    struct rpc_clock_trial trial;
+    for (unsigned round=0;round<RPC_CLOCK_PAIRS;++round) {
         for (unsigned i=0;i<2;++i) {
             unsigned k=(round&1)^i;
-            ns[k]=rpc_clock_cost(k);
-            if (ns[k]==UINT64_MAX) {
+            trial.ticks[k][round]=rpc_clock_cost(k);
+            if (!trial.ticks[k][round]) {
                 puts("Host clock MONOTONIC path=libc direct=unavailable");
                 return;
             }
-            if (ns[k]<best[k]) best[k]=ns[k];
         }
-        wins+=ns[1]<ns[0];
     }
-    // Require at least 5% improvement in the best pair of timings and
-    // a consistent lead. A preemption in one run cannot decide the race.
-    rpc_direct_clock=wins>=5 && best[1] && best[1]*20<=best[0]*19;
-    printf("Host clock MONOTONIC path=%s libc_ns=%llu arm_ns=%llu wins=%u/6\n",
-           rpc_direct_clock ? "arm" : "libc",(unsigned long long)best[0],
-           (unsigned long long)best[1],wins);
+    rpc_direct_clock=rpc_clock_choose(&trial);
+    printf("Host clock MONOTONIC path=%s libc_ns=%llu arm_ns=%llu wins=%u/%u stat=median\n",
+           rpc_direct_clock ? "arm" : "libc",(unsigned long long)trial.ns[0],
+           (unsigned long long)trial.ns[1],trial.wins,RPC_CLOCK_PAIRS);
 #endif
 }
 
