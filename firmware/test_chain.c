@@ -62,6 +62,63 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
 #endif
 }
 
+// A and B share a fetch grant. B and C have the same offset in adjacent
+// grants, so their keys differ by exactly 1024. MRS at C defers translation.
+// Guest stores through a second VA first make C translatable, then rewrite
+// the hot target without changing its PC, its incoming link or its mapping.
+static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar)
+{
+    const uint32_t a=START_B+offset, b=a+64, c=b+1024;
+    const uint32_t alias=OTHER_B+offset, target=alias+(c-a);
+    const uint32_t entry[]={
+        0xe2800001, // ADD r0,r0,#1
+        0xe3500c01, // CMP r0,#256
+        0x058b8000, // STREQ r8,[r11]
+        0xe3500b02, // CMP r0,#2048
+        0x058b9000, // STREQ r9,[r11]
+        0xe1a0f00a  // MOV pc,r10
+    };
+    for (unsigned i=0;i<sizeof entry/sizeof entry[0];++i) rpc_write32(alias+4*i,entry[i]);
+    rpc_write32(alias+64,0xe2811001); // ADD r1,r1,#1
+    rpc_write32(alias+68,0xe1a0f00c); // MOV pc,r12
+    rpc_write32(target,0xe10f3000);   // MRS r3,CPSR
+    rpc_write32(target+4,0xe2822001); // ADD r2,r2,#1
+    rpc_write32(target+8,0xe1a0f007); // MOV pc,r7
+    arm_reset(CPUModel_SA110);
+    updatemode(mode);
+    for (unsigned i=0;i<15;++i) arm.reg[i]=0;
+    arm.reg[7]=a;
+    arm.reg[8]=0xe2833001; // ADD r3,r3,#1
+    arm.reg[9]=0xe2833007; // ADD r3,r3,#7
+    arm.reg[10]=b;
+    arm.reg[11]=target;
+    arm.reg[12]=c;
+    arm.reg[15]=a+8;
+    arm.reg[cpsr]|=(mode&16 ? 0xc0 : 0x0c000000) | mode;
+    rpc_batch.reference=scalar;
+    unsigned links=rpc_batch.chains;
+    for (unsigned j=0;j<128;++j) {
+        unsigned long long before=steps;
+        if (arm_exec()!=200 || steps!=before+200 || arm.mode!=mode || arm.event)
+            fatal("Adjacent chain boundary mode=%x window=%u\n",mode,j);
+        struct chain_state now={.pc=current,.op=last_op,.store=rpc_read32(target)};
+        memcpy(now.regs,arm.reg,sizeof now.regs);
+        if (scalar) baseline[j]=now;
+        else if (memcmp(&now,baseline+j,sizeof now))
+            fatal("Adjacent chain mismatch mode=%x window=%u pc=%08x op=%08x\n",
+                  mode,j,current,last_op);
+        // Between both writes all three indirect successors should link.
+        if (j==31) links=rpc_batch.chains;
+        if (j==95 && scalar && rpc_batch.chains!=links) fatal("Scalar followed adjacent link\n");
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+        if (j==95 && !scalar && rpc_batch.chains-links<2500)
+            fatal("Deferred target did not rejoin chain mode=%x links=%u\n",mode,rpc_batch.chains-links);
+#endif
+    }
+    if (arm.reg[2]!=128*200/11 || rpc_read32(target)!=arm.reg[9])
+        fatal("Adjacent chain did not complete both rewrites\n");
+}
+
 int main(void)
 {
     const uint32_t a[]={
@@ -160,6 +217,11 @@ int main(void)
 #endif
     printf("PASS: %u paired dispatch windows, alternating and four-way successors, late guards, alias and ROM remaps, chains=%u quiet=%u\n",
            16*WINDOWS,rpc_batch.chains,rpc_batch.quiet);
+    for (unsigned i=0;i<4;++i) {
+        adjacent_trial(modes[i],0x10000+i*0x2000,1);
+        adjacent_trial(modes[i],0x10000+i*0x2000,0);
+    }
+    puts("PASS: 512 paired windows, same and adjacent grants, deferred MRS and hot target rewrites");
     free(image); free(main_ram); free(video);
     return 0;
 }

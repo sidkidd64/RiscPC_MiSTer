@@ -711,6 +711,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
+    unsigned defer0=0, tail0=0, cold0=0, miss0=0, empty0=0;
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
@@ -809,6 +810,13 @@ static int hdmi_run(int simulate, int chart)
                        rpc_batch.links-prior_links,
                        rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet,
                        rpc_batch.watches-watched0,rpc_batch.unwatch-revoked0,rpc_batch.masked-masked0);
+            if (rpc_batch.blocks) {
+                printf("JIT exits deferred=%u budget=%u cold=%u fetch=%u empty_guard=%u\n",
+                       rpc_batch.deferred-defer0, rpc_batch.tails-tail0, rpc_batch.cold-cold0,
+                       rpc_batch.fetch_misses-miss0, rpc_batch.empty_guards-empty0);
+                defer0=rpc_batch.deferred; tail0=rpc_batch.tails; cold0=rpc_batch.cold;
+                miss0=rpc_batch.fetch_misses; empty0=rpc_batch.empty_guards;
+            }
             printf("Guest interval FPA_traps=%u VRAM_STM=%u SWI=%u\n",
                    fpa_traps-fpa0,vram_batches-stm0,swi_entries-swi0);
             fpa0=fpa_traps; stm0=vram_batches; swi0=swi_entries;

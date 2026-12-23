@@ -20,7 +20,7 @@
 // including its back edge. Published bodies still pay only for used cells.
 enum { J_SETS=4096, J_WAYS=4, J_SLOTS=J_SETS*J_WAYS,
        J_BODY=320, J_MAX=24, J_WORDS=J_BODY+2*J_MAX, J_HEAT=8,
-       J_TRACE=0x8000, J_UNIT=128, J_PER_PAGE=4096/J_UNIT, J_PAGES=2048 };
+       J_TRACE=0x8000, J_UNIT=64, J_PER_PAGE=4096/J_UNIT, J_PAGES=1024 };
 struct j_block {
     uint32_t key;
     const uint32_t *trusted; // exact 1 KiB backing base, NULL for snapshots
@@ -38,8 +38,8 @@ static struct j_block j_cache[J_SLOTS] __attribute__((aligned(64)));
 static uint32_t j_snapshot[J_SLOTS][J_MAX];
 static struct rpc_watch j_watch[J_SLOTS];
 static uint8_t j_hand[J_SETS];
-// Pack neighbouring publications together instead of hashing every small
-// block onto a separate 1 KiB stride. A recycled page revokes all *current*
+// Two short bodies can share what used to be a 128-byte cell. Keep a
+// 16-bit index and 4 KiB publication pages. A recycled page revokes all *current*
 // owners before reuse. An old ownership record cannot evict a newer copy
 // on a different page. No page is writable during guest execution.
 static uint32_t *j_pool;
@@ -105,9 +105,16 @@ static inline void j_store(struct j_emit *e, unsigned reg, unsigned src)
 // RPCEmu increments R15 again when it retires the guest instruction.
 static void j_pc(struct j_emit *e)
 {
+    if (e->psr==5) {
+        // Full-width PC has no embedded status. Retire the other +4 at
+        // the caller, including at the last two words of the address space.
+        je(e,0xe2884004); // ADD r4,r8,#4
+        je(e,0xe3c44003); // BIC r4,r4,#3
+        return;
+    }
     je(e,0xe2888004); // ADD r8,r8,#4
     je(e,0xe1a08128); // LSR r8,r8,#2
-    je(e,0xe7c04118 | ((e->psr==4 ? 25u:31u)<<16)); // BFI r4,r8,#2,#24/30
+    je(e,0xe7d94118); // BFI r4,r8,#2,#24
 }
 // RPCEmu GETADDR(Rn) strips mode and flags from the 26-bit PC.
 // A plain Rm operand (including MOV lr,pc) reads the full guest R15.
@@ -304,14 +311,18 @@ static void j_commit(struct j_emit *e,unsigned replace_pc)
 {
     if (!e->pending) return;
     for (unsigned h=6;h<=9;++h) j_spill(e,h);
+    unsigned source=4;
     if (e->flags) {
         // If the predicate failed, APSR still holds the incoming flags.
         je(e,0xe10fc000);              // MRS r12,APSR
         je(e,0xe7dbc010 | e->psr);     // BFI r12,psr,#0,#28
-        je(e,0xe1a0000c | (e->psr<<12));
+        if (e->psr==4 && !replace_pc) source=12;
+        else je(e,0xe1a0000c | (e->psr<<12));
         e->flags=0;
     }
-    if (!replace_pc) je(e,0xe2844000 | e->pending); // one ADD for the whole run
+    // USR26 holds flags in R15. Retire from the merged value directly.
+    // In a 32-bit mode R15 and CPSR are independent.
+    if (!replace_pc) je(e,0xe2804000 | (source<<16) | e->pending);
     e->forwarded=e->owner[8];
     memset(e->owner,0,sizeof e->owner);
     e->pending=0;
@@ -911,8 +922,9 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
                offsetof(struct j_block,link)==8 && offsetof(struct j_block,cell)==10 &&
                offsetof(struct j_block,count)==12 && offsetof(struct j_block,fetch)==13 &&
                offsetof(struct j_block,other)==14 &&
-               J_UNIT==128 && J_MAX==24 && J_SETS==4096 && J_WAYS==4 &&
-               J_TRACE==0x8000 && J_PAGES<=2048,
+               J_UNIT==64 && J_MAX==24 && J_SETS==4096 && J_WAYS==4 &&
+               J_TRACE==0x8000 && J_PAGES<=1024 &&
+               offsetof(struct j_block,heat)==14,
                "A32 linked block layout");
 
 static __attribute__((naked,noipa)) uint64_t j_chain(
@@ -940,7 +952,7 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "mov r10,r9\n"
         "1:\n"
         "add r11,r11,#256\n"
-        "add r8,r8,r12,lsl #7\n"
+        "add r8,r8,r12,lsl #6\n"
         "blx r8\n"
         "cmp r12,#128\n"
         "bhs 6f\n"
@@ -958,8 +970,19 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "cmp r6,r7\n"
         "bne 5f\n"
         "9:\n"
-        // All hints and set matches rejoin here. Compare the full fetch
-        // tag and exact backing together, even across a 1 KiB boundary.
+        // r1 is the live, checked backing of r10. A native body cannot
+        // change permissions, mappings or code. A full destination key
+        // match, identical trusted backing AND same VA quarter suffice.
+        // All aliases, revoked watches and snapshots use the full check.
+        "tst lr,#255\n"
+        "beq 21f\n"
+        "cmp r8,r1\n"
+        "bne 20f\n"
+        "ldr r10,[r10]\n"
+        "eor r10,r10,r6\n"
+        "lsrs r10,r10,#10\n"
+        "beq 11f\n"
+        "20:\n"
         "ubfx r10,lr,#8,#8\n"
         "sub r7,r2,#2048\n"
         "bfi r6,r3,#0,#10\n"
@@ -973,11 +996,8 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "uxtb r6,lr\n"
         "uxtb r7,r11\n"
         "ldr r8,[sp,#56]\n"
-        "cmp r6,#1\n"
-        "cmphs r7,r6\n"
+        "cmp r7,r6\n"
         "bhs 4b\n"
-        "cmp r6,#0\n"
-        "beq 8f\n"
         "ldmia sp,{r10,r11,r12}\n"
         "orr r12,r12,#256\n"       // valid hot successor would exceed budget
         "b 15f\n"
@@ -1042,8 +1062,7 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "bne 8f\n"
         "uxtb r8,lr\n"
         "uxtb lr,r11\n"
-        "cmp r8,#1\n"
-        "cmphs lr,r8\n"
+        "cmp lr,r8\n"
         "blo 8f\n"
         "ldr r6,[sp,#52]\n"
         "ubfx r7,r7,#2,#8\n"
@@ -1075,6 +1094,21 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "ldr r12,[r9,#8]\n"
         "ldr r8,[sp,#56]\n"
         "b 4b\n"
+        // A matched, unpublished descriptor would just decrement heat in
+        // the C loop and return to the decoder. Do it here. Let C compile
+        // at heat==1 and keep the last retired PC intact on a short tail.
+        "21:\n"
+        "uxtb r6,r11\n"
+        "cmp r6,#2\n"
+        "blo 8f\n"
+        "ldrb r7,[r9,#14]\n"
+        "cmp r7,#1\n"
+        "bls 8f\n"
+        "sub r7,r7,#1\n"
+        "strb r7,[r9,#14]\n"
+        "ldmia sp,{r10,r11,r12}\n"
+        "orr r12,r12,#512\n"
+        "b 15f\n"
         "8:\n"
         "ldmia sp,{r10,r11,r12}\n"
         "b 15f\n"
@@ -1147,9 +1181,10 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
     struct j_block *b=j_lookup(pc|2|psr_bit,pc);
     for (;;) {
         unsigned n=b->count;
-        if (!n && --b->heat) break;
+        if (!n && --b->heat) { ++rpc_batch.cold; break; }
         struct mapping *m=mappings[0]+b->fetch;
         if (m->tag!=((pc&~1023u)|suffix)) {
+            ++rpc_batch.fetch_misses;
             if (!n) b->heat=1;
             break;
         }
@@ -1196,10 +1231,15 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
             }
             cycle+=done;
         }
-        if (ret&128) { ++rpc_batch.guards; break; }
-        // Bit 8 means the exact, trusted successor is too long. Replay
-        // the tail in rpc_execute without a second C lookup of that block.
-        if ((ret&256) || rpc_batch.boundary-cycle<2) break;
+        if (ret&128) {
+            ++rpc_batch.guards;
+            rpc_batch.empty_guards+=!done;
+            break;
+        }
+        // Bits 8 and 9 avoid repeating the same successor lookup in C.
+        if (ret&512) { ++rpc_batch.deferred; break; }
+        if (ret&256) { ++rpc_batch.tails; break; }
+        if (rpc_batch.boundary-cycle<2) break;
         pc=(arm.reg[15]-8)&mask;
         // Last 1 KiB stays scalar to exclude a mid-block carry into I/F.
         // On carry from an indirect branch retirement, R15's address
