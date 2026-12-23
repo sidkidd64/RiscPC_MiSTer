@@ -1276,12 +1276,13 @@ static inline struct j_block *j_lookup(uint32_t key,uint32_t pc)
     return b;
 }
 
-// Low return register: completed budget. High register: a live opcode
-// at a known decoder tail, or zero. This hint never survives an intervening
-// guest operation, a device boundary or a mode/permission change.
+// Low return register: completed budget. High register: only a live,
+// unconditional SWI or unshifted MOVS pc,Rm. A nonzero high register
+// obliges rpc_burst to retire that instruction before returning. Full
+// slices and pending interrupts always publish the final native PC here.
 static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
 {
-    unsigned start=cycle, lastpc=0, last=0, next_op=0;
+    unsigned start=cycle, lastpc=0, last=0;
     unsigned psr_bit=cpsr==15, suffix=rpc_tag(0);
     // RPCEmu permits MRC into R15 to change its low bits without a
     // bank change. Keep that unusual 26-bit state in the interpreter.
@@ -1338,6 +1339,25 @@ static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
             src=mappings[0][b->fetch].base+((pc>>2)&255);
             n=b->count;
         }
+        if (ret&64) {
+            ++rpc_batch.handoffs;
+            // Direct handlers record their own PC/opcode before any
+            // observable effects. Skip reconstructing the previous word,
+            // including the trace snapshot lookup, only in those cases.
+            // Fetch the live tail through the same validated AP quarter.
+            if (done<budget && !arm.event) {
+                uint32_t tail=(arm.reg[15]-8)&mask;
+                if ((tail^pc)<1024) {
+                    uint32_t opcode=mappings[0][b->fetch].base[(tail>>2)&255];
+                    if ((opcode>>24)==0xef ||
+                        ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15)) {
+                        cycle+=done;
+                        rpc_batch.translated+=cycle-start;
+                        return cycle | ((uint64_t)opcode<<32);
+                    }
+                }
+            }
+        }
         if (done) {
             // A guard at prefix zero leaves the prior branch as last op.
             unsigned index=(prefix ? prefix : n)-1;
@@ -1350,19 +1370,8 @@ static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
             }
             cycle+=done;
         }
-        if (ret&64) {
-            ++rpc_batch.handoffs;
-            // A native body cannot switch banks or modify its own grant.
-            // Read the next word live, as it is outside the block snapshot.
-            // Never fetch beyond the budget or into another AP quarter.
-            if (cycle<rpc_batch.boundary && !arm.event) {
-                uint32_t tail=(arm.reg[15]-8)&mask;
-                if ((tail^pc)<1024)
-                    next_op=mappings[0][b->fetch].base[(tail>>2)&255];
-            }
-            break;
-        }
         if (ret&128) {
+            if (ret&64) break; // planned exit, no direct handler
             ++rpc_batch.guards;
             rpc_batch.empty_guards+=!done;
             break;
@@ -1395,6 +1404,6 @@ static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
         rpc_instruction(lastpc,last,cycle-1);
         rpc_batch.translated += cycle-start;
     }
-    return cycle | ((uint64_t)next_op<<32);
+    return cycle;
 }
 #endif

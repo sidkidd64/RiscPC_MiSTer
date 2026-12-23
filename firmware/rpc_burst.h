@@ -89,10 +89,9 @@ dispatch:
                     ++rpc_batch.direct_calls;
                     goto guest_call;
                 }
-                if ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15) {
-                    ++rpc_batch.direct_returns;
-                    goto restore_psr;
-                }
+                // rpc_native validated MOVS pc,Rm before handing off.
+                ++rpc_batch.direct_returns;
+                goto restore_psr;
             }
             lastpc = rpc_batch.fetch_pc;
             last = rpc_batch.fetch_op;
