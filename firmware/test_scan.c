@@ -490,6 +490,7 @@ static void detach(void)
 // unsigned native counter wrap during the replacement interval.
 static void measure(void)
 {
+    unsetenv("RISCPC_PROFILE");
     struct rpc_window w={0};
     struct hdmi_port p={.width=640,.height=480,.bpp=8,.acknowledgements=10};
     wimp_init=wimp_idle=1;
@@ -499,9 +500,13 @@ static void measure(void)
     rpc_realtime=1;
     rpc_measure(&w,&p,1000);
     assert(w.ms==1000);
+    // Interrupt the unscored sampling phase. Discard its partial interval
+    // and begin a complete, unprofiled 30 s window on VGA re-entry.
+    rpc_measure(&w,&p,16000);
+    assert(w.phase==1 && probe_running);
     p.bpp=4;
     rpc_measure(&w,&p,30999);
-    assert(!w.ms);
+    assert(!w.ms && w.phase==2 && !probe_running && !rpc_probe.active);
     p.bpp=8;
     rpc_batch.translated=UINT32_MAX-10;
     rpc_measure(&w,&p,32000);

@@ -12,6 +12,9 @@ _Static_assert(__atomic_always_lock_free(sizeof(unsigned),0), "signal-safe count
 #define PROBE_READ(v) __atomic_load_n(&(v),__ATOMIC_RELAXED)
 #define PROBE_WRITE(v,n) __atomic_store_n(&(v),(n),__ATOMIC_RELAXED)
 
+// The measured functions use 'used' as well as a named section. Even
+// standalone video tests which never run the CPU may retain the signal
+// handler under LTO. Their linker must still see these section bounds.
 // Linker-defined bounds include only the out-of-line functions. Calls
 // into support code count as cpu_other, or host outside arm_exec.
 #define PROBE_RANGE(key) \

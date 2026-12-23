@@ -17,7 +17,7 @@ static struct rpc_uop rpc_ops[RPC_GRANTS][256];
 static uint32_t shift3(uint32_t);
 static inline uint32_t shift4(uint32_t);
 
-static __attribute__((noinline,noclone,hot,section("rpc_decode"))) unsigned rpc_burst(unsigned cycle)
+static __attribute__((noinline,noclone,hot,used,section("rpc_decode"))) unsigned rpc_burst(unsigned cycle)
 {
     const unsigned limit = rpc_batch.boundary, start = cycle;
     uint32_t mask = arm.r15_mask;

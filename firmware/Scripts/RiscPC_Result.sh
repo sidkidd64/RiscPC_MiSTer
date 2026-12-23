@@ -1,9 +1,19 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.56. Read the current log without launching a core.
+# RiscPC v0.0.60. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
+    BEGIN {
+        label["jit_grant"]="JIT-Speicherpruefungen"
+        label["jit_body"]="Uebriger JIT-Code"
+        label["chain"]="Blockverkettung"
+        label["dispatch"]="JIT-Ein-/Ausstieg"
+        label["decoded"]="Dekodierte Befehle"
+        label["compile"]="Blockuebersetzung"
+        label["cpu_other"]="Sonstige CPU-Arbeit"
+        label["host"]="Ausserhalb der CPU"
+    }
     /^RiscPC v[0-9.]+[a-z]? .*RPCEmu / {
         model = $2 " " $5
         for (i=6; i<=NF; i++)
@@ -11,6 +21,36 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         line = mean = quiet = older = ""
         found = total = elapsed = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
+        profile = ""
+        samples = 0
+    }
+    /^CPU profile ms=/ {
+        samples = 0
+        profile = "Kein ruhiges CPU-Profil."
+        if (NF==8 && $3~/^ms=[0-9]+$/ && substr($3,4)+0>=20000 &&
+            $4~/^samples=[0-9]+$/ && $5=="polls=0" && $6=="input=0" &&
+            $7=="complete=1" && $8=="quiet=1") samples=substr($4,9)+0
+    }
+    /^CPU samples / && samples>=100 {
+        sum = 0
+        first = second = ""
+        valid = (NF==10)
+        for (k in label) hits[k] = -1
+        for (i=3; i<=NF; i++) {
+            if (split($i,pair,"=")!=2 || !(pair[1] in label) ||
+                pair[2]!~/^[0-9]+$/ || hits[pair[1]]!=-1) { valid=0; break }
+            k=pair[1]
+            hits[k]=pair[2]+0
+            sum+=hits[k]
+            if (!first || hits[k]>hits[first]) { second=first; first=k }
+            else if (!second || hits[k]>hits[second]) second=k
+        }
+        if (valid && sum==samples) {
+            profile=sprintf("CPU-Profil (%d Stichproben)\n%s %.1f%%",
+                            sum,label[first],100*hits[first]/sum)
+            if (hits[second]) profile=profile sprintf("\n%s %.1f%%",label[second],100*hits[second]/sum)
+        } else profile="CPU-Profil unvollstaendig."
+        samples=0
     }
     /^Desktop window / {
         polls = mips = native = fps = input = ms = steps = screen = ""
@@ -63,6 +103,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             print "3 ruhige Fenster im Mittel " mean
             print "Desktop-Ziel  " goal
         } else print "Noch keine 3 ruhigen Fenster in Folge."
+        if (profile) print profile
         if (line) {print "Letztes volles 30s-Fenster"; print line}
         else print "Noch keine 30s-Messung."
         if (quiet) {

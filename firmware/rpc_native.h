@@ -887,7 +887,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
     return end;
 }
 
-static __attribute__((noinline,cold,section("rpc_build"))) void j_compile(struct j_block *block,
+static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
 {
     struct j_emit e;
@@ -1134,7 +1134,7 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
                offsetof(struct j_block,heat)==14,
                "A32 linked block layout");
 
-static __attribute__((naked,noipa,section("rpc_links"))) uint64_t j_chain(
+static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
     uint32_t *regs, const uint32_t *fetch, struct mapping *rw, unsigned tag,
     unsigned state, struct j_block *cache, const uint32_t *pool,
     const uint32_t *snapshot, unsigned keymask, unsigned bias)
@@ -1396,7 +1396,7 @@ static inline __attribute__((always_inline)) struct j_block *j_lookup(
 // unconditional SWI, status update or MOVS pc,Rm. A nonzero high register
 // obliges rpc_burst to retire that instruction before returning. Full
 // slices and pending interrupts always publish the final native PC here.
-static __attribute__((noinline,hot,section("rpc_dispatch"))) uint64_t rpc_native(unsigned cycle)
+static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_native(unsigned cycle)
 {
     unsigned start=cycle, lastpc=0, last=0;
     unsigned psr_bit=cpsr==15, suffix=rpc_tag(0);

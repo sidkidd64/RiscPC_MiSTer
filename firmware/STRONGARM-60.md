@@ -19,7 +19,8 @@ FPGA-Design bleiben gleich. ROMs und Festplatten sind nicht enthalten.
    ohne Tastatur oder Maus stehen lassen. Die Uhr läuft ab aktiver Wimp-
    Ausgabe mit Bestätigungen vom FPGA.
 4. Über RISC OS herunterfahren und im OSD **Stop desktop** wählen. Dann
-   **Scripts → RiscPC_Result** lesen. Das Protokoll liegt in
+   **Scripts → RiscPC_Result** aufrufen. Bei einem ruhigen Profil zeigt
+   das Skript die beiden größten Zeitanteile. Das Protokoll liegt in
    `games/RiscPC/RiscPC.log`. Vor dem nächsten Start sichern.
 5. Für die Rückkehr zur v0.0.59 den Starter beenden wie in Schritt 1 und
    die drei gesicherten Dateien zurückkopieren.

@@ -305,6 +305,18 @@ def exercise(src, root):
         log.write_text(header+2*idle+gap+idle)
         assert 'im Mittel' not in action('Result')
     print('PASS: three-window target uses exact counts, survives shutdown, resets across sessions')
+    profile = ("CPU profile ms=20000 samples=1000 polls=0 input=0 complete=1 quiet=1\n"
+               "CPU samples jit_grant=195 jit_body=300 chain=470 dispatch=20 decoded=15 compile=0 cpu_other=0 host=0\n")
+    log.write_text(header + profile + 3*idle)
+    report=action('Result')
+    assert "CPU-Profil (1000 Stichproben)\nBlockverkettung 47.0%\nUebriger JIT-Code 30.0%" in report
+    assert "im Mittel 15.000 MIPS" in report
+    for bad in (profile.replace('chain=470','chain=469'), profile.replace('input=0','input=2'),
+                profile.replace('quiet=1','quiet=0'), profile.replace('ms=20000','ms=19999'),
+                profile.replace('host=0','compile=0'),profile[:-5],profile+header):
+        log.write_text(header + bad + 3*idle)
+        assert 'Stichproben' not in action('Result')
+    print('PASS: top two CPU sample groups, rejected interrupted or inconsistent profiles')
     log.unlink()
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
