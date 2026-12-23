@@ -616,6 +616,16 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
                 je(e,0xe8ac0300); // STMIA r12!,{r8,r9}
             }
         }
+        // The last two POP words can share a host load even when the
+        // final register is PC. Once the span has passed all guards, r6
+        // is free unless it still carries a decrement-before writeback.
+        if (s && (list&0x8000) && (list&0x7fff) && (!update || keep)) {
+            je(e,0xe89c0140); // LDMIA r12,{r6,r8}
+            j_store(e,__builtin_ctz(list),6);
+            j_pc(e);
+            end=1;
+            list=0;
+        }
         unsigned off=0;
         while (list) {
             unsigned reg=__builtin_ctz(list);
@@ -798,6 +808,22 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
         // the complete pipelined PC including the 26-bit status.
         if (opcode==0xe1a0e00f) {
             j_store(&e,14,4);
+            // MOV lr,pc followed by an unconditional MOV pc,Rm. Keep
+            // the entire link value. The return overwrites the address,
+            // so the intermediate increment is dead away from a wrap.
+            // Admit only a straight-line pair with room for both words.
+            if (offset<253 && n+1<J_MAX && !(e.targets&(1u<<(n+1))) &&
+                (base[offset+1]&0xfffffff0)==0xe1a0f000 && (base[offset+1]&15)!=15) {
+                unsigned rm=base[offset+1]&15;
+                e.starts[n+1]=e.at;
+                e.path[n+1]=cursor+4;
+                if (rm==14) je(&e,0xe1a08004); // MOV r8,r4
+                else if (e.forwarded!=rm+1) j_load(&e,8,rm);
+                j_pc(&e);
+                je(&e,0xe2844004);
+                n+=2;
+                break;
+            }
             je(&e,0xe2844004);
             if (e.forwarded==15) e.forwarded=0;
             ++n;
@@ -971,19 +997,8 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "cmp r6,r7\n"
         "bne 5f\n"
         "9:\n"
-        // r1 is the live, checked backing of r10. A native body cannot
-        // change permissions, mappings or code. A full destination key
-        // match, identical trusted backing AND same VA quarter suffice.
-        // All aliases, revoked watches and snapshots use the full check.
-        "tst lr,#255\n"
-        "beq 21f\n"
-        "cmp r8,r1\n"
-        "bne 20f\n"
-        "ldr r10,[r10]\n"
-        "eor r10,r10,r6\n"
-        "lsrs r10,r10,#10\n"
-        "beq 11f\n"
-        "20:\n"
+        // A normal hit needs just the full tag and backing check.
+        // Reuse the current 1 KiB grant only on a tag miss (label 2).
         "ubfx r10,lr,#8,#8\n"
         "sub r7,r2,#2048\n"
         "bfi r6,r3,#0,#10\n"
@@ -997,8 +1012,11 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "uxtb r6,lr\n"
         "uxtb r7,r11\n"
         "ldr r8,[sp,#56]\n"
-        "cmp r7,r6\n"
+        "cmp r6,#1\n"
+        "cmphs r7,r6\n"
         "bhs 4b\n"
+        "cmp r6,#0\n"
+        "beq 21f\n"
         "ldmia sp,{r10,r11,r12}\n"
         "orr r12,r12,#256\n"       // valid hot successor would exceed budget
         "b 15f\n"
@@ -1041,6 +1059,9 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "ldmia r9,{r6,r8,r12,lr}\n"
         "b 9b\n"
         "2:\n"
+        // Reject unpublished entries before either grant fallback.
+        "tst lr,#255\n"
+        "beq 21f\n"
         // A tag miss can only reuse the live grant on the very same
         // VA page. A different trusted backing must always exit.
         "cmp r7,r6\n"

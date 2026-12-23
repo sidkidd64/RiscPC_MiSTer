@@ -107,8 +107,12 @@ jobs:
           done
           sed -e "s|/tmp/|$root/tmp/|g" -e "s|/media/fat|$root|g" -e 's/^sleep 20$/true/' \
             dist/SD/Scripts/RiscPC_Speed58.sh > "$root/Speed58.sh"
-          sh "$root/Speed58.sh"
-          cat "$root/games/RiscPC/Speed58.log"
+          # Repeat with fresh processes to see variation on the runner.
+          # The comparison is diagnostic only. Speed on the board is separate.
+          for repeat in 1 2 3; do
+            sh "$root/Speed58.sh" > "$root/summary"
+            cat "$root/games/RiscPC/Speed58.log"
+          done
           cd dist
           find SD source -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4

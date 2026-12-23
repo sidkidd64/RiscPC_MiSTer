@@ -66,7 +66,7 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
 // grants, so their keys differ by exactly 1024. MRS at C defers translation.
 // Guest stores through a second VA first make C translatable, then rewrite
 // the hot target without changing its PC, its incoming link or its mapping.
-static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar)
+static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar, unsigned call)
 {
     const uint32_t a=START_B+offset, b=a+64, c=b+1024;
     const uint32_t alias=OTHER_B+offset, target=alias+(c-a);
@@ -81,12 +81,20 @@ static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar)
     for (unsigned i=0;i<sizeof entry/sizeof entry[0];++i) rpc_write32(alias+4*i,entry[i]);
     rpc_write32(alias+64,0xe2811001); // ADD r1,r1,#1
     rpc_write32(alias+68,0xe1a0f00c); // MOV pc,r12
+    if (call) {
+        rpc_write32(alias+20,0xe1a0e00f); // MOV lr,pc
+        rpc_write32(alias+24,0xe1a0f00a); // MOV pc,r10
+        rpc_write32(alias+68,0xe8948020); // LDMIA r4,{r5,pc}
+        rpc_write32(alias+128,0x76543210);
+        rpc_write32(alias+132,c|3u);
+    }
     rpc_write32(target,0xe10f3000);   // MRS r3,CPSR
     rpc_write32(target+4,0xe2822001); // ADD r2,r2,#1
     rpc_write32(target+8,0xe1a0f007); // MOV pc,r7
     arm_reset(CPUModel_SA110);
     updatemode(mode);
     for (unsigned i=0;i<15;++i) arm.reg[i]=0;
+    arm.reg[4]=a+128;
     arm.reg[7]=a;
     arm.reg[8]=0xe2833001; // ADD r3,r3,#1
     arm.reg[9]=0xe2833007; // ADD r3,r3,#7
@@ -119,7 +127,8 @@ static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar)
             fatal("Deferred target did not rejoin chain mode=%x links=%u\n",mode,rpc_batch.chains-links);
 #endif
     }
-    if (arm.reg[2]!=128*200/11 || rpc_read32(target)!=arm.reg[9])
+    if (arm.reg[2]!=128*200/(11+call) || rpc_read32(target)!=arm.reg[9] ||
+        (call && (arm.reg[5]!=0x76543210 || (arm.reg[14]&arm.r15_mask)!=a+28)))
         fatal("Adjacent chain did not complete both rewrites\n");
 }
 
@@ -221,11 +230,13 @@ int main(void)
 #endif
     printf("PASS: %u paired dispatch windows, alternating and four-way successors, late guards, alias and ROM remaps, chains=%u quiet=%u\n",
            16*WINDOWS,rpc_batch.chains,rpc_batch.quiet);
-    for (unsigned i=0;i<4;++i) {
-        adjacent_trial(modes[i],0x10000+i*0x2000,1);
-        adjacent_trial(modes[i],0x10000+i*0x2000,0);
-    }
-    puts("PASS: 512 paired windows, same and adjacent grants, deferred MRS and hot target rewrites");
+    for (unsigned call=0;call<2;++call)
+        for (unsigned i=0;i<4;++i) {
+            unsigned offset=0x10000+i*0x2000+call*0x10000;
+            adjacent_trial(modes[i],offset,1,call);
+            adjacent_trial(modes[i],offset,0,call);
+        }
+    puts("PASS: 1024 paired windows, same and adjacent grants, deferred MRS, hot rewrites, indirect calls and pair returns");
     free(image); free(main_ram); free(video);
     return 0;
 }

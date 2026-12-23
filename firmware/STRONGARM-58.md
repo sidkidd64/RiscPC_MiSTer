@@ -44,11 +44,12 @@ das gleiche RISC-OS-Programm mit denselben Daten auf beiden Rechnern.
 
 ## Diagnose
 
-Der native Übersetzer packt kleine ARM-Blöcke in 64-Byte-Einheiten,
-vereinfacht die Aktualisierung von PC und Flags und kann für einen Sprung
-im selben 1-KiB-Bereich die bereits geprüfte Speicherfreigabe wiederverwenden.
-Dazu müssen der Zielschlüssel und der vertrauenswürdige physische Speicher
-übereinstimmen. Andere Ziele durchlaufen die vollständige Prüfung.
+Der native Übersetzer packt kleine ARM-Blöcke in 64-Byte-Einheiten und
+vereinfacht die Aktualisierung von PC und Flags. Bei indirekten Aufrufen
+kann er einen überflüssigen Zwischenschritt überspringen. Beim Rücksprung
+kann er das letzte Register und die Rücksprungadresse zusammen laden.
+Die Prüfungen der Zugriffsrechte, der Speichergrenzen und des Zielcodes
+bleiben aktiv.
 
 Die Zeile `JIT exits` zählt Ereignisse pro Intervall.
 
