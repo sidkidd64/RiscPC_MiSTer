@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.64. Read the current log without launching a core.
+# RiscPC v0.0.65. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -19,6 +19,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         for (i=6; i<=NF; i++)
             if ($i=="RAM" && $(i-1)=="MiB") model=model " " $(i-2) " MiB"
         line = mean = quiet = older = ""
+        ended = reached = 0
         found = total = elapsed = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
         profile = boot = ""
@@ -58,6 +59,8 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         } else profile="CPU-Profil unvollstaendig."
         samples=0
     }
+    /^Desktop series ended / { ended=1 }
+    /^HDMI VIDC20 / && found && ($3!="640x480" || $4!="8bpp") { ended=1 }
     /^Desktop window / {
         polls = mips = native = fps = input = ms = steps = screen = ""
         for (i=3; i<=NF; i++) {
@@ -74,33 +77,27 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (ms ~ /^[0-9]+$/ && ms+0 >= 30000 && steps ~ /^[0-9]+$/ &&
             screen == "640x480/8" && mips ~ /^[0-9]+[.][0-9]+$/ &&
             native ~ /^[0-9]+[.][0-9]+%$/ && fps ~ /^[0-9]+[.][0-9]+$/ && input ~ /^[0-9]+$/) {
-            # Use the actual counts. A sub-threshold rate can round to 15.000.
-            verdict = (steps+0 >= 15000*ms ? "15 MIPS erreicht" : "Unter 15 MIPS")
-            line = "CPU " mips " MIPS\n" verdict "\nNativ " native "\nHDMI ACK/s " fps "\nEingaben " input
-            # The last window often includes the mouse gesture to shut down.
-            # Keep the last two full samples without input in this log.
-            # For a repeatable comparison exclude the busy startup sample.
-            if (input+0 == 0 && polls == "0") {
-                j = found % 3
-                total += steps - instructions[j]
-                elapsed += ms - duration[j]
-                instructions[j] = steps
-                duration[j] = ms
-                found++
-            } else {
-                # Preserve the last completed group across shutdown input.
-                found = total = elapsed = 0
-                for (j=0; j<3; j++) instructions[j] = duration[j] = 0
+            # No single window can establish the desktop goal. Keep the
+            # last complete result from the initial uninterrupted run.
+            line = "CPU " mips " MIPS  Nativ " native "\nHDMI ACK/s " fps "  Eingaben " input
+            if (input+0 == 0) {
+                older = quiet
+                quiet = mips " MIPS"
             }
+            if (ended) next
+            if (input+0 != 0 || polls != "0") { ended=1; next }
+            j = found % 3
+            total += steps - instructions[j]
+            elapsed += ms - duration[j]
+            instructions[j] = steps
+            duration[j] = ms
+            found++
+            if (steps+0 >= 15000*ms) reached++
             if (found >= 3) {
                 mean = sprintf("%.3f MIPS", total / elapsed / 1000)
                 goal = (total >= 15000*elapsed ? "15 MIPS erreicht" : "Unter 15 MIPS")
             }
-            if (input+0 == 0) {
-                older = quiet
-                quiet = mips " MIPS  " verdict
-            }
-        }
+        } else ended=1
     }
     END {
         print "RiscPC 640x480 256 Farben"
@@ -109,12 +106,14 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (mean) {
             print "3 ruhige Fenster im Mittel " mean
             print "Desktop-Ziel  " goal
+            print "Fenster ab 15 MIPS  " reached " von " found
         } else print "Noch keine 3 ruhigen Fenster in Folge."
+        if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
         if (profile) print profile
         if (line) {print "Letztes volles 30s-Fenster"; print line}
         else print "Noch keine 30s-Messung."
         if (quiet) {
-            print "Ohne Eingaben (neueste zuerst)"
+            print "Einzelwerte ohne Eingaben (neueste zuerst)"
             print quiet
             if (older) print older
         }

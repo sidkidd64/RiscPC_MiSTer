@@ -12,6 +12,8 @@
 #define RPC_CONTROL_HANDOFF 1
 #define RPC_TAKEN_SWI 1
 #define RPC_USER_MULTI 1
+#define RPC_GUARDED_RETURN 1
+#define RPC_NATIVE_CONTROL 1
 
 // Only diagnostic metadata, never a source of addresses for execution.
 // One bit per emitted A32 word marks a dynamic data grant check.
@@ -20,6 +22,7 @@ struct rpc_probe_state {
     unsigned active, exit[3][8];
     unsigned remaining[3], chain_sum, dispatch_short, dispatch_sum, rearm_start;
     unsigned partial_start, partial_steps_start;
+    unsigned restore_start, kept_start, read_fill, read_io, read_conflict;
     unsigned loads_start, ldm_start, deferred_start, control_start, conditional_start;
 };
 extern struct rpc_probe_state rpc_probe;
@@ -71,6 +74,8 @@ struct rpc_batch {
     unsigned direct_loads, direct_ldm, direct_deferred, direct_control, conditional_swi;
     unsigned quiet; // live runs crossing the midpoint without device work
     unsigned boot_poll; // proven one-shot IOMD latch/read pair, boot only
+    unsigned restore_guards; // live MOVS/LDM^ sent to direct handlers after a guard
+    unsigned watch_kept; // disjoint stores that kept the page's code watched
 };
 extern struct rpc_batch rpc_batch;
 extern unsigned rpc_boot_repeat(unsigned cycle,const uint32_t *page);
@@ -85,7 +90,21 @@ struct rpc_watch {
     };
     const uint32_t **trusted;
     unsigned retry;
+    // One bit per 32-byte region. covered includes every later node.
+    // Unlinking an interior node can leave extra bits, never missing ones.
+    uint32_t regions, covered, burst;
 };
+static inline uint32_t rpc_watch_bit(uint32_t addr)
+{
+    return 1u<<((addr>>5)&31);
+}
+static inline void rpc_watch_regions(struct rpc_watch *w, uint32_t regions)
+{
+    // Narrow a newly linked node only. Until publication its initial
+    // all-ones mask safely covers a trace under construction.
+    w->regions=regions ? regions : UINT32_MAX;
+    w->covered=w->regions | (w->next ? w->next->covered : 0);
+}
 static inline void rpc_unlink(struct rpc_watch *w)
 {
     w->retry=0;
@@ -112,8 +131,12 @@ static inline void rpc_confirm_linear(struct rpc_watch *w,const uint32_t *base,
     if (!w->retry || w->prev) return;
     if (w->revoked!=base) { w->retry=0; return; }
     if (--w->retry) return;
+    uint32_t regions=w->regions;
     rpc_watch_code(w,base,trusted);
-    if (*trusted) ++rpc_batch.rearmed;
+    if (*trusted) {
+        rpc_watch_regions(w,regions);
+        ++rpc_batch.rearmed;
+    }
 }
 extern const uint32_t *rpc_rom_base;
 extern uint32_t rpc_rom_bytes;

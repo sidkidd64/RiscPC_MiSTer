@@ -275,11 +275,12 @@ def exercise(src, root):
     log.write_text(sample.replace('9.990','12.120') + sample + 'Desktop window ms=40000 steps=12')
     report = action('Result')
     assert '9.990 MIPS' in report and '82.1%' in report and '12.120' not in report
-    assert 'Unter 15 MIPS' in report
+    assert 'Desktop-Ziel' not in report and 'Noch keine 3' in report
     for ms,steps,passed in [(30000,449999999,False), (30000,450000000,True),
                             (30001,450000000,False), (30001,450015000,True)]:
         window=sample.replace('9.990','15.000').replace('30001',str(ms)).replace('299709990',str(steps))
-        log.write_text(window + sample.replace('30001','29999') + sample.replace('299709990','?')
+        measured=window.replace('polls=4 input=7','polls=0 input=0')
+        log.write_text(3*measured + sample.replace('30001','29999') + sample.replace('299709990','?')
                        + sample.replace('640x480/8','320x256/8') + sample[:-6])
         report=action('Result')
         assert '15.000 MIPS' in report and ('15 MIPS erreicht' in report)==passed
@@ -290,9 +291,10 @@ def exercise(src, root):
                    silent.replace('9.990','15.200').replace('299709990','456015200') +
                    sample.replace('9.990','7.040'))
     report=action('Result')
-    assert '8.204' not in report and 'Ohne Eingaben' in report
+    assert '8.204' not in report and 'Einzelwerte ohne Eingaben' in report
     assert report.index('7.040') < report.index('15.200') < report.index('9.990')
-    assert '15.200 MIPS  15 MIPS erreicht' in report and '9.990 MIPS  Unter 15 MIPS' in report
+    assert '15.200 MIPS' in report and '9.990 MIPS' in report
+    assert '15 MIPS erreicht' not in report and 'Desktop-Ziel' not in report
     print('PASS: last two input-free samples survive shutdown activity')
     header='RiscPC v0.0.56 / RPCEmu SA-110 / 128 MiB RAM / 2 MiB VRAM / HDMI\n'
     idle=silent.replace('polls=4','polls=0').replace('9.990','15.000').replace('299709990','450015000')
@@ -321,7 +323,7 @@ def exercise(src, root):
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.64    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.65    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:

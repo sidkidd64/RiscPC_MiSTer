@@ -78,7 +78,7 @@ dispatch:
         if (next != cycle) {
             cycle = next;
             r15 = arm.reg[15];
-            // Native dispatch validates AL or a taken SWI predicate.
+            // Native dispatch validates AL or a taken SWI/return predicate.
             // Other words use the ordinary predicate and decoder path.
             // The direct handlers retire exactly
             // one instruction and use the original exception hooks.
@@ -96,12 +96,12 @@ dispatch:
                     ++rpc_batch.direct_calls;
                     goto guest_call;
                 }
-                if ((opcode&0xfffffff0)==0xe1b0f000) {
+                if ((opcode&0x0ffffff0)==0x01b0f000) {
                     ++rpc_batch.direct_returns;
                     goto restore_psr;
                 }
-                if ((opcode>>25)==0x74) {
-                    // Live AL LDM^ with PC. Read from the current bank
+                if (((opcode>>25)&7)==4) {
+                    // Live, predicate-checked LDM^ with PC. Read from the current bank
                     // before restoring status. rpc_multiple validates the
                     // whole aligned span and never commits a failed load.
                     unsigned bytes=arm_ldm_stm_offset(opcode);

@@ -25,6 +25,9 @@ static void status_trial(unsigned scalar,unsigned mode,unsigned variant)
 #ifdef RPC_STATUS_HANDOFF
     unsigned before=rpc_batch.direct_psr;
 #endif
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE) && defined(RPC_NATIVE_CONTROL)
+    unsigned native=rpc_batch.translated;
+#endif
     for (unsigned i=0;i<SLICES;++i) {
         if (arm_exec()!=200 || arm.event) fatal("Status boundary\n");
         struct status_state s={.cpu=arm,.pc=current,.op=last_op,.priv=memmode,
@@ -38,6 +41,15 @@ static void status_trial(unsigned scalar,unsigned mode,unsigned variant)
     if (arm.reg[0]!=2000 || main_ram[1024]!=0x1234+2000 || arm.mode!=mode)
         fatal("Status loop count r0=%u memory=%u mode=%u\n",arm.reg[0],main_ram[1024],arm.mode);
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE) && defined(RPC_STATUS_HANDOFF)
+#ifdef RPC_NATIVE_CONTROL
+    // Variants 0 and 1 retain the current bank and should stay native.
+    // Variant 2 changes the bank twice a lap and must still hand off.
+    if (!scalar && variant!=2) {
+        if (rpc_batch.direct_psr-before>=1000 || rpc_batch.translated-native<SLICES*180u)
+            fatal("Missing inline MSR writes mode=%u variant=%u native=%u direct=%u\n",
+                  mode,variant,rpc_batch.translated-native,rpc_batch.direct_psr-before);
+    } else
+#endif
     if (!scalar && rpc_batch.direct_psr-before<1000) fatal("Missing direct PSR writes\n");
 #elif defined(RPC_STATUS_HANDOFF)
     (void)before;

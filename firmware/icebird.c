@@ -385,6 +385,8 @@ void rpc_watch_code(struct rpc_watch *w,const uint32_t *base,const uint32_t **tr
     w->trusted=trusted;
     w->prev=head;
     w->next=*head;
+    w->regions=w->covered=UINT32_MAX;
+    w->burst=0;
     if (*head) (*head)->prev=&w->next;
     *head=w;
     *trusted=base;
@@ -465,7 +467,23 @@ static inline void track_store(uint32_t a, uint32_t value, unsigned width)
     // marker costs one extra flush when the page is reused for other data.
     unsigned page = backing_page(a);
     if (a>=RAM && watched[page]) {
-        // A single store revokes trust for every VA in this 1 KiB page.
+        // A byte or a word (rounded down by mapped_word) touches one
+        // 32-byte region. Data alongside code need not disarm the watch.
+        // No direct write grants are restored while it remains armed.
+        struct rpc_watch *head=watched[page];
+        if (!(head->covered & rpc_watch_bit(a)) && !table_used[page]) {
+            // Return streaming data pages to the normal snapshot path
+            // on the eighth store in a slice. completed changes by 200;
+            // the low three bits hold the count. Wrap can only revoke early.
+            uint32_t slice=(uint32_t)rpc_batch.completed & ~7u;
+            if ((head->burst & ~7u)!=slice) head->burst=slice;
+            if ((head->burst & 7)<7) {
+                ++head->burst;
+                ++rpc_batch.watch_kept;
+                return;
+            }
+        }
+        // Revoke every VA on an overlap or a write to a translation table.
         // Keep the exact backing for a single possible retry after a
         // run of matching linear snapshots. Traces have no retry.
         do {
@@ -1985,6 +2003,14 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
     uint32_t tag = rpc_tag(va);
     if ((m->tag & ~RPC_TRACKED) != tag) {
         uint32_t addr = physical(va, kind);
+        // Only during the separate profiling interval. Count misses
+        // reaching the shared memory path, not cached reads or JIT PCs.
+        if (__builtin_expect(rpc_probe.active && kind==1,0)) {
+            if (plain_memory(addr)) {
+                ++rpc_probe.read_fill;
+                if (m->tag&2) ++rpc_probe.read_conflict;
+            } else ++rpc_probe.read_io;
+        }
         if (!plain_memory(addr) || (kind == 2 && addr < ROM_WINDOW)) {
             *pa = addr;
             return NULL;
@@ -3071,7 +3097,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.64 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.65 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3100,7 +3126,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.64 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.65 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

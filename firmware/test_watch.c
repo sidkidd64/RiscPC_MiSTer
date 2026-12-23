@@ -111,8 +111,63 @@ static void retry_limits(void)
     CHECK(rpc_batch.rearmed==before+1);
 }
 
-// Warm a single linear loop. Stores in the same page leave its bytes
-// unchanged twice, then patch a live opcode through an alias.
+// Check every byte within the grant, including unaligned word stores,
+// partial list removals and a remapped page table. Exercise on all hosts.
+static void watch_regions(void)
+{
+    enum { OFF=0x7400, PAGE=(MIB+OFF)>>10 };
+    const uint32_t *a=main_ram+(MIB+OFF)/4;
+    for (unsigned off=0;off<1024;++off) {
+        struct rpc_watch w[3]={0};
+        const uint32_t *trusted[3]={0};
+        const unsigned masks[]={1u,1u<<15,1u<<31};
+        for (unsigned i=0;i<3;i++) {
+            rpc_watch_linear(w+i,a,&trusted[i]);
+            CHECK(trusted[i]==a);
+            rpc_watch_regions(w+i,masks[i]);
+        }
+        rpc_unlink(w+1);
+        unsigned kept=rpc_batch.watch_kept;
+        if (off&1) rpc_write8(OTHER+OFF+off,off);
+        else rpc_write32(ALIAS+OFF+off,off);
+        if (off<32 || (off>=480 && off<512) || off>=992) {
+            CHECK(!watched[PAGE] && !trusted[0] && !trusted[2]);
+            CHECK(kept==rpc_batch.watch_kept);
+        } else {
+            CHECK(watched[PAGE]==w+2 && trusted[0]==a && trusted[2]==a);
+            CHECK(kept+1==rpc_batch.watch_kept);
+            CHECK(!rpc_scalar(ALIAS+OFF,2) && !rpc_scalar(OTHER+OFF,2));
+            rpc_unlink(w+2);
+            CHECK(watched[PAGE]==w && w->covered==1);
+            if (off&2) table_used[PAGE]=1;
+            rpc_write8(ALIAS+OFF+((off&2) ? 1023 : 31),1);
+            CHECK(!watched[PAGE] && !trusted[0] && !table_used[PAGE]);
+        }
+    }
+
+    struct rpc_watch w={0};
+    const uint32_t *trusted=NULL;
+    rpc_watch_linear(&w,a,&trusted);
+    CHECK(trusted==a);
+    rpc_watch_regions(&w,1);
+    for (unsigned i=0;i<8;i++) {
+        rpc_write32(ALIAS+OFF+32,i);
+        CHECK(!!trusted==(i<7));
+    }
+    for (unsigned i=0;i<RPC_REARM_HITS;i++) rpc_confirm_linear(&w,a,&trusted);
+    CHECK(trusted==a && w.covered==1);
+    for (unsigned i=0;i<64;i++) {
+        rpc_batch.completed+=200;
+        rpc_write8(OTHER+OFF+32,i);
+        CHECK(trusted==a && !rpc_scalar(OTHER+OFF,2));
+    }
+    rpc_write8(OTHER+OFF+1,0);
+    CHECK(!watched[PAGE] && !trusted);
+    puts("PASS: 1024 watch offsets, mixed code/data, aliases, streaming limit and rearm");
+}
+
+// Warm a single linear loop. Disjoint data writes keep the watch.
+// Re-store an identical opcode twice, then patch it through an alias.
 static void retry_alias(void)
 {
     enum { OFF=0x6000, PAGE=(MIB+OFF)>>10, FIRST=32,
@@ -142,6 +197,10 @@ static void retry_alias(void)
                 }
 #endif
                 rpc_write32(ALIAS+OFF+256,j);
+#if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
+                if (run) CHECK(watched[PAGE] && !rpc_scalar(ALIAS+OFF,2));
+#endif
+                rpc_write32(OTHER+OFF,program[0]);
                 CHECK(!watched[PAGE]);
                 // Recreate direct write grants in both banks.
                 for (int priv=0;priv<=1;priv++) {
@@ -261,6 +320,7 @@ int main(void)
 #endif
     trace_alias(3); trace_alias(0x13);
     retry_limits(); retry_alias();
+    watch_regions();
     printf("PASS: BL traces, RAM watches=%u revoked=%u rearmed=%u, linked veneers, remap, byte/word/STM aliases, chains=%u\n",
            rpc_batch.watches,rpc_batch.unwatch,rpc_batch.rearmed,rpc_batch.chains);
     free(image);free(main_ram);free(video);

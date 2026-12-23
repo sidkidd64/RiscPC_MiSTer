@@ -728,6 +728,9 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
             probe_finish(now-w->ms,wimp_poll+wimp_idle-w->polls,p->keys+p->mouse-w->events,0);
             w->phase=2;
         }
+        // Preserve the initial desktop sample even when later returning
+        // from an application to the same resolution.
+        if (w->phase==2 && w->ms) puts("Desktop series ended mode");
         w->ms=0;
         return;
     }
@@ -758,6 +761,7 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
                100.0*(rpc_batch.translated-w->native)/delta,
                1000.0*(p->acknowledgements-w->ack)/elapsed,
                polls-w->polls,events-w->events);
+    else if (w->ms) puts("Desktop series ended gap");
     *w=(struct rpc_window){now,steps,p->acknowledgements,
                            rpc_batch.translated,polls,events,w->phase};
 }

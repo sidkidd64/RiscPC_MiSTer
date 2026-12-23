@@ -4,8 +4,8 @@
 // exceptions, CP15, peripherals and the complete SA-110 instruction set.
 //
 // j_chain passes r0 = guest reg[], r1 = current executable 1 KiB
-// backing page, r2 = read/write grant tables, r3 = current permission
-// tag suffix. r4 = guest R15 (includes PSR in 26-bit mode), r5 = guest CPSR.
+// backing page, r2 = read/write grant tables, r3 = validated fetch tag
+// (VA page plus permission in bits 9..0). r4 = guest R15, r5 = guest CPSR.
 // All bodies preserve r0-r3, r10 (active block), lr and the upper 24 bits of r11.
 // All guest register numbers select bounded offsets, never host registers.
 // No guest addresses or words are ever used as host branch targets.
@@ -78,6 +78,8 @@ struct j_emit {
     unsigned at, psr, nexit, apsr, forwarded;
     unsigned pending, flags, dirty, owner[10];
     unsigned guards, guarded, targets, skips[J_MAX];
+    unsigned control;     // AL MSR CPSR_c, direct handoff on mode change
+    unsigned restore;     // taken 26-bit MOVS or LDM^, before any side effects
     unsigned taken_swi;   // predicated SWI whose taken path exits before retirement
     unsigned single_read; // prefix mask, only uncommitted single LDR[B] tag misses
     // Output and patch arrays are written before use. Avoid clearing
@@ -151,6 +153,7 @@ static void j_return26(struct j_emit *e,unsigned n)
 {
     _Static_assert(offsetof(ARMState,reg)==0 && offsetof(ARMState,event)<4096,
                    "ARM event layout");
+    e->restore|=1u<<n;
     je(e,0xe2888004); // ADD r8,r8,#4
     je(e,0xe0289004); // EOR r9,r8,r4
     je(e,0xe21993c3); // ANDS r9,r9,#0x0c000003 (changed I/F and mode)
@@ -430,9 +433,7 @@ static int j_status(struct j_emit *e,uint32_t opcode,unsigned n)
     unsigned cond=opcode>>28, imm=opcode&(1u<<25), compare=opcode&(1u<<20);
     unsigned saved=opcode&(1u<<22), skip=0, user=0;
     if (cond==15 || !rpc_psr_tail(opcode)) return 0;
-    // Keep MSR CPSR_c in the existing direct handler for mode switches.
     // Register-counted shifts use the full RPCEmu shifter.
-    if (!compare && !saved && (opcode&0x10000)) return 0;
     if (compare && !imm && (opcode&16)) return 0;
     if (cond!=14 || (compare && !imm && (opcode&0xff0)==0x60)) j_restore(e);
     if (cond!=14) {
@@ -495,15 +496,43 @@ static int j_status(struct j_emit *e,uint32_t opcode,unsigned n)
         }
         j_patch(e,user);
     } else {
-        // MSR CPSR without control. A stale 26-bit shadow may still
-        // request a bank change, even with no writable fields selected.
+        // Even a flags-only write may request a bank change through a
+        // stale 26-bit shadow. Derive the new control byte before any
+        // architectural writes, using the old one in unprivileged mode.
+        unsigned control=opcode&0x10000;
         je(e,0xe5909000|offsetof(ARMState,mode));
-        je(e,0xe205601f);       // AND r6,r5,#31
-        je(e,0xe1560009);       // CMP r6,r9
-        j_guard(e,1,n);
-        if (opcode&0x80000) {
+        if (control || (opcode&0x80000)) {
             if (imm) je(e,0xe3a08000|(opcode&4095));
             else j_load(e,8,RM);
+        }
+        if (control) {
+            je(e,0xe5906000|offsetof(ARMState,event));
+            je(e,0xe319000f);   // TST r9,#15
+            je(e,0x01a07005);   // MOVEQ r7,r5 (USER)
+            je(e,0x11a07008);   // MOVNE r7,r8
+            je(e,0xe207c01f);   // AND r12,r7,#31
+            je(e,0xe15c0009);   // CMP r12,r9
+            je(e,0x03560000);   // CMPEQ r6,#0 (no pending event)
+            j_guard(e,1,n);
+            if (cond==14) e->control|=1u<<n;
+            // Write the control field in the CPSR shadow while keeping
+            // the host-independent SA-110 mask, including its reserved T.
+            je(e,0xe3c550df);   // BIC r5,r5,#0xdf
+            je(e,0xe20770df);   // AND r7,r7,#0xdf
+            je(e,0xe1855007);   // ORR r5,r5,r7
+            if (e->psr==4) {
+                // USER26 keeps the live IF pair even if the shadow is
+                // stale. The bank check also protects our chain bias.
+                je(e,0xe319000f); // TST r9,#15
+                je(e,0x11a06328); // MOVNE r6,r8,LSR #6
+                je(e,0x17db4d16); // BFINE r4,r6,#26,#2
+            }
+        } else {
+            je(e,0xe205601f);   // AND r6,r5,#31
+            je(e,0xe1560009);   // CMP r6,r9
+            j_guard(e,1,n);
+        }
+        if (opcode&0x80000) {
             je(e,0xe7db8015);   // BFI r8,r5,#0,#28
             je(e,0xe1a05008);   // MOV r5,r8
             if (e->psr==4) {
@@ -786,7 +815,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             je(e,0xe592c000 | off);     // LDR r12,[r2,#tag]
             je(e,0xe5929004 | off);     // LDR r9,[r2,#base]
             j_li(e,8,va&~1023u);
-            je(e,0xe1838008);          // ORR r8,r3,r8
+            je(e,0xe7c98013);          // BFI r8,r3,#0,#10 (permissions only)
             je(e,0xe158000c);          // CMP r8,r12
             e->apsr=0;
             j_guard(e,1,n);
@@ -1071,6 +1100,10 @@ static void j_finish(struct j_emit *e,unsigned result)
             je(e,0xe300c880 | prefix); // MOVW r12,#2048+128+prefix
         else if (prefix && (e->taken_swi&(1u<<prefix)))
             je(e,0xe301c080 | prefix); // MOVW r12,#4096+128+prefix
+        else if (prefix && (e->restore&(1u<<prefix)))
+            je(e,0xe302c080 | prefix); // MOVW r12,#8192+128+prefix
+        else if (prefix && (e->control&(1u<<prefix)))
+            je(e,0xe3a0c0c0 | prefix); // MOV r12,#192+prefix (planned AL tail)
         else je(e,0xe3a0c080 | prefix);
         je(e,0xe12fff1e);         // BX lr
     }
@@ -1319,6 +1352,14 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         memcpy(j_snapshot[slot],src,n*4);
         rpc_watch_linear(j_watch+slot,base,&block->trusted);
     }
+    if (!rom && block->trusted) {
+        // e.path also includes folded pairs, grouped accesses and the
+        // noncontiguous targets of B/BL. Literals are read live. The
+        // 1 KiB offset is identical for all VAs mapping this backing.
+        uint32_t regions=0;
+        for (unsigned i=0;i<n;++i) regions |= rpc_watch_bit(e.path[i]);
+        rpc_watch_regions(j_watch+slot,regions);
+    }
     _Static_assert(J_UNIT==64 && J_PAGES*4096==RPC_PROBE_BYTES &&
                    __atomic_always_lock_free(2,0), "sampling map");
     __atomic_store_n(&rpc_probe_base,(uintptr_t)j_pool,__ATOMIC_RELAXED);
@@ -1381,6 +1422,20 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "stm sp,{r10,r11,r12}\n"
         "ldr r12,[sp,#72]\n"        // C-selected initial cell
         "b 1f\n"
+        "2:\n"
+        // Cross-page edge. The fetch table starts 2048 bytes before
+        // the read table. Load tag and base independently, so a valid
+        // trusted destination falls straight into the next body. On
+        // mismatch exit before using either candidate, even for an
+        // alias sharing the same physical backing as the caller.
+        "ubfx r10,lr,#8,#8\n"
+        "add r7,r2,r10,lsl #3\n"
+        "ldr r3,[r7,#-2048]\n"
+        "ldr r1,[r7,#-2044]\n"
+        "cmp r3,r6\n"
+        "bne 8f\n"
+        "cmp r8,r1\n"
+        "bne 18f\n"
         "4:\n"
         "ldr r8,[sp,#56]\n"         // shared pool load after all successful checks
         "mov r12,r12,lsr #16\n"
@@ -1427,19 +1482,16 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "teqhi r9,r10\n"
         "bls 20f\n"
         "22:\n"
-        "ubfx r10,lr,#8,#8\n"
-        "sub r7,r2,#2048\n"
-        "add r7,r7,r10,lsl #3\n"
-        "ldmia r7,{r7,r10}\n"
+        // r3:r1 is the active fetch grant. The matched destination
+        // key includes the ISA width. Compare its entire virtual page
+        // after inserting the current permission suffix. No native
+        // path can change mappings or privilege. Even a short body
+        // must independently match its backing or pass the snapshot.
         "bfi r6,r3,#0,#10\n"
-        "cmp r7,r6\n"
-        "moveq r1,r10\n"            // only a matching tag can replace the grant
-        "cmpeq r8,r10\n"
+        "cmp r3,r6\n"
+        "bne 2b\n"
+        "cmp r8,r1\n"
         "beq 4b\n"
-        // A mutable target with a valid tag falls straight through.
-        // On a miss keep r1 and check the previous page at label 2.
-        "cmp r7,r6\n"
-        "bne 2f\n"
         "18:\n"
         ".global rpc_snapshot_begin\n"
         "rpc_snapshot_begin:\n"
@@ -1539,17 +1591,6 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "strd r6,r7,[r10,#8]\n"
         "ldmia r9,{r6,r8,r12,lr}\n"
         "b 9b\n"
-        "2:\n"
-        // A tag miss can reuse only the active 1 KiB page. r6 now
-        // holds the expected tag, with the target page in bits 31..10.
-        "ldr r10,[sp]\n"
-        "ldr r7,[r10]\n"
-        "eor r6,r6,r7\n"
-        "cmp r6,#1024\n"
-        "bhs 8f\n"
-        "cmp r8,r1\n"
-        "beq 4b\n"
-        "b 18b\n"
         "20:\n"
         "bhs 4b\n"
         "uxtb r10,lr\n"
@@ -1746,7 +1787,7 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             ++rpc_batch.modified;
             break;
         }
-        uint64_t result=j_chain(arm.reg,m->base,mappings[1],suffix,
+        uint64_t result=j_chain(arm.reg,m->base,mappings[1],m->tag,
                                 (slot<<16)|budget,j_cache,j_pool,
                                 j_snapshot[0],mask|3,bias,entry);
         unsigned state=(unsigned)result, ret=(unsigned)(result>>32);
@@ -1770,7 +1811,7 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             rpc_batch.translated+=cycle-native_base;
             return cycle | ((uint64_t)J_SCALAR_READ<<32);
         }
-        if (ret&(64|512|4096)) {
+        if (ret&(64|512|4096|8192)) {
             if (ret&64) ++rpc_batch.handoffs;
             else if (ret&512) ++rpc_batch.deferred;
             // A deferred successor can be on a different page. Its hint
@@ -1790,16 +1831,26 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
                 }
                 {
                     uint32_t opcode=fetch->base[(tail>>2)&255];
-                    // Test the common SWI/return pair before testing any
-                    // general status operation. Bit 12 was emitted only
-                    // at a taken guard inside the checked body. Recheck
-                    // the live predicate before bypassing the decoder.
-                    if (ret&4096) {
+                    // Bits 12 and 13 are pre-commit guards after a
+                    // nonempty prefix. Verify the live word and predicate
+                    // before sending the operation to a direct handler.
+                    // LDM^ rechecks its entire grant, including writeback.
+                    if (ret&(4096|8192)) {
                         unsigned cond=opcode>>28;
-                        if (cond>=14 || ((opcode>>24)&15)!=15 ||
-                            !flaglookup[cond][arm.reg[cpsr]>>28]) goto ordinary;
+                        if (cond==15 || (cond!=14 &&
+                            !flaglookup[cond][arm.reg[cpsr]>>28])) goto ordinary;
+                        if (ret&4096) {
+                            if (cond==14 || ((opcode>>24)&15)!=15) goto ordinary;
+                            ++rpc_batch.conditional_swi;
+                        } else {
+                            if (!psr_bit ||
+                                !(((opcode&0x0ffffff0)==0x01b0f000 && RM!=15) ||
+                                  ((opcode&0x0e508000)==0x08508000 && RN!=15 &&
+                                   (opcode&0x7fff) && (!(opcode&(1u<<21)) ||
+                                   !(opcode&(1u<<RN)))))) goto ordinary;
+                            ++rpc_batch.restore_guards;
+                        }
                         ++rpc_batch.guards;
-                        ++rpc_batch.conditional_swi;
                         goto direct;
                     }
                     if ((opcode>>24)==0xef ||

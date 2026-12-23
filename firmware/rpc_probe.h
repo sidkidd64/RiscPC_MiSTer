@@ -106,6 +106,8 @@ static int probe_begin(void)
     for (unsigned i=0;i<P_COUNT;++i) PROBE_WRITE(probe_hits[i],0);
     PROBE_WRITE(probe_phase,P_HOST);
     memset(&rpc_probe,0,sizeof rpc_probe);
+    rpc_probe.kept_start=rpc_batch.watch_kept;
+    rpc_probe.restore_start=rpc_batch.restore_guards;
     rpc_probe.rearm_start=rpc_batch.rearmed;
     rpc_probe.loads_start=rpc_batch.direct_loads;
     rpc_probe.ldm_start=rpc_batch.direct_ldm;
@@ -185,6 +187,10 @@ static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int
            rpc_batch.direct_deferred-rpc_probe.deferred_start,
            rpc_batch.direct_control-rpc_probe.control_start,
            rpc_batch.conditional_swi-rpc_probe.conditional_start);
+    printf("CPU reuse kept=%u restore=%u read_fill=%u read_conflict=%u read_io=%u\n",
+           rpc_batch.watch_kept-rpc_probe.kept_start,
+           rpc_batch.restore_guards-rpc_probe.restore_start,
+           rpc_probe.read_fill,rpc_probe.read_conflict,rpc_probe.read_io);
     printf("CPU partial completed=%u steps=%u\n",
            rpc_batch.partial-rpc_probe.partial_start,
            rpc_batch.partial_steps-rpc_probe.partial_steps_start);
