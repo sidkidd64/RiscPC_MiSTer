@@ -67,7 +67,8 @@ dispatch:
     // callees from the rest of the timing slice.
     if (!rpc_batch.no_native && arm.stm_writeback_at_end && limit-cycle>=2) {
         arm.reg[15] = r15;
-        unsigned next = rpc_native(cycle);
+        uint64_t run = rpc_native(cycle);
+        unsigned next = (unsigned)run;
         // The native dispatcher has already committed R15 and the final
         // fetch. Avoid repeating that work in the decoder on a full slice.
         if (next == limit) {
@@ -77,6 +78,22 @@ dispatch:
         if (next != cycle) {
             cycle = next;
             r15 = arm.reg[15];
+            // Only unconditional calls and unshifted PSR returns can go
+            // directly to a handler. All other words use the ordinary
+            // predicate and decoder path. Both handlers retire exactly
+            // one instruction and use the original exception hooks.
+            if (run>>32) {
+                opcode=(unsigned)(run>>32);
+                pc=(r15-8)&mask;
+                if ((opcode>>24)==0xef) {
+                    ++rpc_batch.direct_calls;
+                    goto guest_call;
+                }
+                if ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15) {
+                    ++rpc_batch.direct_returns;
+                    goto restore_psr;
+                }
+            }
             lastpc = rpc_batch.fetch_pc;
             last = rpc_batch.fetch_op;
         }
@@ -545,7 +562,7 @@ static inline unsigned rpc_execute(unsigned cycle)
         if (short_pc && PC >= 0x03fffc00u) return cycle;
         uint32_t psr = short_pc ? arm.reg[15] >> 20 : arm.reg[16];
         if (!(psr & 0x80)) return cycle;
-        unsigned end = rpc_native(cycle);
+        unsigned end = (unsigned)rpc_native(cycle);
         if (end != cycle) {
             // RPCEmu mirrors 26-bit I/F into R16 before the final
             // pipeline increment, which can carry into those bits.

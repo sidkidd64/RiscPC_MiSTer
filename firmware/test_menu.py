@@ -309,7 +309,7 @@ def exercise(src, root):
     print('PASS: last complete desktop window, partial log and missing log')
     action('', '--gain=3', fail=True)
     scores = action('Benchmark')
-    assert 'v0.0.58    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
+    assert 'v0.0.59    2 MIPS' in scores and 'Burst 47   3 MIPS' in scores and '0.67x' in scores
     assert '[--burst][--benchmark]' in (folder/'Benchmark.log').read_text()
     print('PASS: CLI options, default and burst, missing and invalid disks')
     with (temp/'icebird-live.lock').open('w') as active:

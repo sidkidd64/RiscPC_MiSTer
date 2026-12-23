@@ -63,7 +63,7 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
 }
 
 // A and B share a fetch grant. B and C have the same offset in adjacent
-// grants, so their keys differ by exactly 1024. MRS at C defers translation.
+// grants, so their keys differ by exactly 1024. MSR at C defers translation.
 // Guest stores through a second VA first make C translatable, then rewrite
 // the hot target without changing its PC, its incoming link or its mapping.
 static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar, unsigned call)
@@ -88,7 +88,7 @@ static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar, unsi
         rpc_write32(alias+128,0x76543210);
         rpc_write32(alias+132,c|3u);
     }
-    rpc_write32(target,0xe10f3000);   // MRS r3,CPSR
+    rpc_write32(target,0xe128f005);   // MSR CPSR_f,r5 (status writes stay scalar)
     rpc_write32(target+4,0xe2822001); // ADD r2,r2,#1
     rpc_write32(target+8,0xe1a0f007); // MOV pc,r7
     arm_reset(CPUModel_SA110);
@@ -236,7 +236,7 @@ int main(void)
             adjacent_trial(modes[i],offset,1,call);
             adjacent_trial(modes[i],offset,0,call);
         }
-    puts("PASS: 1024 paired windows, same and adjacent grants, deferred MRS, hot rewrites, indirect calls and pair returns");
+    puts("PASS: 1024 paired windows, same and adjacent grants, deferred MSR, hot rewrites, indirect calls and pair returns");
     free(image); free(main_ram); free(video);
     return 0;
 }

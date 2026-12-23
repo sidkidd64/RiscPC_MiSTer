@@ -117,6 +117,25 @@ static void j_pc(struct j_emit *e)
     je(e,0xe1a08128); // LSR r8,r8,#2
     je(e,0xe7d94118); // BFI r4,r8,#2,#24
 }
+// A 26-bit user return writes NZCV and the address, keeping both IRQ
+// masks and the mode. Test the live mode before ANY register write, as
+// the same translation can be visited from SVC, IRQ or FIQ. Privileged
+// returns can switch register banks and must run through the decoder.
+static void j_user26(struct j_emit *e,unsigned n)
+{
+    je(e,0xe3140003); // TST r4,#3
+    j_guard(e,1,n);
+    e->apsr=0;
+}
+static void j_user_return(struct j_emit *e)
+{
+    // Apply the first pipeline adjustment before masking (LOADREG).
+    // The common retirement path adds the final four after merging.
+    je(e,0xe2888004); // ADD r8,r8,#4
+    je(e,0xe3c883c3); // BIC r8,r8,#0x0c000003
+    je(e,0xe2044303); // AND r4,r4,#0x0c000000 (mode already zero)
+    je(e,0xe1844008); // ORR r4,r4,r8
+}
 // RPCEmu GETADDR(Rn) strips mode and flags from the 26-bit PC.
 // A plain Rm operand (including MOV lr,pc) reads the full guest R15.
 static void j_base(struct j_emit *e,unsigned rn)
@@ -361,10 +380,64 @@ static void j_product(struct j_emit *e,uint32_t opcode)
 }
 static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
 {
+    // Canonical MRS Rd,CPSR. Rn=15 forced j_commit before entry,
+    // so both the NZCV result and any 26-bit PC carry are already live.
+    // Predicate the shadow update too.
+    if ((opcode&0x0fff0fff)==0x010f0000 && RD!=15 && (opcode>>28)!=15) {
+        unsigned pred=(opcode>>28)!=14, cc=opcode&0xf0000000, busy=0;
+        if (pred) j_restore(e);
+        e->owner[8]=e->forwarded;
+        unsigned rd=j_reg(e,RD,pred,&busy);
+        if (e->psr==4) {
+            je(e,cc|0x0204523f); // AND r5,r4,#0xf0000003
+            je(e,cc|0x0204c303); // AND r12,r4,#0x0c000000
+            je(e,cc|0x01855a2c); // ORR r5,r5,r12,LSR #20
+        }
+        je(e,cc|0x01a00005|(rd<<12)); // MOV rd,r5
+        e->dirty|=1u<<rd;
+        e->pending=4;
+        return 0;
+    }
+    // MRS Rd,SPSR reads the live bank. USR and SYS lack an SPSR and
+    // return CPSR without writing the 26-bit shadow. No bank pointer or
+    // mode is baked into the translation. Preserve Rd on a false predicate.
+    if ((opcode&0x0fff0fff)==0x014f0000 && RD!=15 && (opcode>>28)!=15) {
+        _Static_assert(offsetof(ARMState,reg)==0 && offsetof(ARMState,spsr)<4096,
+                       "ARM register bank layout");
+        unsigned cond=opcode>>28, busy=0, skip=0;
+        e->owner[8]=e->forwarded;
+        unsigned rd=j_reg(e,RD,cond!=14,&busy);
+        if (cond!=14) {
+            j_restore(e);
+            skip=e->at;
+            je(e,((cond^1)<<28)|0x0a000000);
+        }
+        if (e->psr==4) {
+            je(e,0xe214c003);             // ANDS r12,r4,#3
+        } else {
+            je(e,0xe590c000 | offsetof(ARMState,mode));
+            je(e,0xe21cc00f);             // ANDS r12,r12,#15
+            je(e,0x135c000f);             // CMPNE r12,#15 (SYS)
+        }
+        je(e,0x1080c10c);                 // ADDNE r12,r0,r12,LSL #2
+        je(e,0x159c0000 | (rd<<12) | offsetof(ARMState,spsr));
+        if (e->psr==4) {
+            je(e,0x0204020f | (rd<<12)); // ANDEQ rd,r4,#0xf0000000
+            je(e,0x0204c303);             // ANDEQ r12,r4,#0x0c000000
+            je(e,0x01800a2c | (rd<<16) | (rd<<12)); // ORREQ rd,rd,r12,LSR #20
+        } else je(e,0x01a00005 | (rd<<12));
+        if (cond!=14) j_patch(e,skip);
+        e->apsr=0;
+        e->dirty|=1u<<rd;
+        e->pending=4;
+        return 0;
+    }
     // The usual subroutine return does not need a register allocation
     // followed by a MOV to r8. Keep both +4 steps, including the precise
     // order of 26-bit wrapping relative to PSR insertion.
-    if ((opcode&0x0ffffff0)==0x01a0f000 && RM!=15 && (opcode>>28)!=15) {
+    if (((opcode&0x0ffffff0)==0x01a0f000 ||
+         (e->psr==4 && (opcode&0x0ffffff0)==0x01b0f000)) &&
+        RM!=15 && (opcode>>28)!=15) {
         unsigned cond=opcode>>28, skip=0;
         if (cond!=14) {
             j_restore(e);
@@ -372,7 +445,10 @@ static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
             je(e,((cond^1)<<28)|0x0a000000);
         }
         if (e->forwarded!=RM+1) j_load(e,8,RM);
-        j_pc(e);
+        if (opcode&(1u<<20)) {
+            j_user26(e,n);
+            j_user_return(e);
+        } else j_pc(e);
         if (cond!=14) {
             // Return on the taken path. A failed predicate leaves r8
             // and APSR untouched, so the fall-through can stay native.
@@ -575,8 +651,10 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (wb) j_store(e,RN,7);
     } else if (group==4) {
         unsigned list=opcode&65535, span=4*__builtin_popcount(list);
-        if (byte || RN==15 || !(list&0x7fff) || (!s && (list&0x8000)) ||
+        if ((byte && !(s && (list&0x8000) && e->psr==4)) ||
+            RN==15 || !(list&0x7fff) || (!s && (list&0x8000)) ||
             (update && (list&(1u<<RN)))) return -1;
+        if (byte) j_user26(e,n); // bit 22 means restore PSR for LDM with PC
         j_load(e,6,RN);
         // DB begins exactly at the writeback address. r6 survives
         // j_address and the multi-register transfers unchanged.
@@ -622,7 +700,8 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (s && (list&0x8000) && (list&0x7fff) && (!update || keep)) {
             je(e,0xe89c0140); // LDMIA r12,{r6,r8}
             j_store(e,__builtin_ctz(list),6);
-            j_pc(e);
+            if (byte) j_user_return(e);
+            else j_pc(e);
             end=1;
             list=0;
         }
@@ -632,7 +711,11 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             list &= list-1;
             if (s) {
                 je(e,0xe59c8000 | off);
-                if (reg==15) { j_pc(e); end=1; }
+                if (reg==15) {
+                    if (byte) j_user_return(e);
+                    else j_pc(e);
+                    end=1;
+                }
                 else j_store(e,reg,8);
             } else {
                 j_load(e,8,reg);
@@ -728,7 +811,7 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
     e.psr=cpsr==15 ? 4 : 5;
     const uint32_t *base=src-((pc>>2)&255);
     unsigned rom=rpc_rom_base && (uintptr_t)src-(uintptr_t)rpc_rom_base<rpc_rom_bytes;
-    unsigned trace=0, n=0;
+    unsigned trace=0, n=0, decode_tail=0;
     uint32_t cursor=pc, link=0;
     // At most 64 words per operation (including a 16-register transfer).
     // Stay entirely within the current subpage or return to the decoder.
@@ -789,7 +872,10 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
         // without changing anything except PC. The prefix is committed
         // above, including the flags needed to evaluate this predicate.
         unsigned cond=opcode>>28;
-        if (cond<14 && (group>=6 || (group==4 && (opcode&(1u<<22))) ||
+        unsigned user_return=e.psr==4 &&
+            (((opcode&0x0ffffff0)==0x01b0f000 && RM!=15) ||
+             (group==4 && (opcode&0x00508000)==0x00508000));
+        if (cond<14 && !user_return && (group>=6 || (group==4 && (opcode&(1u<<22))) ||
                         (alu && RD==15 && (opcode&(1u<<20))))) {
             j_restore(&e);
             j_guard(&e,cond,n);
@@ -831,7 +917,7 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
             continue;
         }
         int result=alu ? j_alu(&e,opcode,n) : j_one(&e,opcode,n,cursor,advance);
-        if (result<0) { e.at=at; break; }
+        if (result<0) { e.at=at; decode_tail=1; break; }
         ++n;
         if (!result) { cursor+=4; continue; }
         // An unconditional B or BL can include its successor directly.
@@ -858,7 +944,11 @@ static __attribute__((noinline,cold)) void j_compile(struct j_block *block,
     if (!n || (n==1 && ((src[0]>>25)&7)!=5 &&
                (src[0]&0xfffffff0)!=0xe1a0f000)) { block->heat=128; return; }
     j_commit(&e,0);
-    je(&e,0xe3a0c000 | n);
+    // Only straight-line fall-through uses the decoder hint. Early
+    // branches land past this MOV and retain their normal link search.
+    // The first unsupported word is outside the block and may change.
+    // The decoder always fetches and validates the live opcode.
+    je(&e,0xe3a0c000 | n | (decode_tail ? 192 : 0));
     for (unsigned i=0;i<e.nexit;i++) j_patch(&e,e.exits[i]);
     je(&e,0xe12fff1e); // BX lr, return to the dispatch loop
     for (unsigned i=0;i<e.guards;) {
@@ -1136,8 +1226,8 @@ static __attribute__((naked,noipa)) uint64_t j_chain(
         "b 15f\n"
         "6:\n"
         "beq 7f\n"                 // guard after a non-empty prefix
-        "add r11,r11,#128\n"
-        "sub r11,r11,r12\n"
+        "and r6,r12,#63\n"          // guard 128+n or known decoder tail 192+n
+        "sub r11,r11,r6\n"
         "b 15f\n"
         "7:\n"
         "ldr r7,[sp,#4]\n"
@@ -1186,10 +1276,17 @@ static inline struct j_block *j_lookup(uint32_t key,uint32_t pc)
     return b;
 }
 
-static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
+// Low return register: completed budget. High register: a live opcode
+// at a known decoder tail, or zero. This hint never survives an intervening
+// guest operation, a device boundary or a mode/permission change.
+static __attribute__((noinline,hot)) uint64_t rpc_native(unsigned cycle)
 {
-    unsigned start=cycle, lastpc=0, last=0;
+    unsigned start=cycle, lastpc=0, last=0, next_op=0;
     unsigned psr_bit=cpsr==15, suffix=rpc_tag(0);
+    // RPCEmu permits MRC into R15 to change its low bits without a
+    // bank change. Keep that unusual 26-bit state in the interpreter.
+    // A native chain cannot change either the bank or these bits.
+    if (__builtin_expect(psr_bit && (arm.reg[15]&3u)!=arm.mode,0)) return cycle;
     // For a pending, masked IRQ in 26-bit mode, check the successor
     // address in C before entering the next block. Link key 1 has bit
     // 1 clear and can never match a valid target (or zero).
@@ -1232,7 +1329,7 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
                                 (slot<<16)|budget,j_cache,j_pool,
                                 j_snapshot[0],mask|3,bias);
         unsigned state=(unsigned)result, ret=(unsigned)(result>>32);
-        unsigned done=budget-(state&255), prefix=ret&127, hops=(state>>8)&255;
+        unsigned done=budget-(state&255), prefix=ret&63, hops=(state>>8)&255;
         if (hops) {
             rpc_batch.links+=hops;
             rpc_batch.chains+=hops;
@@ -1252,6 +1349,18 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
                 last=src[index];
             }
             cycle+=done;
+        }
+        if (ret&64) {
+            ++rpc_batch.handoffs;
+            // A native body cannot switch banks or modify its own grant.
+            // Read the next word live, as it is outside the block snapshot.
+            // Never fetch beyond the budget or into another AP quarter.
+            if (cycle<rpc_batch.boundary && !arm.event) {
+                uint32_t tail=(arm.reg[15]-8)&mask;
+                if ((tail^pc)<1024)
+                    next_op=mappings[0][b->fetch].base[(tail>>2)&255];
+            }
+            break;
         }
         if (ret&128) {
             ++rpc_batch.guards;
@@ -1286,6 +1395,6 @@ static __attribute__((noinline,hot)) unsigned rpc_native(unsigned cycle)
         rpc_instruction(lastpc,last,cycle-1);
         rpc_batch.translated += cycle-start;
     }
-    return cycle;
+    return cycle | ((uint64_t)next_op<<32);
 }
 #endif

@@ -4,6 +4,7 @@
 #ifndef RPC_CPU_H
 #define RPC_CPU_H
 #include "cp15.h"
+#define RPC_TAIL_HANDOFF 1
 
 struct rpc_batch {
     unsigned long long completed;
@@ -12,6 +13,7 @@ struct rpc_batch {
     unsigned old_burst, no_native, translated, blocks;
     unsigned evictions, modified, guards, links, chains;
     unsigned deferred, tails, cold, fetch_misses, empty_guards;
+    unsigned handoffs, direct_calls, direct_returns;
     // Contiguous stores share one base register on the HPS.
     unsigned done, fetch_pc, fetch_op;
     unsigned watches, unwatch, masked;

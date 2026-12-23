@@ -712,6 +712,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
     unsigned defer0=0, tail0=0, cold0=0, miss0=0, empty0=0;
+    unsigned handoff0=0, calls0=0, returns0=0;
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
     unsigned prior_native = rpc_batch.translated;
     unsigned prior_fast = rpc_batch.accelerated;
@@ -816,6 +817,11 @@ static int hdmi_run(int simulate, int chart)
                        rpc_batch.fetch_misses-miss0, rpc_batch.empty_guards-empty0);
                 defer0=rpc_batch.deferred; tail0=rpc_batch.tails; cold0=rpc_batch.cold;
                 miss0=rpc_batch.fetch_misses; empty0=rpc_batch.empty_guards;
+                printf("JIT handoff planned=%u SWI=%u return=%u\n",
+                       rpc_batch.handoffs-handoff0,rpc_batch.direct_calls-calls0,
+                       rpc_batch.direct_returns-returns0);
+                handoff0=rpc_batch.handoffs; calls0=rpc_batch.direct_calls;
+                returns0=rpc_batch.direct_returns;
             }
             printf("Guest interval FPA_traps=%u VRAM_STM=%u SWI=%u\n",
                    fpa_traps-fpa0,vram_batches-stm0,swi_entries-swi0);

@@ -65,7 +65,7 @@ static int rpc_benchmark(void)
     video = calloc(1,2*MIB);
     if (!image || !main_ram || !video) fatal("Allocation failed\n");
     memset(slow,0xff,sizeof slow);
-    printf("RiscPC v0.0.58 / synthetic CPU+MMU / %s / no ROM, disk, video or audio\n",
+    printf("RiscPC v0.0.59 / synthetic CPU+MMU / %s / no ROM, disk, video or audio\n",
            rpc_engine());
     arm_init();
     rpc_input_reset();
