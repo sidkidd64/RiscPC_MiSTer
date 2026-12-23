@@ -36,7 +36,18 @@ struct j_block {
     // non-linear trace that requires continuous trust.
     union { uint16_t other; uint8_t heat; };
 };
-static struct j_block j_cache[J_SLOTS] __attribute__((aligned(64)));
+// Short forms live on the same RX page as their full body. Keep
+// metadata off the normal four-way lookup path. Each choice is
+// cell_index:16 | guest_length:16. A missing form never fits a slice.
+struct j_parts { uint32_t small,large; };
+static struct j_table {
+    struct j_block hot[J_SLOTS];
+    struct j_parts short_form[J_SLOTS];
+} j_table __attribute__((aligned(64)));
+#define j_cache j_table.hot
+_Static_assert(offsetof(struct j_table,short_form)==262144 &&
+               sizeof(struct j_parts)==8 && offsetof(struct j_parts,large)==4,
+               "A32 companion layout");
 // Untrusted linear blocks compare each word. Non-linear, same-page
 // traces use this storage for the PC of each logical retired instruction.
 // A revoked trace is never compared as a linear snapshot or re-entered.
@@ -998,10 +1009,46 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
     return end;
 }
 
+// Finish a native body before publishing it. MOVW encodes bit 10 for
+// a short form. Earlier conditional exits and guards keep their own
+// counts and always take precedence over this final return.
+static void j_finish(struct j_emit *e,unsigned result)
+{
+    j_commit(e,0);
+    // Only straight-line fall-through uses the decoder hint. Early
+    // branches land past this MOV and retain their normal link search.
+    // The first unsupported word is outside the block and may change.
+    // The decoder always fetches and validates the live opcode.
+    je(e,(result<256 ? 0xe3a0c000 : 0xe300c000) | result);
+    for (unsigned i=0;i<e->nexit;i++) j_patch(e,e->exits[i]);
+    je(e,0xe12fff1e); // BX lr, return to the dispatch loop
+    for (unsigned i=0;i<e->guards;) {
+        unsigned prefix=e->guard[i]>>16;
+        do j_patch(e,e->guard[i++]&65535);
+        while (i<e->guards && (e->guard[i]>>16)==prefix);
+        je(e,0xe3a0c080 | prefix); // MOV r12,#guard + prefix
+        je(e,0xe12fff1e);         // BX lr
+    }
+}
+
+// Capture a complete emitter boundary BEFORE the next guest op. Never
+// split a fused group, a writeback or an ALU/PC commit. Internal Bcc
+// fixups have not yet been applied: in a short form all taken branches
+// leave with their exact retired prefix, even if the full form rejoins.
+// The compiler never advances past a back edge.
+static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
+{
+    memcpy(p,e,offsetof(struct j_emit,code)+e->at*sizeof(uint32_t));
+    memcpy(p->exits,e->exits,e->nexit*sizeof(unsigned));
+    memcpy(p->guard,e->guard,e->guards*sizeof(unsigned));
+    j_finish(p,1024|n);
+}
+
 static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
 {
-    struct j_emit e;
+    struct j_emit e,part[2];
+    unsigned cut[2]={0,0};
     memset(&e,0,offsetof(struct j_emit,code));
     e.psr=cpsr==15 ? 4 : 5;
     const uint32_t *base=src-((pc>>2)&255);
@@ -1011,6 +1058,16 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     // At most 64 words per operation (including a 16-register transfer).
     // Stay entirely within the current subpage or return to the decoder.
     while (n<J_MAX && (pc^cursor)<1024 && e.at<=J_BODY-80) {
+        // Two independent entry points suit the frequent 4..15 step
+        // ends. Limit copied code on large memory-heavy bodies. The
+        // common full-length path gets no new checks or spills.
+        if (n>=4 && n<=11 && e.at<=64) {
+            unsigned k=n>=8;
+            if (!cut[k] && (!k || n>=cut[0]+3)) {
+                j_prefix(&part[k],&e,n);
+                cut[k]=n;
+            }
+        }
         unsigned offset=(cursor>>2)&255;
         uint32_t opcode=base[offset];
         // A straight-line leaf call can return within this same trace.
@@ -1148,21 +1205,7 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
                (src[0]&0xfffffff0)!=0xe1a0f000 &&
                !(e.psr==4 && ((src[0]&0xfffffff0)==0xe1b0f000 ||
                               (src[0]&0xfe508000)==0xe8508000)))) { block->heat=128; return; }
-    j_commit(&e,0);
-    // Only straight-line fall-through uses the decoder hint. Early
-    // branches land past this MOV and retain their normal link search.
-    // The first unsupported word is outside the block and may change.
-    // The decoder always fetches and validates the live opcode.
-    je(&e,0xe3a0c000 | n | (decode_tail ? 192 : 0));
-    for (unsigned i=0;i<e.nexit;i++) j_patch(&e,e.exits[i]);
-    je(&e,0xe12fff1e); // BX lr, return to the dispatch loop
-    for (unsigned i=0;i<e.guards;) {
-        unsigned prefix=e.guard[i]>>16;
-        do j_patch(&e,e.guard[i++]&65535);
-        while (i<e.guards && (e.guard[i]>>16)==prefix);
-        je(&e,0xe3a0c080 | prefix); // MOV r12,#guard + prefix
-        je(&e,0xe12fff1e);         // BX lr
-    }
+    j_finish(&e,n | (decode_tail ? 192 : 0));
     // A short forward Bcc may rejoin this block if its first target op
     // cannot guard. In that case the last retired PC remains reconstructible
     // even on a later grant failure. Return skipped words to the budget:
@@ -1177,7 +1220,16 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         e.code[at]=0xe28bb000 | d; // ADD r11,r11,#skipped
         e.code[at+1]=0xea000000 | ((e.starts[target]-at-3)&0xffffff);
     }
-    const unsigned units=(e.at*4+J_UNIT-1)/J_UNIT;
+    const unsigned full=(e.at*4+J_UNIT-1)/J_UNIT;
+    unsigned units=full, start[2]={0,0};
+    for (unsigned k=0;k<2;k++) {
+        if (!cut[k] || cut[k]>=n) continue;
+        unsigned extra=(part[k].at*4+J_UNIT-1)/J_UNIT;
+        // Bound extra storage per owner and keep all forms together.
+        if (units+extra>J_PER_PAGE || units+extra>full+7) continue;
+        start[k]=units;
+        units+=extra;
+    }
     if (!j_pool) {
         if (sysconf(_SC_PAGESIZE)!=4096) goto unavailable;
         j_pool=mmap(NULL,J_PAGES*4096u,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
@@ -1204,8 +1256,13 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     void *page=j_pool + index*(4096/4);
     if (mprotect(page,4096,PROT_READ|PROT_WRITE)) goto unavailable;
     memcpy(dst,e.code,e.at*4);
+    uint32_t forms[2]={UINT32_MAX,UINT32_MAX};
+    for (unsigned k=0;k<2;k++) if (start[k]) {
+        memcpy(dst+start[k]*(J_UNIT/4),part[k].code,part[k].at*4);
+        forms[k]=((j_head+start[k])<<16)|cut[k];
+    }
     if (mprotect(page,4096,PROT_READ|PROT_EXEC)) goto unavailable;
-    __builtin___clear_cache((char *)dst,(char *)(dst+e.at));
+    __builtin___clear_cache((char *)dst,(char *)(dst+units*(J_UNIT/4)));
     // All unsealed code gets a snapshot. Watched RAM may skip the
     // byte comparison only while the watch is active. Never omit the exact
     // fetch permission and backing page check (including on remap).
@@ -1219,8 +1276,12 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     _Static_assert(J_UNIT==64 && J_PAGES*4096==RPC_PROBE_BYTES &&
                    __atomic_always_lock_free(2,0), "sampling map");
     __atomic_store_n(&rpc_probe_base,(uintptr_t)j_pool,__ATOMIC_RELAXED);
-    for (unsigned i=0;i<units;++i)
+    for (unsigned i=0;i<full;++i)
         __atomic_store_n(&rpc_probe_grants[j_head+i],e.check[i],__ATOMIC_RELAXED);
+    for (unsigned k=0;k<2;k++) if (start[k])
+        for (unsigned i=0;i*J_UNIT<part[k].at*4;i++)
+            __atomic_store_n(&rpc_probe_grants[j_head+start[k]+i],part[k].check[i],__ATOMIC_RELAXED);
+    j_table.short_form[slot]=(struct j_parts){forms[0],forms[1]};
     owners->slot[owners->used++]=(uint16_t)slot;
     block->cell=(uint16_t)j_head;
     block->other=j_secondary(block->link,trace);
@@ -1257,7 +1318,7 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
 static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
     uint32_t *regs, const uint32_t *fetch, struct mapping *rw, unsigned tag,
     unsigned state, struct j_block *cache, const uint32_t *pool,
-    const uint32_t *snapshot, unsigned keymask, unsigned bias)
+    const uint32_t *snapshot, unsigned keymask, unsigned bias, unsigned entry)
 {
     __asm__ volatile(
         "push {r4-r11,lr}\n"
@@ -1272,7 +1333,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "sub r11,r11,#256\n"        // sentinel for prefix-zero entry
         "mov r12,#0\n"
         "stm sp,{r10,r11,r12}\n"
-        "ldrh r12,[r10,#10]\n"
+        "ldr r12,[sp,#72]\n"        // C-selected initial cell
         "b 1f\n"
         "4:\n"
         "mov r12,r12,lsr #16\n"
@@ -1298,14 +1359,16 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "cmp r6,r7\n"
         "bne 5f\n"
         "9:\n"
-        // A cold or too-long successor never executes. Reject it
-        // before touching the destination's fetch grant. Only a
-        // nonzero count <= budget may reach either validation path.
-        "uxtb r10,lr\n"
-        "uxtb r7,r11\n"
-        "cmp r10,#1\n"
-        "cmphs r7,r10\n"
-        "blo 20f\n"
+        // The common case is a published full body that fits. Check
+        // the companion table only for short budgets at label 20.
+        // A32 can compare one shifted operand for free. For low
+        // bytes n and b, (n<<24)-1 < (b<<24) iff 0 < n <= b
+        // (unsigned, n==0 wraps to UINT32_MAX). Ignore all other bits.
+        "mov r10,lr,lsl #24\n"
+        "sub r10,r10,#1\n"
+        "cmp r10,r11,lsl #24\n"
+        "bhs 20f\n"
+        "22:\n"
         "ubfx r10,lr,#8,#8\n"
         "sub r7,r2,#2048\n"
         "bfi r6,r3,#0,#10\n"
@@ -1319,12 +1382,13 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "beq 4b\n"
         "b 2f\n"
         "5:\n"
-        "ldrh r12,[r10,#14]\n"      // preserve the trace bit if rotating
-        "sbfx r6,r12,#0,#15\n"
+        // Fetch the second candidate once just like the first.
+        // Only a full set hit needs to rotate the old trace bit.
+        "ldrh r6,[r10,#14]\n"
+        "sbfx r6,r6,#0,#15\n"
         "add r9,r10,r6,lsl #4\n"
-        "ldr r6,[r9]\n"
+        "ldmia r9,{r6,r8,r12,lr}\n"
         "cmp r6,r7\n"
-        "ldmeqia r9,{r6,r8,r12,lr}\n"
         "beq 9b\n"
         // A masked 26-bit IRQ forces the C path. Otherwise search
         // j_lookup's exact four-way set after two hint misses.
@@ -1349,6 +1413,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "bne 8f\n"
         "13:\n"
         "ldrh lr,[r10,#8]\n"
+        "ldrh r12,[r10,#14]\n"
         "sub r6,r9,r10\n"
         "bfi r12,lr,#0,#15\n"
         "mov r6,r6,asr #4\n"
@@ -1373,12 +1438,12 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "18:\n"
         ".global rpc_snapshot_begin\n"
         "rpc_snapshot_begin:\n"
-        // Only a linear mutable block can use a snapshot. The count
-        // and budget were checked at 9. Offset = descriptor delta * 6.
-        "cmp r8,#0\n"
+        // Never compare a trusted mismatch or a revoked trace.
+        // Offset = descriptor delta * 6. Preserve the selected cell
+        // in our consumed fifth argument slot (AAPCS32, state).
+        "orrs r8,r8,lr,lsr #31\n"
         "bne 8f\n"
-        "tst lr,#0x80000000\n"
-        "bne 8f\n"
+        "str r12,[sp,#48]\n"
         "uxtb r8,lr\n"
         "ldr r6,[sp,#52]\n"
         "ubfx r7,r7,#2,#8\n"
@@ -1386,35 +1451,55 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "add lr,r1,r7,lsl #2\n"
         "sub r6,r9,r6\n"
         "add r7,r6,r6,lsl #1\n"
-        "mov r12,r9\n"
         "add r10,r10,r7,lsl #1\n"
-        "cmp r8,#1\n"
-        "beq 12f\n"
+        // Check a pair only when both words are within the grant.
+        // The odd tail is at most one word and may end the page.
+        // r11 is still saved in our last-retired record on either exit.
+        "subs r8,r8,#2\n"
+        "blo 12f\n"
         "3:\n"
         "ldmia lr!,{r6,r7}\n"
-        "ldr r9,[r10],#4\n"
-        "cmp r6,r9\n"
-        "ldr r9,[r10],#4\n"
-        "cmpeq r7,r9\n"
+        "ldmia r10!,{r11,r12}\n"
+        "cmp r6,r11\n"
+        "cmpeq r7,r12\n"
         "bne 8f\n"
-        "sub r8,r8,#2\n"
-        "cmp r8,#2\n"
+        "subs r8,r8,#2\n"
         "bhs 3b\n"
         "12:\n"
-        "cmp r8,#0\n"
+        "tst r8,#1\n"     // -1 if odd, -2 if even
         "ldrne r7,[lr]\n"
-        "ldrne r9,[r10]\n"
-        "cmpne r7,r9\n"
+        "ldrne r12,[r10]\n"
+        "cmpne r7,r12\n"
         "bne 8f\n"
-        "mov r9,r12\n"
-        "ldr r12,[r9,#8]\n"
+        "ldr r11,[sp,#4]\n"
+        "ldr r12,[sp,#48]\n"
         "ldr r8,[sp,#56]\n"
         "b 4b\n"
         ".global rpc_snapshot_end\n"
         "rpc_snapshot_end:\n"
         "20:\n"
+        "uxtb r10,lr\n"
+        "uxtb r7,r11\n"
         "cmp r10,#0\n"
         "beq 21f\n"
+        // Candidate r9 is a matched, published slot. A short body
+        // still needs all grant, backing and snapshot checks. Keep
+        // lr unchanged so the entire snapshot is checked at 18.
+        "cmp r7,#4\n"
+        "blo 23f\n"
+        "ldr r12,[sp,#52]\n"
+        "sub r10,r9,r12\n"
+        "add r12,r12,#262144\n"
+        "add r10,r12,r10,lsr #1\n"   // 8 bytes per 16-byte descriptor
+        "ldrh r12,[r10,#4]\n"
+        "cmp r7,r12\n"
+        "ldrhs r12,[r10,#4]\n"
+        "bhs 22b\n"
+        "ldr r12,[r10]\n"
+        "uxth r10,r12\n"
+        "cmp r7,r10\n"
+        "bhs 22b\n"
+        "23:\n"
         "ldmia sp,{r10,r11,r12}\n"
         "orr r12,r12,#256\n"       // published count would exceed budget
         "b 15f\n"
@@ -1567,12 +1652,18 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             n=b->count;
             if (!n) break;
         }
-        if (n>rpc_batch.boundary-cycle) {
-            if (__builtin_expect(rpc_probe.active,0)) {
-                ++rpc_probe.dispatch_short;
-                rpc_probe.dispatch_sum+=rpc_batch.boundary-cycle;
+        unsigned budget=rpc_batch.boundary-cycle,entry=b->cell;
+        if (n>budget) {
+            struct j_parts p=j_table.short_form[slot];
+            unsigned choice=(uint16_t)p.large<=budget ? p.large : p.small;
+            if ((uint16_t)choice>budget) {
+                if (__builtin_expect(rpc_probe.active,0)) {
+                    ++rpc_probe.dispatch_short;
+                    rpc_probe.dispatch_sum+=budget;
+                }
+                break;
             }
-            break;
+            entry=choice>>16;
         }
         if (!j_valid(b,slot,m->base,src,n)) {
             rpc_unlink(j_watch+slot);
@@ -1580,10 +1671,9 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             ++rpc_batch.modified;
             break;
         }
-        unsigned budget=rpc_batch.boundary-cycle;
         uint64_t result=j_chain(arm.reg,m->base,mappings[1],suffix,
                                 (slot<<16)|budget,j_cache,j_pool,
-                                j_snapshot[0],mask|3,bias);
+                                j_snapshot[0],mask|3,bias,entry);
         unsigned state=(unsigned)result, ret=(unsigned)(result>>32);
         unsigned done=budget-(state&255), prefix=ret&63, hops=(state>>8)&255;
         if (hops) {
@@ -1632,6 +1722,13 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             if (ret&64) break; // planned exit, no direct handler
             ++rpc_batch.guards;
             rpc_batch.empty_guards+=!done;
+            break;
+        }
+        if (ret&1024) {
+            // No second target lookup: let the decoder use the
+            // remaining steps, possibly none, at the exact next PC.
+            ++rpc_batch.partial;
+            rpc_batch.partial_steps+=prefix;
             break;
         }
         // Bits 8 and 9 avoid repeating the same successor lookup in C.

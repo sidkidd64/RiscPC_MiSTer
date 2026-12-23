@@ -705,7 +705,10 @@ static int hdmi_run(int simulate, int chart)
         port.vga[1] = port.slot[1] = buffers[1];
         mailbox[1] = IB_ID;
         mailbox[IB_HEADER] = IB_MODE | IB_MASK;
-    } else lock = hdmi_open(&port);
+    } else {
+        if (!chart && rpc_profile->cpu==CPUModel_SA110) rpc_clock_select();
+        lock = hdmi_open(&port);
+    }
 
     unsigned long long then = simulate ? 0 : hdmi_ms();
     unsigned long long prior_steps = 0, prior_ack = 0;

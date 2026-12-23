@@ -107,6 +107,8 @@ static int probe_begin(void)
     PROBE_WRITE(probe_phase,P_HOST);
     memset(&rpc_probe,0,sizeof rpc_probe);
     rpc_probe.rearm_start=rpc_batch.rearmed;
+    rpc_probe.partial_start=rpc_batch.partial;
+    rpc_probe.partial_steps_start=rpc_batch.partial_steps;
     timer.it_value=timer.it_interval=(struct timeval){.tv_usec=3701};
     if (setitimer(ITIMER_PROF,&timer,NULL)) {
         sigaction(SIGPROF,&old,NULL);
@@ -172,6 +174,9 @@ static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int
            rpc_probe.remaining[0],rpc_probe.remaining[1],rpc_probe.remaining[2],
            rpc_probe.chain_sum,rpc_probe.dispatch_short,rpc_probe.dispatch_sum,
            rpc_batch.rearmed-rpc_probe.rearm_start);
+    printf("CPU partial completed=%u steps=%u\n",
+           rpc_batch.partial-rpc_probe.partial_start,
+           rpc_batch.partial_steps-rpc_probe.partial_steps_start);
     for (unsigned i=0;i<3;++i) {
         const unsigned *p=rpc_probe.exit[i];
         printf("CPU exits %s SWI=%u PSR=%u ret=%u load=%u store=%u multi=%u other=%u unknown=%u\n",

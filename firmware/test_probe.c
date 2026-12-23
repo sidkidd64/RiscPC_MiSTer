@@ -52,6 +52,10 @@ int main(void)
     REQUIRE(!rpc_benchmark());
 #if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
     REQUIRE(rpc_probe_base && rpc_batch.translated);
+    REQUIRE(rpc_batch.partial>rpc_probe.partial_start);
+    unsigned short_runs=rpc_batch.partial-rpc_probe.partial_start;
+    unsigned short_steps=rpc_batch.partial_steps-rpc_probe.partial_steps_start;
+    REQUIRE(short_steps>=4*short_runs && short_steps<=11*short_runs);
     unsigned marked=0;
     for (unsigned i=0;i<RPC_PROBE_BYTES/4;i++) {
         unsigned kind=probe_group(rpc_probe_base+(i*4));

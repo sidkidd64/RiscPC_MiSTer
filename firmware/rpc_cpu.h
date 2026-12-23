@@ -6,6 +6,7 @@
 #include "cp15.h"
 #define RPC_TAIL_HANDOFF 1
 #define RPC_STATUS_HANDOFF 1
+#define RPC_PARTIAL_JIT 1
 
 // Only diagnostic metadata, never a source of addresses for execution.
 // One bit per emitted A32 word marks a dynamic data grant check.
@@ -13,6 +14,7 @@ enum { RPC_PROBE_BYTES=4096*1024 };
 struct rpc_probe_state {
     unsigned active, exit[3][8];
     unsigned remaining[3], chain_sum, dispatch_short, dispatch_sum, rearm_start;
+    unsigned partial_start, partial_steps_start;
 };
 extern struct rpc_probe_state rpc_probe;
 extern uintptr_t rpc_probe_base;
@@ -57,6 +59,7 @@ struct rpc_batch {
     // Contiguous stores share one base register on the HPS.
     unsigned done, fetch_pc, fetch_op;
     unsigned watches, unwatch, masked, rearmed;
+    unsigned partial, partial_steps;
     unsigned quiet; // live runs crossing the midpoint without device work
 };
 extern struct rpc_batch rpc_batch;
