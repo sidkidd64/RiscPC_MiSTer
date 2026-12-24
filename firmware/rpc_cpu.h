@@ -150,6 +150,30 @@ static inline void rpc_confirm_linear(struct rpc_watch *w,const uint32_t *base,
         ++rpc_batch.rearmed;
     }
 }
+// One bounded opportunity for very hot chain-only targets to regain
+// their physical code watch after startup. They may never enter the
+// ordinary C retry path. A sample is only a hint, never a permission.
+// The caller supplies the current backing from a valid RAM fetch grant.
+static inline int rpc_retry_snapshot(struct rpc_watch *w,const uint32_t **trusted,
+                                    const uint32_t *base,const uint32_t *copy,
+                                    unsigned offset,unsigned n,int enable)
+{
+    if (rpc_stream_active || *trusted || !base || w->prev ||
+        w->trusted!=trusted || w->revoked!=base || !n || n>256 || offset>256-n ||
+        memcmp(base+offset,copy,n*sizeof(*copy))) return 0;
+    if (!enable) return 1;
+    // rpc_watch_code revokes data grants through every alias in both
+    // privilege banks before publishing trust. Recompute the region
+    // mask from this exact linear extent, never from old slot metadata.
+    uint32_t regions=0;
+    for (unsigned i=0;i<n;++i) regions |= rpc_watch_bit(4*(offset+i));
+    rpc_watch_code(w,base,trusted);
+    if (!*trusted) return 0;
+    rpc_watch_regions(w,regions);
+    w->retry=0; // the next overlap returns to snapshots, with no new retry
+    return 1;
+}
+extern int rpc_rewatch_destination(uint32_t pc,const uint32_t *base,int enable);
 extern const uint32_t *rpc_rom_base;
 extern uint32_t rpc_rom_bytes;
 extern int rpc_devices_idle(void);

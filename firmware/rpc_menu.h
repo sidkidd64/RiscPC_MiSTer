@@ -162,6 +162,24 @@ static void rpc_menu_snapshot(int logfd, const char *data)
 {
     const char *monitor=getenv("RISCPC_MONITOR");
     const char *cpu=getenv("RISCPC_CPU"), *ram=getenv("RISCPC_RAM_MB");
+    // Per-session diagnostics never take over the regular :5 demo log.
+    // Use fixed leaf names only. These are final segments, like OSD profiles.
+    const char *test=getenv("RISCPC_TRACE_NAME");
+    if (test) {
+        const char *path=
+            !strcmp(test,"Compare70")  ? RPC_MENU_DIR "Compare70/Compare70.log" :
+            !strcmp(test,"Classic70")  ? RPC_MENU_DIR "Compare70/Classic70.log" :
+            !strcmp(test,"Baseline70") ? RPC_MENU_DIR "Compare70/Baseline70.log" :
+            !strcmp(test,"RMA70")      ? RPC_MENU_DIR "Compare70/RMA70.log" : NULL;
+        if (path) {
+            struct stat st;
+            if (lstat(RPC_MENU_DIR "Compare70",&st) || !S_ISDIR(st.st_mode) ||
+                rpc_session_copy(logfd,path))
+                dprintf(logfd,"Test log copy failed. Keep RiscPC.log.\n");
+            fsync(logfd);
+            return;
+        }
+    }
     const char *snapshot =
         cpu && !strcmp(cpu,"ARM610") ? RPC_MENU_DIR "RiscPC-600.log" :
         cpu && !strcmp(cpu,"ARM710") ? RPC_MENU_DIR "RiscPC-700.log" :

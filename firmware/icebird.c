@@ -2842,6 +2842,7 @@ static void paint_return(void)
 
 #ifdef ICEBIRD_HDMI
 static void rpc_reserve_report(const char *phase);
+#include "rpc_memory_trace.h"
 // Bounded, read-only view of the error block supplied by Wimp_ReportError.
 static void rpc_wimp_report(uint32_t address)
 {
@@ -2919,6 +2920,7 @@ static inline void rpc_swi_account(uint32_t op)
 {
     unsigned number = (op & 0xffffffu) & ~0x20000u;
 #ifdef ICEBIRD_HDMI
+    rpc_memory_swi(number);
     // Include all Wimp calls (and X variants), CLI, Byte, mode
     // diagnostics and the full set of calls during Paint tracing.
     if (number==5 || number==6 || (number>>8)==0x400 ||
@@ -3200,7 +3202,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.69 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.70 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3229,7 +3231,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.69 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.70 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

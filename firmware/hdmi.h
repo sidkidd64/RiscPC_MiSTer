@@ -922,6 +922,7 @@ static int hdmi_run(int simulate, int chart)
                            (ready-boot_timer.start_tick)/2000,steps,
                            boot_timer.laps,4*boot_timer.laps);
                 rpc_reserve_report("wimp");
+                rpc_rma_sample("wimp",1);
                 puts("Wimp ready. Desktop clock and MiSTer input active.");
             }
             if (tick < next_io) continue;
@@ -937,6 +938,7 @@ static int hdmi_run(int simulate, int chart)
                 if (next!=rpc_stream_active) {
                     cadence.remaining=0;
                     rpc_stream_mode(next);
+                    rpc_rma_sample(next ? "stream_on":"stream_off",1);
                     printf("CPU stream active=%u hz=%u ms=%llu gaps=%u steps=%llu\n",
                            next,hz,now,pcm.gaps,steps);
                 }
@@ -978,6 +980,7 @@ static int hdmi_run(int simulate, int chart)
         if (!simulate && now-then >= 2000) {
             double ms = (double)(now-then);
             rpc_audio_stats(&pcm);
+            rpc_memory_interval(port.width,port.height,port.bpp);
             if (rpc_batch.blocks)
                 printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u quiet=%u watched=%u revoked=%u masked=%u\n",
                        rpc_batch.blocks-prior_blocks,rpc_batch.evictions-prior_evictions,

@@ -75,6 +75,70 @@ static inline unsigned probe_group(uintptr_t ip)
     return P_CPU;
 }
 
+// In the A32 snapshot range r1 and r3 hold the validated fetch grant,
+// and r4 holds the pipelined PC. Save only inert values. No dereference
+// or memory lookup is allowed in the handler. Ignore samples beyond the
+// cap; the pass runs just once, before the first scored desktop window.
+enum { REWATCH_SAMPLES=512, REWATCH_MIN=4, REWATCH_MAX=16 };
+static struct { uint32_t key; uintptr_t backing; } probe_targets[REWATCH_SAMPLES];
+static inline void probe_target(unsigned index,uint32_t tag,uint32_t r15,uintptr_t backing)
+{
+    if (index>=REWATCH_SAMPLES) return;
+    PROBE_WRITE(probe_targets[index].key,tag|((r15-8)&1020u));
+    PROBE_WRITE(probe_targets[index].backing,backing);
+}
+
+// Reacquire the original fetch grant and backing at an arm_exec boundary.
+// A stale sample, table page or remap must leave the existing policy alone.
+static inline const uint32_t *probe_backing(uint32_t key,uintptr_t backing)
+{
+    unsigned bank=key&1u;
+    unsigned index=rpc_entry(key,0)-mappings[0];
+    const struct mapping *m=&grants[bank][0][index];
+    if (!watch_ram || rpc_stream_active || rpc_batch.done || !(key&2u) ||
+        m->tag!=(key&~1020u) || (uintptr_t)m->base!=backing) return NULL;
+    uintptr_t offset=backing-(uintptr_t)main_ram;
+    if (offset>=rpc_ram_bytes || (offset&1023) || table_used[offset>>10] ||
+        mapped_pa[bank][0][index]!=RAM+offset) return NULL;
+    return m->base;
+}
+
+static unsigned probe_rewatch(unsigned samples)
+{
+    const char *setting=getenv("RISCPC_REWATCH");
+    int enable=!setting || !strcmp(setting,"1");
+    unsigned n=samples<REWATCH_SAMPLES ? samples : REWATCH_SAMPLES;
+    unsigned hot=0, matched=0, live=0, best=0;
+    uint32_t top=0;
+    // At most 512 observations and 16 new watches. Group only exact
+    // PC, permission and backing matches. The table is private to this
+    // profiling pass and SIGPROF has already been disarmed.
+    for (unsigned i=0;i<n;i++) {
+        uint32_t key=PROBE_READ(probe_targets[i].key);
+        if (!key) continue;
+        uintptr_t backing=PROBE_READ(probe_targets[i].backing);
+        unsigned hits=1;
+        for (unsigned j=i+1;j<n;j++)
+            if (PROBE_READ(probe_targets[j].key)==key &&
+                PROBE_READ(probe_targets[j].backing)==backing) {
+                ++hits;
+                PROBE_WRITE(probe_targets[j].key,0);
+            }
+        if (hits>best) { best=hits; top=key&~3u; }
+        if (hits<REWATCH_MIN) continue;
+        ++hot;
+        const uint32_t *base=probe_backing(key,backing);
+        if (!base) continue;
+        ++live;
+        if (matched<REWATCH_MAX)
+            matched+=rpc_rewatch_destination(key&~3u,base,enable);
+    }
+    printf("CPU rewatch enabled=%u samples=%u hot=%u live=%u matched=%u armed=%u "
+           "top_pc=%08x top_hits=%u\n",
+           enable,n,hot,live,matched,enable ? matched : 0,top,best);
+    return enable ? matched : 0;
+}
+
 static void probe_sample(int sig,siginfo_t *info,void *context)
 {
     (void)sig; (void)info;
@@ -88,7 +152,13 @@ static void probe_sample(int sig,siginfo_t *info,void *context)
     uintptr_t ip=0;
 #endif
     unsigned group=probe_group(ip);
-    PROBE_WRITE(probe_hits[group],PROBE_READ(probe_hits[group])+1u);
+    unsigned hits=PROBE_READ(probe_hits[group]);
+#if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
+    if (group==P_SNAPSHOT)
+        probe_target(hits,uc->uc_mcontext.arm_r3,uc->uc_mcontext.arm_r4,
+                     uc->uc_mcontext.arm_r1);
+#endif
+    PROBE_WRITE(probe_hits[group],hits+1u);
 }
 
 // Do not take over a timer, blocked signal or handler owned by another user.
@@ -165,6 +235,9 @@ static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int
     printf("CPU profile ms=%llu samples=%u polls=%u input=%u complete=%u quiet=%u\n",
            ms,total,polls,input,!!complete,complete && !polls && !input && total>=100 && !failed);
     if (failed || total<100) { puts("CPU profile insufficient samples"); return; }
+    if (complete && !polls && !input && !rpc_stream_active && watch_ram &&
+        !rpc_batch.reference && !rpc_batch.no_native && !rpc_batch.old_burst)
+        probe_rewatch(count[P_SNAPSHOT]);
     unsigned summary[P_BASE_COUNT];
     probe_totals(count,summary);
     printf("CPU samples");

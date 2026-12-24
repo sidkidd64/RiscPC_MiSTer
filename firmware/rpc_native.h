@@ -1878,6 +1878,23 @@ static inline __attribute__((always_inline)) struct j_block *j_lookup(
     return j_replace(key,pc,h);
 }
 
+// Outside arm_exec. Never do a replacing lookup, translate a page,
+// update a link or compile code here. Skip revoked non-linear traces,
+// whose storage contains PCs rather than instruction words.
+int rpc_rewatch_destination(uint32_t pc,const uint32_t *base,int enable)
+{
+    unsigned h=((pc>>2) ^ (pc>>13) ^ (pc>>21)) & (J_SETS-1);
+    for (unsigned way=0;way<J_WAYS;way++) {
+        unsigned i=h*J_WAYS+way;
+        struct j_block *b=j_cache+i;
+        if ((b->key&~1u)!=(pc|2) || !b->count || b->count>J_MAX ||
+            (b->other&J_TRACE)) continue;
+        if (rpc_retry_snapshot(j_watch+i,&b->trusted,base,j_snapshot[i],
+                               (pc>>2)&255,b->count,enable)) return 1;
+    }
+    return 0;
+}
+
 // A remap must reject a trusted ROM or watched RAM backing. A revoked
 // trace has no linear snapshot. Only exact linear matches count toward
 // a possible retry, and only on C entry, never in the A32 link loop.
@@ -2142,4 +2159,9 @@ successor:
 }
 #else
 void rpc_reset_translations(void) {}
+int rpc_rewatch_destination(uint32_t pc,const uint32_t *base,int enable)
+{
+    (void)pc; (void)base; (void)enable;
+    return 0;
+}
 #endif

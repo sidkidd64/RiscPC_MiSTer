@@ -71,6 +71,9 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     bus.ram[0xd4] = 0xc0;                 // speaker on, volume 4, voice 1
     if (drives) bus.ram[0xc5] |= 2;        // retain numbered mode during !Boot
     rpc_reserve_setup(direct,drives,noboot);
+    const char *trace=getenv("RISCPC_RMA_TRACE");
+    rpc_trace70=rpc_reserve_profile && trace && !strcmp(trace,"1");
+    if (rpc_trace70) puts("RMA trace enabled");
     unsigned sum = 1;
     for (unsigned i = 16; i < 256; ++i)
         if (i != 0x3f) sum += bus.ram[i];

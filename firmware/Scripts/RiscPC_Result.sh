@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.69. Read the current log without launching a core.
+# RiscPC v0.0.70. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -19,7 +19,8 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         for (i=6; i<=NF; i++)
             if ($i=="RAM" && $(i-1)=="MiB") model=model " " $(i-2) " MiB"
         line = mean = quiet = older = ""
-        ended = reached = reached16 = all_steps = all_ms = 0
+        ended = reached = reached16 = reached19 = reached20 = all_steps = all_ms = 0
+        ready = rma = rewatch = ""
         found = total = elapsed = 0
         stream = sessions = gaps = before = invalid = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
@@ -59,6 +60,16 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             if (hits[second]) profile=profile sprintf("\n%s %.1f%%",label[second],100*hits[second]/sum)
         } else profile="CPU-Profil unvollstaendig."
         samples=0
+    }
+    /^CPU rewatch / && $7~/^matched=[0-9]+$/ && $8~/^armed=[0-9]+$/ {
+        rewatch="Codebloecke erneut beobachtet  " substr($8,7)
+    }
+    /^Guest diagnostic / && $3~/^marker=(rma_text|rma_generate|font_text|font_generate|postmortem|set_mode)$/ {
+        if ($3~/rma/) rma="Hinweis auf RMA-Fehler"
+        else if ($3~/font/ && !rma) rma="Hinweis auf Font-Fehler"
+    }
+    /^RMA utility / && $3=="phase=after" && $4~/^largest=[0-9]+$/ && $5~/^free=[0-9]+$/ {
+        ready=sprintf("RMA nach Test  frei %.1f KiB  groesster Block %.1f KiB",substr($5,6)/1024,substr($4,9)/1024)
     }
     /^CPU stream / {
         if (NF!=7 || $3!~/^active=[01]$/ || $4!~/^hz=[0-9]+$/ ||
@@ -116,6 +127,8 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             all_ms += ms
             if (steps+0 >= 15000*ms) reached++
             if (steps+0 >= 16000*ms) reached16++
+            if (steps+0 >= 19000*ms) reached19++
+            if (steps+0 >= 20000*ms) reached20++
             if (found >= 3) {
                 mean = sprintf("%.3f MIPS", total / elapsed / 1000)
                 goal = (total >= 15000*elapsed ? "15 MIPS erreicht" : "Unter 15 MIPS")
@@ -131,6 +144,8 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             print "Desktop-Ziel  " goal
             print "Fenster ab 15 MIPS  " reached " von " found
             print "Fenster ab 16 MIPS  " reached16 " von " found
+            print "Fenster ab 19 MIPS  " reached19 " von " found
+            print "Fenster ab 20 MIPS  " reached20 " von " found
             printf "Gesamt %.0f s  %.3f MIPS\n", all_ms/1000, all_steps/all_ms/1000
             if (found>=10) {
                 print "15 MIPS in allen Fenstern  " (reached==found ? "Ja" : "Nein")
@@ -140,6 +155,9 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
         if (invalid || stream) print "Stream-Messung unvollstaendig."
         else if (sessions) print "Stream-Phasen  " sessions "   PCM-Luecken  " gaps
+        if (rewatch) print rewatch
+        if (ready) print ready
+        if (rma) print rma
         if (profile) print profile
         if (line) {print "Letztes volles 30s-Fenster"; print line}
         else print "Noch keine 30s-Messung."
