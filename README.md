@@ -4,6 +4,18 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.72 — StrongARM CPU test
+
+[MiSTer test instructions (German)](firmware/STRONGARM-72.md)
+
+This branch uses the existing v0.0.57 FPGA. For the isolated test, copy
+only SD/Scripts/RiscPC_RMA72.sh and SD/games/RiscPC/Compare72 from the
+CPU artifact to the corresponding locations on the card. Leave your
+installed CPU and disks in place. RMA72 runs on a temporary boot copy.
+Changes in that copy are discarded on exit. The two optional controls
+isolate the stream load retry and the idle clock policy. Speed72 compares
+v64 through v72 with identical workloads. Measure the live desktop separately.
+
 ## v0.0.57 — CPU and IDE profiles in the MiSTer OSD
 
 [GitHub Actions build](https://github.com/sidkidd64/RiscPC_MiSTer/actions/workflows/icebird-fpga.yml) · [Deutsche Anleitung](firmware/START-DE.txt)

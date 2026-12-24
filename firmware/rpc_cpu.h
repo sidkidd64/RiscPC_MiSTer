@@ -20,6 +20,8 @@
 // Host policy only. Never change modes in an executing guest slice.
 extern unsigned rpc_stream_active;
 extern unsigned rpc_stream_stm;
+extern unsigned rpc_stream_load, rpc_stream_hits;
+extern uint32_t *rpc_stream_read_page(uint32_t tag);
 extern void rpc_stream_mode(unsigned);
 extern void rpc_reset_translations(void);
 extern unsigned rpc_stream_exits[8];

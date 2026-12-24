@@ -241,10 +241,11 @@ static inline uint32_t rpc_audio_level(struct rpc_audio *a, uint32_t v)
     return ((uint32_t)l<<16) | (uint16_t)r;
 }
 
-static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
+// Consume only elapsed host time. The cadence wrapper may service a
+// silent hold early, but the same integer carry owns every PCM frame.
+static void rpc_audio_service(struct rpc_audio *a, unsigned long long tick)
 {
     unsigned long long dt = tick - a->tick;
-    if (dt < 250) return;
     a->tick = tick;
     // Long rendering or scheduler stalls advance the FPGA clock without
     // running the guest mixer. The same bytes across a stall therefore
@@ -366,6 +367,11 @@ static void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
     // be refilled on the next call without any gap in the output.
     if (!a->nonzero && a->queued) a->playing = a->queued = 0;
     rpc_audio_publish(a);
+}
+
+static inline void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
+{
+    if (tick-a->tick>=250) rpc_audio_service(a,tick);
 }
 
 // Interval counters for demo playback. Always reset after the Live

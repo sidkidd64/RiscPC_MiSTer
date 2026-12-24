@@ -650,9 +650,41 @@ static void rpc_cadence_start(uint64_t now)
     cadence.enabled=rpc_profile->cpu==CPUModel_SA110 && !rpc_batch.reference &&
         !rpc_batch.old_burst && !rpc_batch.no_native && (!opt || strcmp(opt,"1"));
     cadence.legacy=opt && !strcmp(opt,"3");
+    cadence.idle_pcm=cadence.enabled && !cadence.legacy && (!opt || strcmp(opt,"5"));
     cadence.remaining=cadence.skipped=cadence.io=0;
     cadence.last=now;
-    printf("Host cadence slice=200 max_slices=%u\n",!cadence.enabled ? 1 : cadence.legacy ? 3 : 5);
+    printf("Host cadence slice=200 max_slices=%u idle_pcm=%u\n",
+           !cadence.enabled ? 1 : cadence.legacy ? 3 : 5,cadence.idle_pcm);
+}
+
+// In the last 90 ticks before PCM service the normal policy has no
+// room left to skip even one host poll. On a silent desktop pay the
+// elapsed part of a held bank now instead of polling repeatedly until
+// the deadline. Do not advance to an estimated time or extend a deadline.
+// For dt < 250, (dt*3 + carry)/125 <= 6. Keep another six frames clear
+// of the next RAM probe or bank completion. This can only add silence
+// to the output ring and credit to a hold, never consume guest samples.
+static inline int rpc_idle_hold(const struct rpc_audio *a,uint64_t tick)
+{
+    if (!cadence.idle_pcm || rpc_stream_active || !rpc_realtime || cadence.io ||
+        arm.event || (arm.mode&15)==IRQ || (arm.mode&15)==FIQ ||
+        !a->hold || !a->serial || !a->remaining || a->playing || a->queued ||
+        a->fade_in || a->fade_out || a->retry || a->delay || a->debt ||
+        tick-a->last_input<2000000 || !sd0.initialized || !(sd0.control&0x20) ||
+        sd0.generation!=a->generation || sd0.hz!=20833 || a->hz!=sd0.hz)
+        return 0;
+    unsigned limit=a->probed ? a->hold : a->hold*3/4;
+    return a->credit+12<limit;
+}
+
+static inline void rpc_cadence_audio(struct rpc_audio *a,uint64_t tick)
+{
+    uint64_t age=tick-a->tick;
+    if (age<250) {
+        if (age<160 || !rpc_idle_hold(a,tick)) return;
+        if (probe_running) ++cadence.stats.early_pcm;
+    }
+    rpc_audio_service(a,tick);
 }
 
 // Recheck activity even between adjacent slices. Each complete arm_exec
@@ -729,10 +761,10 @@ static void rpc_cadence_report(void)
     // Extra catch-up calls are debited here. Existing timer writes and
     // unrelated wall-clock queries are not host polling opportunities.
     if (slices) printf("CPU cadence single=%u double=%u triple=%u quad=%u quint=%u catchups=%u "
-                       "saved=%.1f%% slow=%u max_us=%llu grouped_max_us=%llu\n",
+                       "saved=%.1f%% slow=%u max_us=%llu grouped_max_us=%llu early_pcm=%u\n",
         s->groups[0],s->groups[1],s->groups[2],s->groups[3],s->groups[4],s->catchups,
         100.0*(omitted-s->catchups)/slices,s->slow,
-        (unsigned long long)(s->peak/2),(unsigned long long)(s->group_peak/2));
+        (unsigned long long)(s->peak/2),(unsigned long long)(s->group_peak/2),s->early_pcm);
 }
 
 // One complete 30 s window in live 640x480x8, independent of the test
@@ -841,6 +873,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned watched0=0, revoked0=0, masked0=0;
     unsigned kept0=0, busy0=0, loads0=0;
     unsigned fast_vram0=0, fast_alias0=0, native_vram0=0, native_stm0=0;
+    unsigned stream_hits0=0;
     unsigned defer0=0, tail0=0, cold0=0, miss0=0, empty0=0;
     unsigned handoff0=0, calls0=0, returns0=0, psr0=0;
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
@@ -895,7 +928,7 @@ static int hdmi_run(int simulate, int chart)
                 if (!hdmi_online(&port,tick/2000)) break;
             }
             probe_mark(P_AUDIO);
-            rpc_audio_tick(&pcm,tick);
+            rpc_cadence_audio(&pcm,tick);
             if (rpc_realtime) {
                 probe_mark(P_SYNC);
                 rpc_sync(tick);
@@ -999,6 +1032,10 @@ static int hdmi_run(int simulate, int chart)
                            rpc_stream_empty[2],rpc_stream_empty[3]);
                 memset(rpc_stream_empty,0,sizeof rpc_stream_empty);
                 native_stm0=rpc_batch.native_stm;
+                if (rpc_stream_active || rpc_stream_hits!=stream_hits0)
+                    printf("JIT load enabled=%u rescued=%u\n",
+                           rpc_stream_load,rpc_stream_hits-stream_hits0);
+                stream_hits0=rpc_stream_hits;
                 if (rpc_stream_active) {
                     const unsigned *x=rpc_stream_exits;
                     store_report(rpc_batch.fast_vram-fast_vram0,rpc_batch.fast_alias-fast_alias0);

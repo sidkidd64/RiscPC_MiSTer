@@ -113,7 +113,7 @@ def test(command, folder, archive):
         src.write_bytes(b'Not a FileCore volume')
         run()
         assert not dst.exists()
-    print('PASS: RMA71 copy, guest command placement, source and destination protection, FileCore readback')
+    print('PASS: Auto-RMA copy, guest command placement, source and destination protection, FileCore readback')
 
 
 if __name__ == '__main__':

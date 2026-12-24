@@ -9,7 +9,9 @@
 
 int main(int argc, char **argv)
 {
-    int stress=argc==2 && !strcmp(argv[1],"--stall");
+    int stress=argc>=2 && !strcmp(argv[argc-1],"--stall");
+    int idle=argc>=2 && !strcmp(argv[1],"--idle");
+    unsigned fast_at=idle ? 9000 : 1000;
     rpc_input_reset();
     rpc_batch.trace=0;
     rpc_realtime=rpc_pcm_live=1;
@@ -28,6 +30,7 @@ int main(int argc, char **argv)
     rpc_last_tick=0;
     rpc_cadence_start(now);
     assert(cadence.enabled);
+    probe_running=idle;
     video_ctrl=0x20;
     display.bounds=15;
     display.raw[0x84]=640; display.raw[0x94]=480;
@@ -48,7 +51,7 @@ int main(int argc, char **argv)
         now+=20+seed%21;
         unsigned ms=now/2000;
         unsigned loud=ms>=41000 && ms<49000;
-        unsigned fast=ms>=1000 && ms<49000;
+        unsigned fast=ms>=fast_at && ms<49000;
         if(fast!=high) {
             sd0.hz=fast ? 41666:20833;
             high=fast;
@@ -68,7 +71,7 @@ int main(int argc, char **argv)
             if(a.playing||a.queued||a.fade_out||a.retry) skipped_active++;
             continue;
         }
-        rpc_audio_tick(&a,now);
+        rpc_cadence_audio(&a,now);
         rpc_sync(now);
         rpc_cadence_next(now,next_io,&a);
         while(read<a.written) {
@@ -93,9 +96,13 @@ int main(int argc, char **argv)
     }
     printf("active %u..%u ms transitions=%u calls_without_stream=%u onset=%u ms frames=%u gaps=%u active_skipped=%u idle_skipped=%u hash=%08x\n",began,ended,transitions,sampled,onset,read,a.gaps,skipped_active,skipped,sum);
     assert(skipped>0 && skipped_active==0);
-    assert(transitions==2 && !sampled && !mode && began>1000 && began<1060 && ended>=49230 && ended<49300);
+    assert(transitions==2 && !sampled && !mode && began>fast_at && began<fast_at+60 && ended>=49230 && ended<49300);
     assert(read==2399996 && a.gaps==(stress ? 10 : 0));
-    assert(sum==(stress ? 0xb04eeceeu : 0x1fc48b7au));
+    if (idle) {
+        printf("Idle handoff early_pcm=%u\n",cadence.stats.early_pcm);
+        assert(!!cadence.stats.early_pcm==!!cadence.idle_pcm);
+        assert(onset==41044 && sum==(stress ? 0x170a52bdu : 0x6562b1c6u));
+    } else assert(sum==(stress ? 0xb04eeceeu : 0x1fc48b7au));
     puts("PASS: serial sound, 440-frame source banks, host timing and profile changes");
     free(main_ram);
 }

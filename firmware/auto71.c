@@ -92,7 +92,7 @@ static int plan_copy(struct vga_fix *fix)
         memcpy(fix->after,fix->before,512);
         memset(fix->after+LOCAL,' ',sizeof marker-2);
         memcpy(fix->after+LOCAL,request,sizeof request-1);
-        printf("RMA71: !Boot.%s.Boot.Desktop +132 KiB via guest AddToRMA\n",paths[i]);
+        printf("Auto-RMA: !Boot.%s.Boot.Desktop +132 KiB via guest AddToRMA\n",paths[i]);
         return 0;
     }
     return -1;
@@ -123,17 +123,17 @@ int main(int argc, char **argv)
     if (argc!=2 || fstat(0,&st) || !S_ISREG(st.st_mode) ||
         st.st_size!=VGA_SECTORS*512 || (fcntl(0,F_GETFL)&O_ACCMODE)!=O_RDONLY ||
         flock(0,LOCK_EX|LOCK_NB) || plan_copy(&fix)) {
-        fputs("RMA71: Need an idle HD4-46 image with the original UniBoot 0.26 Desktop and AddToRMA.\n",stderr);
+        fputs("Auto-RMA: Need an idle HD4-46 image with the original UniBoot 0.26 Desktop and AddToRMA.\n",stderr);
         return 1;
     }
     int out=open(argv[1],O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if (out<0) { perror(argv[1]); return 1; }
     int bad=copy_image(out,&fix);
     if (close(out) || bad) {
-        fputs("RMA71: Copy or readback failed. Check free space.\n",stderr);
+        fputs("Auto-RMA: Copy or readback failed. Check free space.\n",stderr);
         unlink(argv[1]);
         return 1;
     }
-    puts("RMA71: verified temporary copy. Check RMA resize_request in the guest log.");
+    puts("Auto-RMA: verified temporary copy. Check RMA resize_request in the guest log.");
     return 0;
 }

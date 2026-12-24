@@ -403,6 +403,7 @@ static void invalidate_mappings(void)
 }
 
 unsigned rpc_stream_active, rpc_stream_stm, rpc_stream_exits[8], rpc_stream_empty[4];
+unsigned rpc_stream_load, rpc_stream_hits;
 void rpc_stream_mode(unsigned on)
 {
     on=!!on;
@@ -413,6 +414,8 @@ void rpc_stream_mode(unsigned on)
     invalidate_mappings();
     const char *opt=on ? getenv("RISCPC_STREAM_STM") : NULL;
     rpc_stream_stm=on && (!opt || strcmp(opt,"0"));
+    opt=on ? getenv("RISCPC_STREAM_LOAD") : NULL;
+    rpc_stream_load=on && (!opt || strcmp(opt,"0"));
     rpc_stream_active=on;
 }
 
@@ -2129,6 +2132,7 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
     *pa = *saved | (va & 1023);
     return m->base + ((va >> 2) & 255);
 }
+#include "rpc_load72.h"
 #endif
 
 // RPCEmu RPCSA: FDC37C665GT configuration, not active peripheral devices.
@@ -3225,7 +3229,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.71 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.72 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3254,7 +3258,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.71 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.72 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

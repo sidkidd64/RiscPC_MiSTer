@@ -97,7 +97,7 @@ struct j_emit {
     unsigned write_tag;   // normal STR/STM path, r8 holds the expected tag
     unsigned single_store;// a single STR[B] can retire after the side exit
     unsigned stm_store;   // ordinary STM, no PC, user bank or ambiguous writeback
-    unsigned single_read; // prefix mask, only uncommitted single LDR[B] tag misses
+    unsigned single_read; // single LDR[B] tag misses, plus LDRSH at prefix zero
     // Output and patch arrays are written before use. Avoid clearing
     // them on every compile attempt, even for an unsupported first op.
     uint16_t check[(J_WORDS+15)/16];
@@ -839,6 +839,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         // that the halfword never crosses the 1 KiB grant boundary.
         je(e,0xe3c66001); // BIC r6,r6,#1
         j_address(e,1,1,0,n,0);
+        if (!n) e->single_read|=1u; // bit zero never selects the direct scalar handoff
         je(e,0xe19980f8); // LDRSH r8,[r9,r8]
         if (cond==14) { j_loaded(e,8,RD); e->pending=4; return 0; }
         j_store(e,RD,8);
@@ -1161,6 +1162,27 @@ static void j_read_retry(struct j_emit *e,unsigned at,unsigned pending,unsigned 
 }
 #endif
 
+// Cold stub only on a stream block's first single-load tag miss.
+// Keep r6 (VA), r7 (possible writeback), the chain and all guest state.
+// A successful fill returns the backing in r9 and rejoins exactly where
+// a primary hit would. Guest flags remain in r4/r5, as for the original
+// CMP. A rejection takes the unmodified zero-prefix rollback path.
+static void j_stream_load_retry(struct j_emit *e,unsigned at,unsigned pending)
+{
+    if (e->at+9+pending*2>J_WORDS) return;
+    unsigned begin=e->at;
+    je(e,0xe92d500f);                 // PUSH {r0-r3,r12,lr}
+    je(e,0xe1a0000c);                 // MOV r0,r12 (expected read tag)
+    j_li(e,12,(uintptr_t)&rpc_stream_read_page);
+    je(e,0xe12fff3c);                 // BLX r12
+    je(e,0xe1a09000);                 // MOV r9,r0
+    je(e,0xe3500000);                 // CMP r0,#0
+    je(e,0xe8bd500f);                 // POP {r0-r3,r12,lr}
+    unsigned back=(at+1)-(e->at+2);
+    je(e,0x1a000000 | (back&0xffffff)); // BNE after the primary guard
+    for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
+}
+
 // A second write permission can rescue an alternating pair of RAM
 // pages. This branch is emitted only in stream mode. A hit returns
 // BEFORE the code-alias and span tests. r6 and any writeback survive.
@@ -1264,6 +1286,9 @@ static void j_finish(struct j_emit *e,unsigned result)
         if (!rpc_stream_active && (e->read_tag&(1u<<prefix)))
             j_read_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
 #endif
+        if (!prefix && rpc_stream_load && rpc_stream_active &&
+            (e->single_read&e->read_tag&1u))
+            j_stream_load_retry(e,at,1+e->guards-i);
         if (e->write_tag&(1u<<prefix)) {
             unsigned reject=j_pixel_retry(e,prefix,1+e->guards-i);
             j_write_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
@@ -1578,8 +1603,9 @@ unavailable:
 // links traversed and remaining budget (8 bits each). A body can
 // consume at most 200 guest instructions, including its in-block back edges.
 // r12 returns the retired prefix and the guard-exit flag. A stream body
-// may call only the register-preserving wrappers for VRAM stores.
-// No MMIO, mapping changes, permission changes or writes to the executing
+// may call wrappers for tracked stores or a checked plain-memory read.
+// The latter may fill a read slot and mark a page-table page. It never
+// changes guest mappings or the fetch grant. No MMIO or writes to the executing
 // physical page can retire in a native body. Validate the entire target,
 // grant and backing data before every indirect transfer, even on a hit.
 // The sole chain target is a bounded *host* cell in the published code
@@ -1613,6 +1639,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "mov r12,#0\n"
         "stm sp,{r10,r11,r12}\n"
         "ldr r12,[sp,#72]\n"        // C-selected initial cell
+        "add r11,r11,#256\n"        // cancel the sentinel for the first body
         "b 1f\n"
         "2:\n"
         // Cross-page edge. The fetch table starts 2048 bytes before
@@ -1633,15 +1660,16 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "mov r12,r12,lsr #16\n"
         "mov r10,r9\n"
         "1:\n"
-        "add r11,r11,#256\n"
         "add r8,r8,r12,lsl #6\n"
         "blx r8\n"
+        // Start the relative-hint load before the side-exit test. Even a
+        // rejected first instruction still has a live active descriptor.
+        "ldrsh r6,[r10,#8]\n"
         "cmp r12,#128\n"
         "bhs 6f\n"
         // Relative hints use the active descriptor as base. The
         // actual PC and mode still have to match the full target key.
         "ldrd r8,r9,[sp,#64]\n"
-        "ldrsh r6,[r10,#8]\n"
         "sub r11,r11,r12\n"
         "sub r7,r4,r9\n"
         "add r9,r10,r6,lsl #4\n"
@@ -1650,16 +1678,21 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         // four aligned fields of the next descriptor share one load.
         "stm sp,{r10,r11,r12}\n"
         "ldmia r9,{r6,r8,r12,lr}\n"  // key, backing, link/cell, count/fetch/other
+        // Speculatively charge the edge. A rejected candidate restores
+        // the uncharged state from sp. Secondary and set hits join at 9
+        // without charging again. Keep the low byte unchanged.
+        "add r11,r11,#256\n"
         "cmp r6,r7\n"
         "bne 5f\n"
         "9:\n"
         // The common case is a published full body that fits. Check
         // the companion table only for short budgets at label 20.
-        // A32 can compare one shifted operand for free. For low
-        // bytes n and b, (n<<24)-1 < (b<<24) iff 0 < n <= b
-        // (unsigned, n==0 wraps to UINT32_MAX). Ignore all other bits.
-        "mov r7,lr,lsl #24\n"
-        "sub r7,r7,#1\n"
+        // The charged state s in r11 now satisfies 0 < s < 2^16,
+        // even at an exact fit with no earlier hops. For low bytes n
+        // and b, (n<<24)-s < (b<<24) iff 0 < n <= b. A zero count
+        // wraps above every possible budget, including b=0. Fold the
+        // shift into RSB, preserving C across TEQ as before.
+        "rsb r7,r11,lr,lsl #24\n"
         "rsbs r7,r7,r11,lsl #24\n"
         // Indirect loops (MOV/LDR/LDM pc) can return to this exact
         // live descriptor. Its entire grant and code, even when held
@@ -1741,6 +1774,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "27:\n"
         "ldr r11,[sp,#4]\n"
         "ldr r12,[sp,#48]\n"
+        "add r11,r11,#256\n"        // restore charged state after borrowing r11
         "b 4b\n"
         // Tiny bodies have one to three words. Keep both the budget
         // and selected cell in registers. Never read a word beyond
@@ -1819,13 +1853,15 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "sub r10,r9,r12\n"
         "add r12,r12,#262144\n"
         "add r10,r12,r10,lsr #1\n"   // 8 bytes per 16-byte descriptor
-        "ldrh r12,[r10,#4]\n"
-        "cmp r7,r12\n"
-        "ldrhs r12,[r10,#4]\n"
-        "bhs 22b\n"
+        // Fetch both adjacent forms once. The lengths live in their
+        // low halves. Shift away the host cell, preserving the selected
+        // word for the common validation at 22. UINT16_MAX never fits.
         "ldr r12,[r10]\n"
-        "uxth r10,r12\n"
-        "cmp r7,r10\n"
+        "ldr r10,[r10,#4]\n"
+        "mov r7,r7,lsl #16\n"
+        "cmp r7,r10,lsl #16\n"
+        "movhs r12,r10\n"
+        "cmplo r7,r12,lsl #16\n"
         "bhs 22b\n"
         "23:\n"
         "ldmia sp,{r10,r11,r12}\n"
@@ -2037,6 +2073,12 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             pc=b->key&~3u;
             n=b->count;
         }
+        // Most desktop slices stop at a short form (1024) or a target
+        // that no longer fits (256). Both are pure retirement results,
+        // never guards, deferred destinations or exception handoffs.
+        // Bypass the probes and all direct-operation classifiers, but
+        // publish exactly the same final guest PC and live opcode.
+        if (ret&(256|1024)) goto ordinary;
         if (__builtin_expect(rpc_probe.active && (ret&(128|512)),0))
             j_exit_class(ret&512 ? 2 : !!(ret&64));
         // Classify a sparse sample of unplanned exits. No extra guest

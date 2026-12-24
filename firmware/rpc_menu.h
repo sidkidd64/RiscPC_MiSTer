@@ -167,6 +167,9 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
+            !strcmp(test,"RMA72")       ? RPC_MENU_DIR "Compare72/RMA72.log" :
+            !strcmp(test,"Control72")   ? RPC_MENU_DIR "Compare72/Control72.log" :
+            !strcmp(test,"Clock72")     ? RPC_MENU_DIR "Compare72/Clock72.log" :
             !strcmp(test,"RMA71")      ? RPC_MENU_DIR "Compare71/RMA71.log" :
             !strcmp(test,"Manual71")   ? RPC_MENU_DIR "Compare71/Manual71.log" :
             !strcmp(test,"Control71")  ? RPC_MENU_DIR "Compare71/Control71.log" :
@@ -177,7 +180,8 @@ static void rpc_menu_snapshot(int logfd, const char *data)
             !strcmp(test,"RMA70")      ? RPC_MENU_DIR "Compare70/RMA70.log" : NULL;
         if (path) {
             struct stat st;
-            const char *dir=strstr(path,"/Compare71/") ?
+            const char *dir=strstr(path,"/Compare72/") ? RPC_MENU_DIR "Compare72" :
+                strstr(path,"/Compare71/") ?
                 RPC_MENU_DIR "Compare71" : RPC_MENU_DIR "Compare70";
             if (lstat(dir,&st) || !S_ISDIR(st.st_mode) ||
                 rpc_session_copy(logfd,path))
