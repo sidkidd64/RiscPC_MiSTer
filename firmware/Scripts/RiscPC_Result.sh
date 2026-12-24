@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.72. Read the current log without launching a core.
+# RiscPC v0.0.73. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -18,7 +18,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         model = $2 " " $5
         for (i=6; i<=NF; i++)
             if ($i=="RAM" && $(i-1)=="MiB") model=model " " $(i-2) " MiB"
-        line = mean = quiet = older = ""
+        line = mean = quiet = older = raster = ""
         ended = reached = reached16 = reached19 = reached20 = all_steps = all_ms = 0
         auto71 = ready = rma = rewatch = ""
         found = total = elapsed = 0
@@ -94,7 +94,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         stream=active
     }
     /^Desktop series ended / { ended=1 }
-    /^HDMI VIDC20 / && found && ($3!="640x480" || $4!="8bpp") { ended=1 }
+    /^HDMI VIDC20 / && found && (($3 "/8")!=raster || $4!="8bpp") { ended=1 }
     /^Desktop window / {
         polls = mips = native = fps = input = ms = steps = screen = ""
         for (i=3; i<=NF; i++) {
@@ -109,8 +109,10 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             if (pair[1]=="input") input=pair[2]
         }
         if (ms ~ /^[0-9]+$/ && ms+0 >= 30000 && steps ~ /^[0-9]+$/ &&
-            screen == "640x480/8" && mips ~ /^[0-9]+[.][0-9]+$/ &&
+            (screen == "640x480/8" || screen == "800x600/8") && mips ~ /^[0-9]+[.][0-9]+$/ &&
             native ~ /^[0-9]+[.][0-9]+%$/ && fps ~ /^[0-9]+[.][0-9]+$/ && input ~ /^[0-9]+$/) {
+            if (raster && screen != raster) { ended=1; next }
+            raster=screen
             # No single window can establish the desktop goal. Keep the
             # last complete result from the initial uninterrupted run.
             line = "CPU " mips " MIPS  Nativ " native "\nHDMI ACK/s " fps "  Eingaben " input
@@ -139,7 +141,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         } else ended=1
     }
     END {
-        print "RiscPC 640x480 256 Farben"
+        print "RiscPC " (raster=="800x600/8" ? "800x600" : "640x480") " 256 Farben"
         if (model) print model
         if (boot) print boot
         if (mean) {

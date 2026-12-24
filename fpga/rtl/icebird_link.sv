@@ -15,7 +15,7 @@ module icebird_link (
     output wire [15:0] pcm_left, pcm_right,
     input  wire [18:0] pixel_addr,
     output wire [23:0] pixel,
-    output wire live, indexed, vga,
+    output wire live, indexed, vga, svga,
     output wire [28:0] addr,
     output wire [7:0] burst,
     output wire rd, wr,
@@ -29,7 +29,8 @@ module icebird_link (
                      INPUT_HEAD = 32'h34000080, INPUT_RING = 32'h34000400,
                      PCM_BASE = 32'h34010000,
                      EVEN_BUF = 32'h34040000, ODD_BUF = 32'h34080000,
-                     EVEN_VGA = 32'h34100000, ODD_VGA = 32'h34180000;
+                     EVEN_VGA = 32'h34100000, ODD_VGA = 32'h34180000,
+                     EVEN_RGB = 32'h34200000, ODD_RGB = 32'h34400000;
     localparam [3:0] IDLE=0, BEACON=1, REQUEST=2, HEADER_DATA=3,
                      READ_BLOCK=4, COPY=5, CHECK=6, CHECK_DATA=7,
                      WRITE_EVENT=8, WRITE_HEAD=9, SCAN_REQ=10, SCAN_COPY=11,
@@ -38,20 +39,31 @@ module icebird_link (
     reg [23:0] ack;
     reg [31:0] last_header;
     wire [23:0] ticket = last_header[23:0];
-    // RGB565 and boot modes are double-buffered on chip. At 8 bpp the
-    // DDR slots are the two video banks. Fetch the new palette in advance,
-    // latch the slot at blank and prefetch the pixels through a 16 KiB FIFO.
-    wire loading_vga = last_header[31:24] == 8'h44;
+    // Both native resolutions stream through a 16 KiB FIFO. Indexed
+    // frames in the 512 KiB slots have palettes immediately after the
+    // pixels. Truecolour uses separate 2 MiB slots with no palette.
+    wire loading_rgb = last_header[31:24] == 8'h54 || last_header[31:24] == 8'h55;
+    wire loading_svga = last_header[31:24] == 8'h53 || last_header[31:24] == 8'h55;
+    wire loading_vga = last_header[31:24] == 8'h44 || loading_svga || loading_rgb;
     wire [31:0] base = loading_vga ?
-            ((ticket[0] ? ODD_VGA : EVEN_VGA) + 32'd307200) :
+            ((ticket[0] ? ODD_VGA : EVEN_VGA) + (loading_svga ? 32'd480000 : 32'd307200)) :
             (ticket[0] ? ODD_BUF : EVEN_BUF);
-    reg front_vga, restart_scan, scan_slot, resume_copy;
-    reg [15:0] fetched, consumed;
-    wire [31:0] scan_base = scan_slot ? ODD_VGA : EVEN_VGA;
+    reg front_vga, front_svga, front_rgb, restart_scan, scan_slot, scan_rgb, resume_copy;
+    reg [17:0] fetched, consumed;
+    // Hold the old address even if the front format changes while a
+    // scan request is stalled. Both selectors reload on restart_scan.
+    wire [31:0] scan_base = scan_rgb ? (scan_slot ? ODD_RGB : EVEN_RGB) :
+                                       (scan_slot ? ODD_VGA : EVEN_VGA);
     wire scan_busy = state == SCAN_REQ || state == SCAN_COPY;
-    wire need_pixels = front_vga && live && fetched < 16'd38400 &&
-                       fetched <= consumed + 16'd2016;
+    wire [17:0] scan_words = front_rgb ? (front_svga ? 18'd240000 : 18'd153600) :
+                                        (front_svga ? 18'd60000 : 18'd38400);
+    wire need_pixels = front_vga && live && fetched < scan_words &&
+                       fetched <= consumed + 18'd2016;
+    // Only let scanout jump the audio queue while the stream buffer
+    // is below one quarter full. In SVGA RGB this is 1024 pixels.
+    wire urgent_scan = need_pixels && fetched < consumed + 18'd512;
     assign vga = front_vga;
+    assign svga = front_svga;
     wire loading_indexed = last_header[31:24] == 8'h42;
     reg primed, front, front_indexed, notify_hps;
     reg frame_pending, init_head;
@@ -68,7 +80,7 @@ module icebird_link (
     reg [31:0] control;
     reg [15:0] pcm_block;
     reg [11:0] pcm_put, pcm_take;
-    reg [9:0] pcm_counter;
+    reg [11:0] pcm_counter;
     reg [31:0] pcm_out;
     reg pcm_running, pcm_pair_valid;
     wire pcm_busy = state == PCM_REQ || state == PCM_COPY;
@@ -90,7 +102,7 @@ module icebird_link (
         pcm_pair <= pcm_fifo[pcm_take[10:1]];
         pcm_pair_valid <= level != 0;
     end
-    // 25.2 MHz / 525 = 48 kHz. A 1024-frame prefill absorbs scheduler
+    // 40 MHz x 3/2500 = 48 kHz independent of raster timing. A 1024-frame prefill absorbs scheduler
     // jitter. An underrun mutes the output until the buffer fills again.
     always @(posedge clk) begin
         if (reset) begin
@@ -106,8 +118,8 @@ module icebird_link (
                 pcm_put <= pcm_put + 2'd2;
                 if (&pcm_put[5:1]) pcm_block <= pcm_block + 1'd1;
             end
-            if (pcm_counter == 10'd524) begin
-                pcm_counter <= 0;
+            if (pcm_counter >= 12'd2497) begin
+                pcm_counter <= pcm_counter - 12'd2497;
                 if (pcm_pair_valid && level != 0 && (pcm_running || level >= 1024)) begin
                     pcm_out <= pcm_take[0] ? pcm_pair[63:32] : pcm_pair[31:0];
                     pcm_take <= pcm_take + 1'd1;
@@ -116,7 +128,7 @@ module icebird_link (
                     pcm_out <= 0;
                     pcm_running <= 0;
                 end
-            end else pcm_counter <= pcm_counter + 1'd1;
+            end else pcm_counter <= pcm_counter + 12'd3;
             if (state == HEADER_DATA && ready) begin
                 control <= rdata[63:32];
                 // Discard retained DDR contents at startup/reattach.
@@ -187,7 +199,7 @@ module icebird_link (
                   state == BEACON ? STATUS[31:3] :
                   state == WRITE_PROFILE ? PROFILE[31:3] :
                   pcm_busy ? {PCM_BASE[31:14],pcm_block[5:0],5'b0} :
-                  scan_busy ? scan_base[31:3] + {13'd0,fetched[15:5],5'b0} :
+                  scan_busy ? scan_base[31:3] + {11'd0,fetched[17:5],5'b0} :
                   (state == READ_BLOCK || state == COPY) ?
                   (base[31:3] + {14'b0,word_no[14:5],5'b0}) : HEADER[31:3];
 
@@ -238,15 +250,16 @@ module icebird_link (
     // address 0. A missed scan deadline blanks the late pixels only.
     (* ramstyle = "M10K" *) reg [63:0] stream [0:2047];
     reg [47:0] vga_palette [0:255];
-    reg [63:0] group8;
-    reg valid8;
+    wire [17:0] stream_word = front_rgb ? pixel_addr[18:1] : {2'b0,pixel_addr[18:3]};
+    reg [63:0] group_pixels;
+    reg valid_pixels;
     always @(posedge clk) begin
         if (state == SCAN_COPY && ready)
             stream[fetched[10:0]] <= rdata;
         if (accept_word && loading_vga)
             vga_palette[{~front,word_no[6:0]}] <= {rdata[55:32],rdata[23:0]};
-        group8 <= stream[pixel_addr[13:3]];
-        valid8 <= pixel_addr[18:3] < fetched;
+        group_pixels <= stream[stream_word[10:0]];
+        valid_pixels <= stream_word < fetched;
     end
 
     // Two full banks. The scanout port is never held up by DDR latency.
@@ -271,10 +284,11 @@ module icebird_link (
     wire [15:0] direct = scan[lane[1:0]*16 +: 16];
     wire [3:0] pen = scan[lane*4 +: 4];
     wire [47:0] pair_rgb = palette[{front,pen[3:1]}];
-    wire [7:0] pen8 = group8[lane[2:0]*8 +: 8];
+    wire [7:0] pen8 = group_pixels[lane[2:0]*8 +: 8];
     wire [47:0] colours8 = vga_palette[{front,pen8[7:1]}];
     wire [23:0] rgb8 = pen8[0] ? colours8[47:24] : colours8[23:0];
-    assign pixel = vga ? (valid8 ? rgb8 : 24'd0) :
+    wire [23:0] rgb32 = lane[0] ? group_pixels[55:32] : group_pixels[23:0];
+    assign pixel = vga ? (valid_pixels ? (front_rgb ? rgb32 : rgb8) : 24'd0) :
                    indexed ? (pen[0] ? pair_rgb[47:24] : pair_rgb[23:0]) :
                    {direct[15:11],direct[15:13],direct[10:5],direct[10:9],
                     direct[4:0],direct[4:2]};
@@ -289,11 +303,14 @@ module icebird_link (
             front <= 0;
             front_indexed <= 0;
             front_vga <= 0;
+            front_svga <= 0;
+            front_rgb <= 0;
             fetched <= 0;
             consumed <= 0;
             restart_scan <= 0;
             resume_copy <= 0;
             scan_slot <= 0;
+            scan_rgb <= 0;
             primed <= 0;
             frame_pending <= 0;
             init_head <= 1;
@@ -309,7 +326,8 @@ module icebird_link (
         end else begin
             stop_held <= stop_desktop;
             if (stop_desktop && !stop_held) stop_pending <= 1;
-            if (front_vga && &pixel_addr[2:0]) consumed <= pixel_addr[18:3] + 1'd1;
+            if (front_vga && (front_rgb ? pixel_addr[0] : &pixel_addr[2:0]))
+                consumed <= stream_word + 1'd1;
             if (vblank) begin
                 // An outstanding burst owns its address until it finishes.
                 // Reset the FIFO only after returning to IDLE.
@@ -323,6 +341,8 @@ module icebird_link (
                     front <= ~front;
                     front_indexed <= loading_indexed || loading_vga;
                     front_vga <= loading_vga;
+                    front_svga <= loading_svga;
+                    front_rgb <= loading_rgb;
                     age <= 0;
                     ack <= ticket;
                     frame_pending <= 0;
@@ -352,8 +372,9 @@ module icebird_link (
                     end else if (restart_scan && !vblank) begin
                         fetched <= 0;
                         scan_slot <= ack[0];
+                        scan_rgb <= front_rgb;
                         restart_scan <= 0;
-                    end else if (need_pixels && !vblank) begin
+                    end else if (need_pixels && !vblank && (urgent_scan || !need_pcm)) begin
                         state <= SCAN_REQ;
                     end else if (need_pcm) begin
                         state <= PCM_REQ;
@@ -371,8 +392,11 @@ module icebird_link (
                 BEACON: if (!busy) begin
                     // Pair RPCP with the committed heartbeat, including if
                     // vblank occurred again during a stalled STATUS write.
+                    // Bit 15 advertises 0x53, bit 14 advertises 0x54/0x55.
+                    // Keep captured, profile and
+                    // sequence in the original locations for v57 senders.
                     wdata <= {32'h52504350,wdata[31:24],launch_seq,
-                              2'b00,profile,2'b00,captured};
+                              2'b11,profile,2'b00,captured};
                     state <= WRITE_PROFILE;
                 end
                 WRITE_PROFILE: if (!busy) state <= IDLE;
@@ -393,9 +417,12 @@ module icebird_link (
                     if (!frame_pending) last_header <= rdata[31:0];
                     if (!frame_pending && primed && rdata[31:0] != last_header && rdata[23:0] != 0 &&
                         (rdata[31:24] == 8'h41 || rdata[31:24] == 8'h42 ||
-                         rdata[31:24] == 8'h44)) begin
+                         rdata[31:24] == 8'h44 || rdata[31:24] == 8'h53 ||
+                         rdata[31:24] == 8'h54 || rdata[31:24] == 8'h55)) begin
                         word_no <= 0;
-                        state <= READ_BLOCK;
+                        // Truecolour needs only the matching header check.
+                        state <= (rdata[31:24] == 8'h54 || rdata[31:24] == 8'h55)
+                                 ? CHECK : READ_BLOCK;
                     end else begin
                         delay_count <= 14'h3fff;
                         state <= IDLE;

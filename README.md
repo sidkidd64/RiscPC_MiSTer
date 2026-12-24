@@ -4,6 +4,21 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.73 — VGA and SVGA with native direct colour
+
+[MiSTer test instructions (German)](firmware/STRONGARM-73.md)
+
+This experimental pair changes both the FPGA and the ARM sender. Native
+640×480 and 800×600 support indexed VIDC20 pixels and 16/32-bit guest
+formats using full component lookup tables. Other resolutions retain
+the earlier paths. Optional VGA73 and default RMA73 use private boot copies.
+
+For a manual assembly of the two GitHub artifacts, extract the ARM artifact's
+SD/ contents under /media/fat/ and place the Quartus artifact's RiscPC.rbf
+in /media/fat/games/RiscPC/Compare73/. Use artifacts from the same
+successful run. Start RiscPC_RMA73 from Scripts in the MiSTer main menu.
+The installed _Computer/RiscPC.rbf remains separate.
+
 ## v0.0.72 — StrongARM CPU test
 
 [MiSTer test instructions (German)](firmware/STRONGARM-72.md)

@@ -8,7 +8,7 @@ module test_audio;
     wire [23:0] pixel;
     wire [15:0] pcm_left, pcm_right;
     wire [2:0] kbd_leds, kbd_led_use;
-    wire live, indexed, vga, rd, wr;
+    wire live, indexed, vga, svga, rd, wr;
     wire [28:0] addr;
     wire [7:0] burst;
     wire [63:0] wdata;
@@ -22,7 +22,7 @@ module test_audio;
     wire launch_ready, launching;
     wire [2:0] launch_error;
     icebird_link dut (.*);
-    always #19.841 clk = ~clk;
+    always #12.5 clk = ~clk;
 
     reg [31:0] header = 32'h44000001;
     reg [15:0] head = 16'hfff8;
@@ -46,7 +46,7 @@ module test_audio;
 
     always @(posedge clk) begin
         cycles <= cycles + 1;
-        if (cycles > 1200000) $fatal(1,"audio timeout");
+        if (cycles > 1600000) $fatal(1,"audio timeout");
         if (stalled && request !== held) $fatal(1,"audio request changed during BUSY");
         stalled <= (rd || wr) && busy && !reset;
         held <= request;
@@ -54,7 +54,7 @@ module test_audio;
             if (left != 0 || (rd && wr)) $fatal(1,"overlap");
             if (launch_ready || launching || launch_error) $fatal(1,"PCM armed launcher");
             if (wr && pa == 32'h34000008 &&
-                {wdata[63:32],wdata[23:0]} !== {32'h52504350,24'b0})
+                {wdata[63:32],wdata[23:0]} !== {32'h52504350,24'h00c000})
                 $fatal(1,"wrong profile beacon during audio");
             if (rd) begin
                 in_header <= pa == 32'h34000040;
@@ -112,7 +112,15 @@ module test_audio;
             if (pcm_left !== {expected[31],expected[31:17]} ||
                 pcm_right !== {expected[15],expected[15:1]})
                 $fatal(1,"wrong sample %d %h %h",i,pcm_left,pcm_right);
-            repeat (525) @(negedge clk);
+            // Derive the sample boundary from reset and the independent
+            // cycle count. Expect exactly three advances in 2500 clocks.
+            if (((cycles-8)*3)%2500 >= 3) $fatal(1,"PCM clock drift at %0d",i);
+            repeat (832) @(negedge clk);
+            if (pcm_left !== {expected[31],expected[31:17]} ||
+                pcm_right !== {expected[15],expected[15:1]})
+                $fatal(1,"short sample %0d",i);
+            @(negedge clk);
+            if (((cycles-8)*3)%2500 >= 3) @(negedge clk);
         end
         if (blocks != 20 || pcm_left !== 0 || pcm_right !== 0) $fatal(1,"underrun");
         head = 16'h0040; // Beyond the guard band. Discard rather than replay.

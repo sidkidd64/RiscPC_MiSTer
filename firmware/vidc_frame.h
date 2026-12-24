@@ -192,56 +192,98 @@ static int vidc_dram_valid(unsigned bytes, uint32_t addr, uint32_t start, uint32
 }
 
 // A cursor can change shape or pens even with an unchanged pixel plane.
-static void vidc_composite(uint32_t *out, struct cursor_view p)
+// Use exact pen colours on RGB scanout. Indexed scanout preserves all
+// 256 guest pens, including entries not currently visible on screen.
+static void vidc_pointer(uint32_t *out, struct cursor_view p, unsigned width,
+                         int height, const uint32_t *palette)
 {
-    uint32_t *palette = out + 76800;
-    for (unsigned i = 0; i < 256; ++i)
-        palette[i] = vidc_rgb(display.palette[i]);
-
-    // The pointer is a separate two-bit sprite. Match only the three
-    // non-transparent pens and never repurpose a guest palette entry.
     if (!p.shape) return;
-    uint8_t *pixels = (uint8_t *)out;
     unsigned map[4] = {0};
-    for (unsigned i = 1; i <= 3; ++i)
-        map[i] = vidc_nearest(palette, 256, vidc_rgb(display.raw[0x40 + i*16]));
+    for (unsigned i = 1; i <= 3; ++i) {
+        uint32_t rgb = vidc_rgb(display.raw[0x40 + i*16]);
+        map[i] = palette ? vidc_nearest(palette,256,rgb) : rgb;
+    }
     int first = p.y < 0 ? 0 : p.y, last = p.y + p.height;
-    if (last > 480) last = 480;
+    if (last > height) last = height;
     for (int y = first; y < last; ++y) {
         const uint8_t *shape = p.shape + 8*(y-p.y);
         for (unsigned x = 0; x < 32; ++x) {
             unsigned dest = (unsigned)p.x + x;
             unsigned idx = (shape[x/4] >> (2*(x%4))) & 3;
-            if (idx && dest < 640) pixels[640*y+dest] = map[idx];
+            if (!idx || dest >= width) continue;
+            unsigned pixel = width*y + dest;
+            if (palette) ((uint8_t *)out)[pixel] = map[idx];
+            else out[pixel] = map[idx];
         }
     }
 }
 
-// Native 640x480 transport: 307200 byte indices, then the full 1 KiB palette.
+static void vidc_composite(uint32_t *out, struct cursor_view p, unsigned width, int height)
+{
+    uint32_t *palette = out + width*height/4;
+    for (unsigned i = 0; i < 256; ++i)
+        palette[i] = vidc_rgb(display.palette[i]);
+    vidc_pointer(out,p,width,height,palette);
+}
+
+// VIDC20 component tables are programmable, even at 32 bpp. At 16 bpp
+// the three overlapping byte indices are bits 7:0, 11:4 and 15:8.
+struct vidc_lut { uint32_t r[256], g[256], b[256]; };
+
+static void vidc_lut_init(struct vidc_lut *lut)
+{
+    for (unsigned i=0; i<256; ++i) {
+        uint32_t v = display.palette[i];
+        lut->r[i] = (v & 255) << 16;
+        lut->g[i] = v & 0xff00;
+        lut->b[i] = (v >> 16) & 255;
+    }
+}
+
+static void vidc_truecolour(uint32_t *dst, const uint8_t *src, unsigned words,
+                            unsigned bpp, const struct vidc_lut *lut)
+{
+    if (bpp == 32) {
+        for (unsigned i=0; i<words; ++i, src+=4)
+            dst[i] = lut->r[src[0]] | lut->g[src[1]] | lut->b[src[2]];
+    } else {
+        for (unsigned i=0; i<words; ++i, src+=2) {
+            unsigned green = (src[0] >> 4) | ((src[1] & 15) << 4);
+            dst[i] = lut->r[src[0]] | lut->g[green] | lut->b[src[1]];
+        }
+    }
+}
+
+// Native transport uses one byte per pixel followed by the full 1 KiB palette.
 // VIDC20's bottom byte is red. At 8 bpp each VRAM byte is already the
 // correct palette index, including any tints programmed by RISC OS.
-static int vidc_vga(uint32_t out[77056])
+static int vidc_indexed(uint32_t *out, int svga)
 {
+    unsigned width = svga ? 800 : 640, height = svga ? 600 : 480;
     unsigned ctrl = display.raw[0xe0], bpp = vidc_depth(ctrl);
     if (!ctrl || !(video_ctrl & 0x20) || display.bounds != 15 || !bpp || bpp > 8 ||
-        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
-        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 480)
+        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != width ||
+        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != height)
         return 0;
 
     // VRAM DMA starts at VIDINIT, wrapping at VIDEND + one transfer
     // to VIDSTART. Also split at physical 2 MiB mirror boundaries.
-    unsigned remaining = 640*480/8 * bpp;
+    unsigned remaining = width*height/8 * bpp;
     uint32_t addr = video_addr[3] & 0x1fffffffu;
     uint32_t start = video_addr[2], end = vidc_end(addr);
-    if (!vidc_dma_valid(remaining,addr,start,end)) return 0;
+    int dram = vidc_dram(addr);
+    if (dram) {
+        if (!vidc_dram_valid(remaining,addr,start,end)) return 0;
+    } else if (!vidc_dma_valid(remaining,addr,start,end)) return 0;
 
-    uint8_t *pixels = (uint8_t *)out, *dst = pixels;
+    const uint8_t *base = (const uint8_t *)(dram ? main_ram : video);
+    uint8_t *dst = (uint8_t *)out;
     while (remaining) {
-        unsigned offset = (addr - VRAM) & (2*MIB-1);
+        unsigned offset = dram ? addr - RAM : (addr - VRAM) & (2*MIB-1);
         unsigned n = end - addr;
         if (n > remaining) n = remaining;
-        if (n > 2*MIB - offset) n = 2*MIB - offset;
-        const uint8_t *src = (const uint8_t *)video + offset;
+        if (!dram && n > 2*MIB - offset) n = 2*MIB - offset;
+        const uint8_t *src = base + offset;
         if (bpp == 8) {
             memcpy(dst, src, n);
             dst += n;
@@ -263,8 +305,13 @@ static int vidc_vga(uint32_t out[77056])
         addr += n;
         if (addr == end) addr = start;
     }
-    vidc_composite(out,cursor_view());
+    vidc_composite(out,cursor_view(),width,height);
     return bpp;
+}
+
+static int vidc_vga(uint32_t out[77056])
+{
+    return !vidc_dram(video_addr[3] & 0x1fffffffu) ? vidc_indexed(out,0) : 0;
 }
 
 // For scaled scanout, skip unsampled rows and copy only split rows.

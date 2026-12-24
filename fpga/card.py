@@ -327,7 +327,7 @@ for i in range(3):
     x = 16 + 5*i
     poly(5+i,(x,19),(x+3,12),(x+6,12),(x+3,19))
 text(37,12,'RiscPC /MiSTer FPGA',9)
-text(263,12,'V0.0.57',13)
+text(263,12,'V0.0.73',13)
 landscape()
 bird()
 credit('Code by:', 'SIDKidd64 & AIce')

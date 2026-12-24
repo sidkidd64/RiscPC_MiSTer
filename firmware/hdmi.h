@@ -17,14 +17,22 @@ enum {
     IB_ID = 0x52504346, IB_HEADER = 16, IB_MASK = 0xffffff,
     IB_MODE = 0x42000000, IB_WORDS = (640*256/2 + 256)/4,
     VGA_EVEN = 0x34100000, VGA_ODD = 0x34180000,
-    VGA_MODE = 0x44000000, VGA_WORDS = (640*480 + 256*4)/4
+    VGA_MODE = 0x44000000, VGA_WORDS = (640*480 + 256*4)/4,
+    SVGA_MODE = 0x53000000, SVGA_WORDS = (800*600 + 256*4)/4,
+    RGB_EVEN = 0x34200000, RGB_ODD = 0x34400000,
+    RGB_VGA_MODE = 0x54000000, RGB_VGA_WORDS = 640*480,
+    RGB_SVGA_MODE = 0x55000000, RGB_SVGA_WORDS = 800*600,
+    SVGA_PROFILE_ID = 0x52504350, SVGA_CAP = 1u << 15, RGB_CAP = 1u << 14
 };
+_Static_assert(SVGA_WORDS*4 <= VGA_ODD - VGA_EVEN, "SVGA must fit each DDR bank");
+_Static_assert(VGA_ODD + SVGA_WORDS*4 <= RGB_EVEN && RGB_SVGA_WORDS*4 <= RGB_ODD - RGB_EVEN,
+               "RGB and indexed banks must not overlap");
 static inline void hdmi_fence(void);
 #include "rpc_audio.h"
 #include "rpc_stream.h"
 
 struct hdmi_port {
-    volatile uint32_t *status, *slot[2], *vga[2];
+    volatile uint32_t *status, *slot[2], *vga[2], *rgb[2];
     volatile uint32_t *pcm;
     uint32_t tick, sent, accepted;
     unsigned long long acknowledgements, heartbeat_ms, published_ms;
@@ -35,9 +43,13 @@ struct hdmi_port {
     unsigned pitch, votes;
     unsigned long long probe_ms, pitch_log_ms;
     uint32_t direct;
-    unsigned first_page, visible_pages;
+    unsigned first_page, visible_pages, direct_width, direct_bpp, direct_linear;
+    unsigned svga, rgb_cap, rgb_pixels, rgb_full;
+    unsigned long long rgb_ticks, rgb_peak;
+    uint32_t palette[256];
+    struct vidc_lut lut;
     struct cursor_view pointer;
-    uint8_t pending[VGA_WORDS / 256]; // one bit per DDR bank per KiB
+    uint8_t pending[RGB_SVGA_WORDS / 256]; // one bit per DDR bank per KiB
 };
 static volatile sig_atomic_t hdmi_stop;
 static void hdmi_interrupt(int sig) { (void)sig; hdmi_stop = 1; }
@@ -68,7 +80,7 @@ static int hdmi_check_ram(FILE *f)
     while (fgets(line,sizeof line,f)) {
         if (!strstr(line,"System RAM")) continue;
         if (sscanf(line," %llx-%llx",&low,&high) != 2 || low >= high) return 0;
-        if (low < VGA_ODD + VGA_WORDS*4 && high >= IB_BASE) return 0;
+        if (low < RGB_ODD + ((RGB_SVGA_WORDS*4 + 4095) & ~4095u) && high >= IB_BASE) return 0;
         if (high < IB_BASE) seen = 1;
     }
     return seen && !ferror(f);
@@ -79,6 +91,23 @@ static volatile uint32_t *hdmi_map(int fd, unsigned base, size_t bytes)
     void *p = mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,base);
     if (p == MAP_FAILED) { perror("RiscPC DDR mmap"); exit(1); }
     return p;
+}
+
+static int hdmi_request_svga(void)
+{
+    const char *request = getenv("RISCPC_SVGA73");
+    return request && !strcmp(request,"1");
+}
+
+// A previous RBF can leave a valid-looking profile behind in DDR.
+// Require an advancing profile heartbeat matching the RPC46 beacon.
+static unsigned hdmi_caps(const volatile uint32_t *status, unsigned old_tick)
+{
+    uint32_t profile = status[2];
+    unsigned tick = profile >> 24;
+    if (status[3] != SVGA_PROFILE_ID || status[1] != IB_ID ||
+        tick == old_tick || tick != (status[0] >> 24)) return 0;
+    return profile & (SVGA_CAP | RGB_CAP);
 }
 
 static int hdmi_open(struct hdmi_port *p)
@@ -96,9 +125,9 @@ static int hdmi_open(struct hdmi_port *p)
     p->pcm = hdmi_map(fd,PCM_BASE,4*PCM_FRAMES);
     p->slot[0] = hdmi_map(fd,IB_EVEN,IB_WORDS*4);
     p->slot[1] = hdmi_map(fd,IB_ODD,IB_WORDS*4);
-    p->vga[0] = hdmi_map(fd,VGA_EVEN,VGA_WORDS*4);
-    p->vga[1] = hdmi_map(fd,VGA_ODD,VGA_WORDS*4);
-    close(fd);
+    p->vga[0] = hdmi_map(fd,VGA_EVEN,SVGA_WORDS*4);
+    p->vga[1] = hdmi_map(fd,VGA_ODD,SVGA_WORDS*4);
+    unsigned profile_tick = p->status[2] >> 24;
     unsigned long long deadline = hdmi_ms()+2000;
     unsigned changes = 0, tick = p->status[0] >> 24;
     while (changes < 2 && !hdmi_stop) {
@@ -110,6 +139,26 @@ static int hdmi_open(struct hdmi_port *p)
         if (hdmi_ms() >= deadline) fatal("No RPC46 heartbeat. Check RiscPC.rbf version.\n");
     }
     if (!hdmi_stop && !hdmi_core()) fatal("Core changed during startup. No writes.\n");
+    if (!hdmi_stop) {
+        // The FPGA writes the two beacons separately at each vblank.
+        // Retry a torn read without ever trusting a stale profile.
+        unsigned caps = 0;
+        for (unsigned i=0; i<40 && !caps; ++i) {
+            hdmi_fence();
+            caps = hdmi_caps(p->status,profile_tick);
+            if (!caps) usleep(1000);
+        }
+        p->svga = !!(caps & SVGA_CAP);
+        p->rgb_cap = !!(caps & RGB_CAP);
+        if (hdmi_request_svga() && (!p->svga || !p->rgb_cap))
+            fatal("No SVGA/RGB support. Return to the MiSTer main menu and run RiscPC_RMA73. No writes.\n");
+        if (p->rgb_cap) {
+            p->rgb[0] = hdmi_map(fd,RGB_EVEN,RGB_SVGA_WORDS*4);
+            p->rgb[1] = hdmi_map(fd,RGB_ODD,RGB_SVGA_WORDS*4);
+        }
+        printf("HDMI profile SVGA=%u RGB=%u\n",p->svga,p->rgb_cap);
+    }
+    close(fd);
     if (!hdmi_stop) puts("RPC46 heartbeat OK. Source -> Auto. Stop with F12 -> Stop desktop or Ctrl+C after guest shutdown.");
     return lock;
 }
@@ -193,52 +242,131 @@ lost:
 }
 
 // Spans include the old pointer, to erase it, and the new pointer.
-static void hdmi_pointer_pages(uint8_t *changed, struct cursor_view c)
+static void hdmi_pointer_pages(uint8_t *changed, struct cursor_view c, unsigned width, int height)
 {
-    if (!c.shape || c.y >= 480 || c.y + c.height <= 0) return;
+    if (!c.shape || c.y >= height || c.y + c.height <= 0) return;
     unsigned top = c.y < 0 ? 0 : (unsigned)c.y;
-    unsigned bottom = c.y + c.height < 480 ? (unsigned)(c.y + c.height) : 480;
-    unsigned first = (top * 640) >> 10;
-    memset(changed + first,1,((bottom * 640 + 1023) >> 10) - first);
+    unsigned bottom = c.y + c.height < height ? c.y + c.height : height;
+    unsigned first = (top * width) >> 10;
+    memset(changed + first,1,((bottom * width + 1023) >> 10) - first);
 }
 
-// Only the linear, aligned mode 28 case has a direct 1:1 mapping.
+static int hdmi_svga(const struct hdmi_port *p)
+{
+    return p->svga &&
+        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) == 800 &&
+        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) == 600;
+}
+
+// Only linear, aligned 8bpp VRAM has a direct 1:1 mapping.
 // Dirty state on each slot survives until that specific slot is writable.
 // DMA wrap, low-bpp conversion, scaling, blanking and base-address
 // changes always take the full frame path.
 static int hdmi_vga(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
 {
-    enum { PIXELS = 640*480, PAGES = PIXELS/1024 };
+    int svga = hdmi_svga(p);
+    unsigned width = svga ? 800 : 640, height = svga ? 600 : 480;
+    unsigned pixels = width*height, pages = (pixels + 1023) >> 10;
     uint32_t addr = video_addr[3] & 0x1fffffffu, end = vidc_end(addr);
     unsigned offset = (addr - VRAM) & (2*MIB-1);
     if (vidc_depth(display.raw[0xe0]) != 8 || !(video_ctrl & 0x20) ||
         display.bounds != 15 ||
-        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != 640 ||
-        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != 480 ||
-        (offset & 1023) || offset + PIXELS > 2*MIB ||
-        addr < VRAM || end > VRAM + 16*MIB || addr + PIXELS > end) {
+        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) != width ||
+        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) != height ||
+        (offset & 1023) || offset + pixels > 2*MIB ||
+        addr < VRAM || end > VRAM + 16*MIB || addr + pixels > end) {
         p->direct = 0;
-        return vidc_vga(out);
+        return p->svga ? vidc_indexed(out,svga) : vidc_vga(out);
     }
     uint8_t *changed = vram_dirty + (offset >> 10);
-    if (p->direct != addr || !memchr(changed,0,PAGES)) {
+    if (p->direct != addr || p->direct_width != width || p->direct_bpp != 8 ||
+        !memchr(changed,0,pages)) {
         p->direct = addr;
+        p->direct_width = width;
+        p->direct_bpp = 8;
         memset(p->pending,3,sizeof p->pending);
-        memcpy(out,(uint8_t*)video + offset,PIXELS);
+        memcpy(out,(uint8_t*)video + offset,pixels);
     } else {
-        hdmi_pointer_pages(changed,p->pointer);
-        hdmi_pointer_pages(changed,c);
-        for (unsigned i = 0; i < PAGES; ++i) {
+        hdmi_pointer_pages(changed,p->pointer,width,height);
+        hdmi_pointer_pages(changed,c,width,height);
+        for (unsigned i = 0; i < pages; ++i) {
             if (!changed[i]) continue;
-            memcpy(out + i * 256,(uint8_t*)video + offset + i * 1024,1024);
+            unsigned n = pixels - i*1024;
+            memcpy(out + i * 256,(uint8_t*)video + offset + i * 1024,n < 1024 ? n : 1024);
             p->pending[i] = 3;
         }
     }
-    memset(changed,0,PAGES);
+    memset(changed,0,pages);
     p->pointer = c;
-    p->pending[PAGES] = 3;
-    vidc_composite(out,c);
+    // At 800x600, the palette begins inside the last pixel page and
+    // continues into the next page. Both banks need both parts.
+    p->pending[pixels >> 10] = 3;
+    p->pending[pages] = 3;
+    vidc_composite(out,c,width,height);
     return 8;
+}
+
+// Convert only the changed 1 KiB source spans. A 16bpp span expands
+// into two DDR pages. Only the linear, aligned VRAM case can consume
+// the guest's dirty bitmap. DRAM and split rings use a raw snapshot.
+static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
+{
+    unsigned bpp = vidc_depth(display.raw[0xe0]);
+    unsigned width = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
+    unsigned height = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
+    if ((bpp != 16 && bpp != 32) || !(video_ctrl & 0x20) || display.bounds != 15 ||
+        !((width == 640 && height == 480) || hdmi_svga(p))) return 0;
+
+    uint32_t addr = video_addr[3] & 0x1fffffffu, start = video_addr[2], end = vidc_end(addr);
+    unsigned bytes = width*height*(bpp/8), pages = (bytes + 1023) >> 10;
+    int dram = vidc_dram(addr);
+    if (dram ? !vidc_dram_valid(bytes,addr,start,end)
+             : !vidc_dma_valid(bytes,addr,start,end)) return 0;
+
+    unsigned offset = (addr - VRAM) & (2*MIB-1);
+    unsigned linear = !dram && !(offset & 1023) && offset + bytes <= 2*MIB &&
+                      addr + bytes <= end;
+    int refresh = p->direct != addr || p->direct_width != width ||
+                  p->direct_bpp != bpp || p->direct_linear != linear ||
+                  memcmp(p->palette,display.palette,sizeof p->palette);
+    if (refresh) {
+        p->direct = addr;
+        p->direct_width = width;
+        p->direct_bpp = bpp;
+        p->direct_linear = linear;
+        memcpy(p->palette,display.palette,sizeof p->palette);
+        vidc_lut_init(&p->lut);
+    }
+    static uint8_t prior[RGB_SVGA_WORDS*4];
+    uint8_t split[1024], local[RGB_SVGA_WORDS/256];
+    uint8_t *changed = linear ? vram_dirty + (offset >> 10) : local;
+    if (!linear) memset(changed,0,pages);
+    unsigned stride = width*(bpp/8);
+    hdmi_pointer_pages(changed,p->pointer,stride,height);
+    hdmi_pointer_pages(changed,c,stride,height);
+    unsigned expand = 32/bpp;
+    for (unsigned i=0; i<pages; ++i) {
+        unsigned pos = i*1024, n = bytes-pos;
+        if (n > 1024) n = 1024;
+        const uint8_t *src;
+        if (linear) {
+            if (!refresh && !changed[i]) continue;
+            src = (const uint8_t *)video + offset + pos;
+        } else {
+            src = vidc_row(addr+pos,start,end,n,split);
+            if (!refresh && !changed[i] && !memcmp(prior+pos,src,n)) continue;
+            memcpy(prior+pos,src,n);
+        }
+        unsigned words = n*expand/4;
+        vidc_truecolour(out + i*256*expand,src,words,bpp,&p->lut);
+        p->rgb_pixels += words;
+        p->pending[i*expand] = 3;
+        if (words > 256) p->pending[i*expand+1] = 3;
+    }
+    if (linear) memset(changed,0,pages);
+    p->pointer = c;
+    vidc_pointer(out,c,width,height,NULL);
+    return bpp;
 }
 
 // Each DDR slot has a different history. Always publish the ticket, but
@@ -246,10 +374,13 @@ static int hdmi_vga(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
 static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, unsigned words)
 {
     enum { BLOCK = 64 };
-    _Static_assert(IB_WORDS % BLOCK == 0 && VGA_WORDS % BLOCK == 0, "Whole DDR blocks required");
-    static uint32_t shadow[2][VGA_WORDS];
+    _Static_assert(IB_WORDS % BLOCK == 0 && VGA_WORDS % BLOCK == 0 &&
+                   SVGA_WORDS % BLOCK == 0 && RGB_VGA_WORDS % 256 == 0 &&
+                   RGB_SVGA_WORDS % 256 == 0, "Whole DDR blocks required");
+    static uint32_t shadow[2][RGB_SVGA_WORDS];
     uint32_t *old = shadow[bank];
-    volatile uint32_t *out = words == VGA_WORDS ? p->vga[bank] : p->slot[bank];
+    volatile uint32_t *out = words == IB_WORDS ? p->slot[bank] :
+                             words > SVGA_WORDS ? p->rgb[bank] : p->vga[bank];
     for (unsigned i = 0; i < words; i += BLOCK) {
         if (p->direct && !(i & 255)) {
             uint8_t *dirty = &p->pending[i >> 8];
@@ -519,7 +650,9 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     p->heartbeat_ms = now;
 
     if (hdmi_stop || p->sent != p->accepted) return;
-    static uint32_t frame[VGA_WORDS];
+    static uint32_t frame[RGB_SVGA_WORDS];
+    unsigned long long started = 0;
+    p->rgb_pixels = 0;
     // Do not expand an unchanged desktop or compare it against DDR shadows
     // every refresh. The pointer bitmap can change independently in RAM.
     static uint32_t dma[4], saved_addr;
@@ -546,7 +679,18 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
             p->direct=0;
             bpp=vidc_raster(frame,pitch);
             scaled=bpp!=0;
-        } else bpp=hdmi_vga(p,frame,c);
+        } else {
+            bpp = 0;
+            if (p->rgb_cap && vidc_depth(display.raw[0xe0]) > 8) {
+                started = rpc_now();
+                bpp = hdmi_rgb(p,frame,c);
+                if (bpp) transport = hdmi_svga(p) ? RGB_SVGA_MODE : RGB_VGA_MODE;
+            }
+            if (!bpp) {
+                bpp=hdmi_vga(p,frame,c);
+                if (bpp && hdmi_svga(p)) transport=SVGA_MODE;
+            }
+        }
         if (!bpp) {
             bpp = vidc_frame(frame);
             if (!bpp) bpp=vidc_packed320(frame,c);
@@ -563,6 +707,7 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
             // After the first valid frame, continue sending a black field
             // while blanked. The FPGA gates audio and input on live tickets.
             if (!p->transport) return;
+            if (p->transport != IB_MODE) transport = p->transport;
             // The guest may first disable DMA and only later select a
             // rejected mode. Log each new cause once per blank interval.
             enum { OFF, GEOMETRY, DEPTH, SOURCE, RING };
@@ -604,14 +749,16 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
                    display.raw[0x80],display.raw[0x90],display.raw[0xd0]);
         }
         // Cover both partial pages. On wrap or DRAM keep the conservative
-        // full-frame path. Direct VGA has already cleared its dirty bits.
+        // full-frame path. Aligned VRAM paths have already cleared their
+        // dirty bits. The raw RGB snapshot can also cover unaligned VRAM.
         unsigned bytes = width*height*bpp/8, offset = init & (2*MIB-1);
         p->visible_pages = 0;
         if (bpp && init - VRAM < 16*MIB && init + bytes <= vidc_end(init) &&
             offset + bytes <= 2*MIB) {
             p->first_page = offset >> 10;
             p->visible_pages = ((offset + bytes + 1023) >> 10) - p->first_page;
-            if (!p->direct) memset(vram_dirty + p->first_page,0,p->visible_pages);
+            if (!p->direct || (bpp>8 && !p->direct_linear))
+                memset(vram_dirty + p->first_page,0,p->visible_pages);
         }
         p->width = width;
         p->height = height;
@@ -630,7 +777,11 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     unsigned ticket = hdmi_ticket(p->status[IB_HEADER],status);
     unsigned bank = ticket & 1;
     if (!(p->fresh & (1u << bank))) {
-        hdmi_copy(p,bank,frame,p->transport == VGA_MODE ? VGA_WORDS : IB_WORDS);
+        unsigned words = p->transport == RGB_SVGA_MODE ? RGB_SVGA_WORDS :
+                         p->transport == RGB_VGA_MODE ? RGB_VGA_WORDS :
+                         p->transport == SVGA_MODE ? SVGA_WORDS :
+                         p->transport == VGA_MODE ? VGA_WORDS : IB_WORDS;
+        hdmi_copy(p,bank,frame,words);
         p->fresh |= 1u << bank;
     }
     hdmi_fence();
@@ -638,6 +789,12 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     hdmi_fence();
     p->sent = ticket;
     p->published_ms = now;
+    if (p->rgb_pixels && p->rgb_pixels == p->width*p->height) {
+        unsigned long long elapsed = rpc_now()-started;
+        p->rgb_full++;
+        p->rgb_ticks += elapsed;
+        if (elapsed > p->rgb_peak) p->rgb_peak = elapsed;
+    }
 }
 
 #include "rpc_probe.h"
@@ -767,18 +924,20 @@ static void rpc_cadence_report(void)
         (unsigned long long)(s->peak/2),(unsigned long long)(s->group_peak/2),s->early_pcm);
 }
 
-// One complete 30 s window in live 640x480x8, independent of the test
+// One complete 30 s window per live 8bpp desktop geometry, independent of the test
 // program, boot phase, reporting interval and any brief mode transitions.
 // A matching video mode alone cannot identify the foreground application.
 struct rpc_window {
     unsigned long long ms, total, ack;
-    unsigned native, polls, events, phase;
+    unsigned native, polls, events, phase, width;
 };
 static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
                         unsigned long long now)
 {
     if (!rpc_realtime || rpc_stream_active || !wimp_init || !(wimp_poll || wimp_idle) ||
-        p->width!=640 || p->height!=480 || p->bpp!=8 || !p->acknowledgements) {
+        !((p->width==640 && p->height==480) ||
+          (p->width==800 && p->height==600 && p->transport==SVGA_MODE)) ||
+        (w->ms && p->width!=w->width) || p->bpp!=8 || !p->acknowledgements) {
         if (probe_running) {
             probe_finish(now-w->ms,wimp_poll+wimp_idle-w->polls,p->keys+p->mouse-w->events,0);
             w->phase=2;
@@ -811,14 +970,14 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
         w->phase=2;
     } else if (w->ms && delta && p->acknowledgements!=w->ack)
         printf("Desktop window ms=%llu steps=%llu MIPS=%.3f native=%.1f%% "
-               "ACK_fps=%.2f polls=%u input=%u screen=640x480/8\n",
+               "ACK_fps=%.2f polls=%u input=%u screen=%ux%u/8\n",
                elapsed,delta,delta/(1000.0*elapsed),
                100.0*(rpc_batch.translated-w->native)/delta,
                1000.0*(p->acknowledgements-w->ack)/elapsed,
-               polls-w->polls,events-w->events);
+               polls-w->polls,events-w->events,p->width,p->height);
     else if (w->ms) puts("Desktop series ended gap");
     *w=(struct rpc_window){now,steps,p->acknowledgements,
-                           rpc_batch.translated,polls,events,w->phase};
+                           rpc_batch.translated,polls,events,w->phase,p->width};
 }
 
 static int hdmi_run(int simulate, int chart)
@@ -827,7 +986,7 @@ static int hdmi_run(int simulate, int chart)
     const char *stride=getenv("RISCPC_STRIDE");
     pitch_trace.enabled=!simulate && !chart && stride && !strcmp(stride,"auto");
     if (pitch_trace.enabled) puts("HDMI pitch overscan probe active");
-    static uint32_t mailbox[IB_HEADER+1], buffers[2][VGA_WORDS];
+    static uint32_t mailbox[IB_HEADER+1], buffers[2][RGB_SVGA_WORDS];
     int lock = -1;
     signal(SIGINT,hdmi_interrupt);
     signal(SIGTERM,hdmi_interrupt);
@@ -838,6 +997,13 @@ static int hdmi_run(int simulate, int chart)
         port.vga[0] = port.slot[0] = buffers[0];
         port.vga[1] = port.slot[1] = buffers[1];
         mailbox[1] = IB_ID;
+        port.rgb[0] = buffers[0];
+        port.rgb[1] = buffers[1];
+        mailbox[2] = hdmi_request_svga() ? SVGA_CAP | RGB_CAP : 0;
+        mailbox[3] = SVGA_PROFILE_ID;
+        unsigned caps = hdmi_caps(mailbox,255);
+        port.svga = !!(caps & SVGA_CAP);
+        port.rgb_cap = !!(caps & RGB_CAP);
         mailbox[IB_HEADER] = IB_MODE | IB_MASK;
     } else {
         if (!chart && rpc_profile->cpu==CPUModel_SA110) rpc_clock_select();
@@ -1103,6 +1269,12 @@ static int hdmi_run(int simulate, int chart)
             prior_fast = rpc_batch.accelerated;
             prior_t0 = clocks[0].expiries;
             prior_edges = frame_edges;
+            if (port.rgb_full) {
+                printf("HDMI RGB full=%u avg_us=%.1f peak_us=%llu conversion+publication\n",
+                       port.rgb_full,port.rgb_ticks/(2.0*port.rgb_full),port.rgb_peak/2);
+                port.rgb_full = 0;
+                port.rgb_ticks = port.rgb_peak = 0;
+            }
             prior_bytes = port.bytes;
             prior_steps = steps;
             prior_ack = port.acknowledgements;
@@ -1120,7 +1292,10 @@ static int hdmi_run(int simulate, int chart)
     munmap((void *)port.pcm,4*PCM_FRAMES);
     munmap((void *)port.status,4096);
     for (int i=0;i<2;++i) munmap((void *)port.slot[i],IB_WORDS*4);
-    for (int i=0;i<2;++i) munmap((void *)port.vga[i],VGA_WORDS*4);
+    for (int i=0;i<2;++i) {
+        munmap((void *)port.vga[i],SVGA_WORDS*4);
+        if (port.rgb[i]) munmap((void *)port.rgb[i],RGB_SVGA_WORDS*4);
+    }
     close(lock);
     puts(port.detached ? "Desktop detached." : "Desktop stopped. The local pattern returns automatically.");
     return 0;

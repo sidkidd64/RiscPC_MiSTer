@@ -73,12 +73,12 @@ localparam CONF_STR = {
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "v,0;",
-    "V,v0.0.57"
+    "V,v0.0.73"
 };
 
 wire clk_sys;
 wire [127:0] status;
-wire live, indexed, vga, vblank;
+wire live, indexed, vga, svga, vblank, timing_svga;
 wire launch_ready, launching;
 wire [2:0] launch_error;
 // hN shows a row when mask bit N is set, HN hides it. Profiles are
@@ -112,11 +112,10 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io (
     .status_set(1'b0), .status_in(128'd0), .ioctl_wait(1'b0),
     .ioctl_upload_req(1'b0), .sd_rd(1'b0), .sd_wr(1'b0),
     .info_req(1'b0), .ps2_kbd_led_use(kbd_led_use), .ps2_kbd_led_status(kbd_leds),
-    .new_vmode(1'b0), .video_rotated(1'b0)
+    .new_vmode(timing_svga), .video_rotated(1'b0)
 );
 
 assign CLK_VIDEO = clk_sys;
-assign CE_PIXEL = 1'b1;
 assign VIDEO_ARX = status[4] ? 13'd0 : 13'd4;
 assign VIDEO_ARY = status[4] ? 13'd0 : 13'd3;
 
@@ -140,7 +139,7 @@ icebird_link link (
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
     .kbd_leds(kbd_leds), .kbd_led_use(kbd_led_use),
     .pcm_left(pcm_left), .pcm_right(pcm_right),
-    .pixel_addr(pixel_addr), .pixel(pixel), .live(live), .indexed(indexed), .vga(vga),
+    .pixel_addr(pixel_addr), .pixel(pixel), .live(live), .indexed(indexed), .vga(vga), .svga(svga),
     .addr(DDRAM_ADDR), .burst(DDRAM_BURSTCNT), .busy(DDRAM_BUSY),
     .rd(DDRAM_RD), .wr(DDRAM_WE), .wdata(DDRAM_DIN),
     .rdata(DDRAM_DOUT), .ready(DDRAM_DOUT_READY)
@@ -148,9 +147,9 @@ icebird_link link (
 
 icebird_video video (
     .clk(clk_sys),
-    .use_live(live && !status[5]), .indexed(indexed), .vga(vga), .pixel(pixel),
+    .use_live(live && !status[5]), .indexed(indexed), .vga(vga), .svga(svga), .pixel(pixel),
     .pixel_addr(pixel_addr), .vblank(vblank),
-    .pattern(status[2:1]),
+    .pattern(status[2:1]), .ce(CE_PIXEL), .timing_svga(timing_svga),
     .rgb({VGA_R,VGA_G,VGA_B}), .hs(VGA_HS), .vs(VGA_VS), .de(VGA_DE)
 );
 

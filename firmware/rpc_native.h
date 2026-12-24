@@ -1622,24 +1622,21 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
 
 static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
     uint32_t *regs, const uint32_t *fetch, struct mapping *rw, unsigned tag,
-    unsigned state, struct j_block *cache, const uint32_t *pool,
-    uintptr_t snapshot_bias, unsigned keymask, unsigned bias, unsigned entry)
+    struct j_block *first, unsigned entry_budget, const uint32_t *pool,
+    uintptr_t snapshot_bias, unsigned keymask, unsigned bias, struct j_block *cache)
 {
     __asm__ volatile(
         "push {r4-r11,lr}\n"
         "sub sp,sp,#12\n"           // 48-byte frame, AAPCS alignment
-        "ldr r11,[sp,#48]\n"        // slot and budget from C
-        "ldr r8,[sp,#52]\n"
+        // C already holds the exact validated descriptor and cell. No
+        // need to convert the pointer to a slot and back, or to invent
+        // a previous block before the first successful link.
+        "ldrd r10,r11,[sp,#48]\n"
+        "ldr r8,[sp,#56]\n"
         "ldr r4,[r0,#60]\n"
         "ldr r5,[r0,#64]\n"
-        "add r10,r8,r11,lsr #12\n"  // entry hops = 0, budget < 256
+        "mov r12,r11,lsr #16\n"     // C-selected initial cell
         "uxth r11,r11\n"
-        "ldr r8,[sp,#56]\n"
-        "sub r11,r11,#256\n"        // sentinel for prefix-zero entry
-        "mov r12,#0\n"
-        "stm sp,{r10,r11,r12}\n"
-        "ldr r12,[sp,#72]\n"        // C-selected initial cell
-        "add r11,r11,#256\n"        // cancel the sentinel for the first body
         "b 1f\n"
         "2:\n"
         // Cross-page edge. The fetch table starts 2048 bytes before
@@ -1809,7 +1806,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "cmp r6,r7\n"
         "beq 9b\n"
         // Search j_lookup's exact four-way set after two hint misses.
-        "ldr r8,[sp,#52]\n"
+        "ldr r8,[sp,#72]\n"
         "mov r6,r7,lsr #2\n"
         "eor r6,r6,r7,lsr #13\n"
         "eor r6,r6,r7,lsr #21\n"
@@ -1849,7 +1846,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         // lr unchanged so the entire snapshot is checked at 18.
         "cmp r7,#4\n"
         "blo 23f\n"
-        "ldr r12,[sp,#52]\n"
+        "ldr r12,[sp,#72]\n"
         "sub r10,r9,r12\n"
         "add r12,r12,#262144\n"
         "add r10,r12,r10,lsr #1\n"   // 8 bytes per 16-byte descriptor
@@ -1890,6 +1887,11 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "sub r11,r11,r6\n"
         "b 15f\n"
         "7:\n"
+        // Prefix zero on the initial body has no predecessor. r10
+        // already names it and r11 includes any completed local laps.
+        // The rollback frame exists only after a link (1..199 hops).
+        "cmp r11,#256\n"
+        "blo 15f\n"
         "ldr r7,[sp,#4]\n"
         "eor r8,r7,r11\n"
         "tst r8,#255\n"            // unchanged budget: no completed lap
@@ -1900,10 +1902,11 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "15:\n"
         "str r4,[r0,#60]\n"
         "str r5,[r0,#64]\n"
-        "ldr r6,[sp,#52]\n"
-        "sub r6,r10,r6\n"
-        "orr r0,r11,r6,lsl #12\n"   // re-pack last retired slot on exit only
-        "mov r1,r12\n"
+        // Return the same bounded host pointer instead of taking a
+        // difference and re-indexing in C. The other word holds the
+        // exit code (16 bits), hop count (8) and budget (8).
+        "mov r0,r10\n"
+        "orr r1,r11,r12,lsl #16\n"
         "add sp,sp,#12\n"
         "pop {r4-r11,pc}\n"
     );
@@ -2062,14 +2065,14 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
             break;
         }
         uint64_t result=j_chain(arm.reg,m->base,mappings[1],m->tag,
-                                (slot<<16)|budget,j_cache,j_pool,
-                                (uintptr_t)j_snapshot-6u*(uintptr_t)j_cache,mask|3,bias,entry);
-        unsigned state=(unsigned)result, ret=(unsigned)(result>>32);
+                                b,(entry<<16)|budget,j_pool,
+                                (uintptr_t)j_snapshot-6u*(uintptr_t)j_cache,mask|3,bias,j_cache);
+        unsigned state=(unsigned)(result>>32), ret=state>>16;
         unsigned done=budget-(state&255), prefix=ret&63, hops=(state>>8)&255;
         if (hops) {
             rpc_batch.links+=hops;
             rpc_batch.chains+=hops;
-            b=j_cache+(state>>16);
+            b=(struct j_block *)(uintptr_t)(unsigned)result;
             pc=b->key&~3u;
             n=b->count;
         }

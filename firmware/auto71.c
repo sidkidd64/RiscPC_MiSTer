@@ -98,16 +98,51 @@ static int plan_copy(struct vga_fix *fix)
     return -1;
 }
 
-static int copy_image(int dst, const struct vga_fix *fix)
+// Restore only the known 3.70 VRAM profile in the disposable copy.
+// Choices and SiteHook override RO370Hook. Never sidestep a custom file.
+static int plan_svga(struct vga_fix *fix)
+{
+    static const char *const paths[]={"Choices","SiteHook","RO370Hook",NULL};
+    static const char target[]=
+        "LoadModeFile BootResources:Configure.Monitors.Acorn.AKF60\n"
+        "WimpMode X800 Y600 C256\n";
+    static const char migrated[]=
+        "|oadModeFile BootResources:Configure.Monitors.Acorn.AKF60\n"
+        "WimpMode 28            \n";
+    _Static_assert(sizeof target==sizeof migrated && sizeof target<512,"fixed profile size");
+    disc_map map;
+    if (vga_map_read(0,map)) return -1;
+    for (unsigned i=0;paths[i];++i) {
+        const char *path[]={"!Boot",paths[i],"Boot","PreDesk","Configure","VRAM",NULL};
+        uint32_t ref;
+        int found=lookup(map,path,0xffffeb,sizeof target-1,&ref);
+        if (found<0) return -1;
+        if (!found) continue;
+        int sector=vga_sector(map,ref,0);
+        if (sector<0 || ide_block_io(0,fix->before,sector,0)) return -1;
+        if (memcmp(fix->before,migrated,sizeof migrated-1) &&
+            memcmp(fix->before,target,sizeof target-1)) return -1;
+        fix->sector=sector;
+        memcpy(fix->after,fix->before,512);
+        memcpy(fix->after,target,sizeof target-1);
+        printf("SVGA: !Boot.%s.Boot.PreDesk.Configure.VRAM AKF60 800x600/8\n",paths[i]);
+        return 0;
+    }
+    return -1;
+}
+
+static int copy_image(int dst, const struct vga_fix *fixes, unsigned count)
 {
     enum { CHUNK=128*1024 };
     static uint8_t block[CHUNK], actual[CHUNK];
     for (unsigned offset=0; offset<VGA_SECTORS*512; offset+=CHUNK) {
         if (pread(0,block,CHUNK,offset)!=CHUNK) return -1;
-        unsigned p=fix->sector*512-offset;
-        if (p<CHUNK) {
-            if (memcmp(block+p,fix->before,512)) return -1;
-            memcpy(block+p,fix->after,512);
+        for (unsigned i=0;i<count;++i) {
+            unsigned p=fixes[i].sector*512-offset;
+            if (p<CHUNK) {
+                if (memcmp(block+p,fixes[i].before,512)) return -1;
+                memcpy(block+p,fixes[i].after,512);
+            }
         }
         if (pwrite(dst,block,CHUNK,offset)!=CHUNK ||
             pread(dst,actual,CHUNK,offset)!=CHUNK || memcmp(block,actual,CHUNK)) return -1;
@@ -117,18 +152,23 @@ static int copy_image(int dst, const struct vga_fix *fix)
 
 int main(int argc, char **argv)
 {
-    (void)rpc_vga_plan; // share the reader, no monitor migration
+    (void)rpc_vga_plan; // share the read-only directory parser
     struct stat st;
-    struct vga_fix fix;
-    if (argc!=2 || fstat(0,&st) || !S_ISREG(st.st_mode) ||
+    struct vga_fix fixes[2];
+    int svga=argc==3 && !strcmp(argv[2],"--svga");
+    if ((argc!=2 && !svga) || fstat(0,&st) || !S_ISREG(st.st_mode) ||
         st.st_size!=VGA_SECTORS*512 || (fcntl(0,F_GETFL)&O_ACCMODE)!=O_RDONLY ||
-        flock(0,LOCK_EX|LOCK_NB) || plan_copy(&fix)) {
+        flock(0,LOCK_EX|LOCK_NB) || plan_copy(&fixes[0])) {
         fputs("Auto-RMA: Need an idle HD4-46 image with the original UniBoot 0.26 Desktop and AddToRMA.\n",stderr);
+        return 1;
+    }
+    if (svga && (plan_svga(&fixes[1]) || fixes[0].sector==fixes[1].sector)) {
+        fputs("SVGA: Unknown VRAM profile. Try RiscPC_VGA73 instead.\n",stderr);
         return 1;
     }
     int out=open(argv[1],O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if (out<0) { perror(argv[1]); return 1; }
-    int bad=copy_image(out,&fix);
+    int bad=copy_image(out,fixes,svga ? 2 : 1);
     if (close(out) || bad) {
         fputs("Auto-RMA: Copy or readback failed. Check free space.\n",stderr);
         unlink(argv[1]);

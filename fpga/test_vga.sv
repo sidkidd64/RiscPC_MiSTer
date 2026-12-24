@@ -9,7 +9,7 @@ module test_vga;
     wire [23:0] pixel;
     wire [15:0] pcm_left, pcm_right;
     wire [2:0] kbd_leds, kbd_led_use;
-    wire live, indexed, vga, rd, wr;
+    wire live, indexed, vga, svga, rd, wr;
     wire [28:0] addr;
     wire [7:0] burst;
     wire [63:0] wdata;
@@ -23,7 +23,7 @@ module test_vga;
     wire launch_ready, launching;
     wire [2:0] launch_error;
     icebird_link dut (.*);
-    always #19.841 clk = ~clk;
+    always #12.5 clk = ~clk;
 
     localparam NPIX = 640*480, LEN = NPIX + 256*4;
     localparam [31:0] EVEN = 32'h34100000, ODD = 32'h34180000;
@@ -76,7 +76,7 @@ module test_vga;
                     if (wdata[63:32] !== 32'h52504346) $fatal(1,"wrong VGA signature");
                     ack <= wdata[23:0];
                 end else if (pa == 32'h34000008) begin
-                    if ({wdata[63:32],wdata[23:0]} !== {32'h52504350,24'b0})
+                    if ({wdata[63:32],wdata[23:0]} !== {32'h52504350,24'h00c000})
                         $fatal(1,"wrong profile beacon during VGA");
                 end else if (pa !== 32'h34000080) $fatal(1,"unexpected write %h",pa);
             end else begin

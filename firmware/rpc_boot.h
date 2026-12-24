@@ -52,7 +52,7 @@ static void configure_machine(int mono, unsigned drives, int noboot)
                           module_title(0x10e63c,"Desktop");
     bus.ram[0x12] = 2;                     // 194 MouseStep
     // Allow Mode 36 (768x288) and Mode 28 (640x480) on the same
-    // guest monitor. The HDMI link always keeps the original timings.
+    // guest monitor. SVGA-capable links select the native raster independently.
     bus.ram[0xc5] = mono ? 0 : ((rpc_multisync ? 1 : 3) << 2);
     bus.ram[0xf9] = direct ? 10 : 0;      // 185 Language
     bus.ram[0x13] &= ~0x10;                // 195 use numbered mode

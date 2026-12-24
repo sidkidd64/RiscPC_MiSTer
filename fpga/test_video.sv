@@ -11,18 +11,18 @@ module test_video;
     reg [23:0] pixel;
     wire [18:0] pixel_addr;
     reg [18:0] scan_addr;
-    wire vblank;
+    wire vblank, ce, timing_svga;
     // Use all address bits in the mock RGB value to expose lost columns
     // or lines. Check the same address during blanking and under Test Only.
     always @(posedge clk) begin
         pixel <= {5'h19,pixel_addr};
         scan_addr <= pixel[18:0];
     end
-    icebird_video dut (.clk(clk), .pattern(pattern),
+    icebird_video dut (.clk(clk), .pattern(pattern), .svga(1'b0), .ce(ce), .timing_svga(timing_svga),
                        .pixel_addr(pixel_addr), .vblank(vblank),
                        .use_live(use_live), .indexed(indexed), .vga(vga), .pixel(pixel),
                        .rgb(rgb), .hs(hs), .vs(vs), .de(de));
-    always #19.841 clk = ~clk; // 25.2 MHz
+    always #12.5 clk = ~clk; // 40 MHz
 
     integer frame, y, x;
     reg [3:0] level;
@@ -35,13 +35,21 @@ module test_video;
             $fatal(1, "frame %0d (%0d,%0d) RGB=%h expected=%h", frame, x, y, rgb, expected);
     endtask
 
+    // vblank is a one-cycle request even when the previous pixel was held.
+    always @(negedge clk) if (vblank) begin
+        if (de || blanks != frame) $fatal(1,"bad blank pulse");
+        blanks = blanks + 1;
+        indexed = frame == 5 || frame >= 7;
+        vga = frame == 10 || frame == 11;
+    end
     initial begin
         // The ROM and the output register add two rising edges to (0,0).
         @(negedge clk);
         for (frame = 0; frame < 16; frame = frame + 1)
             for (y = 0; y < 525; y = y + 1)
                 for (x = 0; x < 800; x = x + 1) begin
-                    @(negedge clk);
+                    do @(negedge clk); while (ce !== 1);
+                    if (timing_svga !== 0) $fatal(1,"wrong timing");
                     if (de !== (x < 640 && y < 480) ||
                         hs !== (x >= 656 && x < 752) ||
                         vs !== (y >= 490 && y < 492))
@@ -60,12 +68,6 @@ module test_video;
                         pattern = frame >= 13 ? 2'd0 : pattern + 2'd1;
                         use_live = frame == 3 || frame == 5 ||
                                    (frame >= 7 && frame != 10 && frame < 13);
-                    end
-                    if (vblank) begin
-                        if (de || blanks != frame) $fatal(1,"bad blank pulse");
-                        blanks = blanks + 1;
-                        indexed = frame == 5 || frame >= 7;
-                        vga = frame == 10 || frame == 11;
                     end
                     if (!de) check_rgb(24'h000000);
                     else case (frame)

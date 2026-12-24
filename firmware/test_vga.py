@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Drive the 640x480 link from a synthetic ARM guest without an OS image."""
+"""Exercise VGA, SVGA and direct RGB with a synthetic ARM guest."""
 from pathlib import Path
 import os
 import struct
@@ -67,6 +67,9 @@ def fixture(width, height, depth):
         vidc(0xf0031078)
         left, top = 26, 58
         limit = 2*240*352*4
+    elif width == 800:
+        vidc({8: 0xe0001474, 16: 0xe0001494, 32: 0xe00014d4}[depth])
+        limit = width*height*depth//8
     elif width == 320:
         vidc({2: 0xe000143c, 4: 0xe000145c, 8: 0xe000147c}[depth])
         vidc(0xf0031000 + 5*depth)
@@ -95,13 +98,14 @@ def fixture(width, height, depth):
     return rom
 
 
-def check(command, width, height, depth):
+def check(command, width, height, depth, native=False):
     if not command:
         raise SystemExit('Usage: test_vga.py [qemu-arm -cpu cortex-a9] riscpc-desktop')
     with tempfile.TemporaryDirectory() as work:
         rom = Path(work) / 'guest.img'
         rom.write_bytes(fixture(width, height, depth))
-        proc = subprocess.run(command + ['--simulate-vga', str(rom)], timeout=90,
+        env = dict(os.environ, RISCPC_SVGA73='1' if native else '0')
+        proc = subprocess.run(command + ['--simulate-vga', str(rom)], timeout=90, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print(proc.stdout, end='')
     proc.check_returncode()
@@ -112,6 +116,8 @@ def check(command, width, height, depth):
         raise SystemExit('Expected selected monitor and NoCaps')
     pos = 0
     route = 'packed-640x256' if depth < 8 else 'scaled-640x480'
+    if native:
+        route = 'native'
     for message in ('HDMI VIDC20 640x480 8bpp', f'HDMI VIDC20 {width}x{height} {depth}bpp',
                     'output=' + route, f'HDMI DMA VRAM stride={width*depth//8} ',
                     'HDMI blank', 'HDMI VIDC20 640x480 8bpp'):
@@ -136,5 +142,7 @@ if __name__ == '__main__':
         check(sys.argv[1:], 240, 352, 32)
     else:
         check(sys.argv[1:], 800, 600, 8)
+        for depth in (8, 16, 32):
+            check(sys.argv[1:], 800, 600, depth, native=True)
         for depth in (4, 2, 8):
             check(sys.argv[1:], 320, 256, depth)

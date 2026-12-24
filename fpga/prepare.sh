@@ -22,6 +22,6 @@ cd "$dest"
 # sys/pll_q17.qip already includes rtl/pll.qip. Only change the core PLL.
 pll=rtl/pll/pll_0002.v
 grep -Fq 'output_clock_frequency0("20.000000 MHz")' "$pll"
-sed -i 's/20\.000000 MHz/25.200000 MHz/' "$pll"
-grep -Fq 'output_clock_frequency0("25.200000 MHz")' "$pll"
+sed -i 's/20\.000000 MHz/40.000000 MHz/' "$pll"
+grep -Fq 'output_clock_frequency0("40.000000 MHz")' "$pll"
 python3 "$src/card.py"

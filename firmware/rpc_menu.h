@@ -18,6 +18,14 @@
 
 #define RPC_MENU_DIR "/media/fat/games/RiscPC/"
 #define RPC_MENU_RBF "/media/fat/_Computer/RiscPC.rbf"
+#define RPC_MENU_TEST73 RPC_MENU_DIR "Compare73/RiscPC.rbf"
+
+static int rpc_test_core73(void)
+{
+    const char *opt=getenv("RISCPC_SVGA73");
+    return opt && !strcmp(opt,"1");
+}
+
 #define RPC_MENU_LOG RPC_MENU_DIR "RiscPC.log"
 #define RPC_MENU_PREV RPC_MENU_DIR "RiscPC.prev.log"
 #define RPC_MENU_BENCH RPC_MENU_DIR "Benchmark.log"
@@ -151,9 +159,10 @@ static int rpc_menu_load(void)
     int fd = open("/dev/MiSTer_cmd",O_WRONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
-    static const char cmd[] = "load_core " RPC_MENU_RBF "\n";
+    const char *cmd=rpc_test_core73() ? "load_core " RPC_MENU_TEST73 "\n" :
+                                       "load_core " RPC_MENU_RBF "\n";
     int ok = !fstat(fd,&st) && S_ISFIFO(st.st_mode) &&
-             write(fd,cmd,sizeof(cmd)-1) == (ssize_t)sizeof(cmd)-1;
+             write(fd,cmd,strlen(cmd)) == (ssize_t)strlen(cmd);
     close(fd);
     return ok ? 0 : -1;
 }
@@ -167,6 +176,8 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
+            !strcmp(test,"RMA73")       ? RPC_MENU_DIR "Compare73/RMA73.log" :
+            !strcmp(test,"VGA73")       ? RPC_MENU_DIR "Compare73/VGA73.log" :
             !strcmp(test,"RMA72")       ? RPC_MENU_DIR "Compare72/RMA72.log" :
             !strcmp(test,"Control72")   ? RPC_MENU_DIR "Compare72/Control72.log" :
             !strcmp(test,"Clock72")     ? RPC_MENU_DIR "Compare72/Clock72.log" :
@@ -180,7 +191,8 @@ static void rpc_menu_snapshot(int logfd, const char *data)
             !strcmp(test,"RMA70")      ? RPC_MENU_DIR "Compare70/RMA70.log" : NULL;
         if (path) {
             struct stat st;
-            const char *dir=strstr(path,"/Compare72/") ? RPC_MENU_DIR "Compare72" :
+            const char *dir=strstr(path,"/Compare73/") ? RPC_MENU_DIR "Compare73" :
+                strstr(path,"/Compare72/") ? RPC_MENU_DIR "Compare72" :
                 strstr(path,"/Compare71/") ?
                 RPC_MENU_DIR "Compare71" : RPC_MENU_DIR "Compare70";
             if (lstat(dir,&st) || !S_ISDIR(st.st_mode) ||
@@ -263,7 +275,7 @@ static int rpc_menu(int argc, char **argv)
         fflush(stdout);
         return rpc_menu_child(ctl,&logfd,burst,1);
     }
-    if (access(RPC_MENU_RBF,R_OK)) { puts("RiscPC.rbf fehlt."); return 1; }
+    if (access(rpc_test_core73() ? RPC_MENU_TEST73 : RPC_MENU_RBF,R_OK)) { puts("RiscPC.rbf fehlt."); return 1; }
 
     puts(manual ? "Jetzt RiscPC manuell laden." : "Lade RiscPC ...");
     fflush(NULL);

@@ -9,7 +9,7 @@ module test_link;
     wire [23:0] pixel;
     wire [15:0] pcm_left, pcm_right;
     wire [2:0] kbd_leds, kbd_led_use;
-    wire live, rd, wr, indexed, vga;
+    wire live, rd, wr, indexed, vga, svga;
     wire [28:0] addr;
     wire [7:0] burst;
     wire [63:0] wdata;
@@ -23,7 +23,7 @@ module test_link;
     wire launch_ready, launching;
     wire [2:0] launch_error;
     icebird_link dut (.*);
-    always #19.841 clk = ~clk;
+    always #12.5 clk = ~clk;
 
     // Model retained DDR contents at startup and two distinct RGB565 buffers.
     reg [31:0] header = 32'h41000019;
@@ -162,7 +162,7 @@ module test_link;
     task automatic launcher;
         integer err;
         begin
-            if (launch_ready !== 0 || profile_word[23:0] !== 0)
+            if (launch_ready !== 0 || profile_word[23:0] !== 24'h00c000)
                 $fatal(1,"launcher armed from retained DDR");
             input_blocked = 1;
             profile = 6'h2d; // ARM610, Editors, Pouet
@@ -171,7 +171,7 @@ module test_link;
             start_desktop = 0;
             echo(0,0);
             echo(0,0);
-            if (!launch_ready || profile_word[23:0] !== 24'h002d00)
+            if (!launch_ready || profile_word[23:0] !== 24'h00ed00)
                 $fatal(1,"missing launcher or unexpected start");
             start_desktop = 1;
             @(negedge clk);
@@ -186,7 +186,7 @@ module test_link;
             repeat (12) @(negedge clk);
             force_stall = 0;
             repeat (16) @(negedge clk);
-            if (profile_word[23:0] !== 24'h01002d) $fatal(1,"Start snapshot torn");
+            if (profile_word[23:0] !== 24'h01c02d) $fatal(1,"Start snapshot torn");
             echo(0,0);
             echo(0,0);
             if (launch_ready || !launching) $fatal(1,"old ACK rearmed Start");
@@ -195,7 +195,7 @@ module test_link;
             for (err=1; err<=4; err=err+1) begin
                 echo(1,err);
                 if (!launch_ready || launching || launch_error !== err[2:0] ||
-                    profile_word[23:0] !== 24'h01132d)
+                    profile_word[23:0] !== 24'h01d32d)
                     $fatal(1,"retry code %d or duplicate Start",err);
             end
             start_desktop = 0;
@@ -205,7 +205,7 @@ module test_link;
             start_desktop = 0;
             echo(2,0);
             echo(2,0);
-            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h021313)
+            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h02d313)
                 $fatal(1,"failed to retry Start");
             repeat (29) blank();
             if (!launch_ready) $fatal(1,"early launcher expiry");
