@@ -16,6 +16,7 @@
 #define RPC_NATIVE_CONTROL 1
 #define RPC_STREAM67 1
 #define RPC_STORE68 1
+#define RPC_VRAM69 1
 // Host policy only. Never change modes in an executing guest slice.
 extern unsigned rpc_stream_active;
 extern void rpc_stream_mode(unsigned);
@@ -85,9 +86,10 @@ struct rpc_batch {
     unsigned restore_guards; // live MOVS/LDM^ sent to direct handlers after a guard
     unsigned watch_kept; // disjoint stores that kept the page's code watched
     unsigned watch_busy; // disjoint writes retiring a busy mixed-use page
-    unsigned fast_vram, fast_alias;
+    unsigned fast_vram, fast_alias, native_vram;
 };
 extern struct rpc_batch rpc_batch;
+extern unsigned rpc_pixel_write(uint32_t *page,uint32_t va,uint32_t value,uint32_t site);
 extern unsigned rpc_boot_repeat(unsigned cycle,const uint32_t *page);
 // Only the guest CPU writes live main RAM. One reverse link per native
 // slot, outside the hot dispatch table. A watched backing page cannot

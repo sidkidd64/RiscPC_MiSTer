@@ -71,7 +71,7 @@ static void trial(unsigned mode,unsigned kind)
                 CHECK(table_used[page] && !rpc_vram_write(PIX+off,0,1,0));
             }
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
-            unsigned prev=kind ? rpc_batch.fast_alias : rpc_batch.fast_vram;
+            unsigned prev=kind ? rpc_batch.fast_alias : rpc_batch.native_vram;
 #endif
             unsigned long long before=steps;
             CHECK(arm_exec()==200 && steps==before+200 && irq_entries==irqs);
@@ -91,14 +91,14 @@ static void trial(unsigned mode,unsigned kind)
             if (!fast) memcpy(reference+j,&now,sizeof now);
             else CHECK(!memcmp(reference+j,&now,sizeof now));
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
-            unsigned delta=(kind ? rpc_batch.fast_alias : rpc_batch.fast_vram)-prev;
+            unsigned delta=(kind ? rpc_batch.fast_alias : rpc_batch.native_vram)-prev;
             if (!fast) CHECK(!delta);
             hits[masked]+=delta;
 #endif
         }
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
         if (fast && (!hits[0] || !hits[1]))
-            fatal("No store handoff kind=%u mode=%u quiet=%u IRQ=%u\n",kind,mode,hits[0],hits[1]);
+            fatal("No checked pixel or alias store kind=%u mode=%u quiet=%u IRQ=%u\n",kind,mode,hits[0],hits[1]);
 #endif
     }
 }

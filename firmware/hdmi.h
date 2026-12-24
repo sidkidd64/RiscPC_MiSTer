@@ -840,7 +840,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
     unsigned kept0=0, busy0=0, loads0=0;
-    unsigned fast_vram0=0, fast_alias0=0;
+    unsigned fast_vram0=0, fast_alias0=0, native_vram0=0;
     unsigned defer0=0, tail0=0, cold0=0, miss0=0, empty0=0;
     unsigned handoff0=0, calls0=0, returns0=0, psr0=0;
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
@@ -921,6 +921,7 @@ static int hdmi_run(int simulate, int chart)
                            (boot_timer.first_poll_tick-boot_timer.start_tick)/2000,
                            (ready-boot_timer.start_tick)/2000,steps,
                            boot_timer.laps,4*boot_timer.laps);
+                rpc_reserve_report("wimp");
                 puts("Wimp ready. Desktop clock and MiSTer input active.");
             }
             if (tick < next_io) continue;
@@ -988,6 +989,7 @@ static int hdmi_run(int simulate, int chart)
                 if (rpc_stream_active) {
                     const unsigned *x=rpc_stream_exits;
                     store_report(rpc_batch.fast_vram-fast_vram0,rpc_batch.fast_alias-fast_alias0);
+                    printf("JIT pixels native_vram=%u\n",rpc_batch.native_vram-native_vram0);
                     printf("JIT stream kept=%u busy=%u direct_loads=%u samples_swi=%u "
                            "psr=%u restore=%u load=%u store=%u multi=%u other=%u missing=%u\n",
                            rpc_batch.watch_kept-kept0,rpc_batch.watch_busy-busy0,
@@ -996,6 +998,7 @@ static int hdmi_run(int simulate, int chart)
                 memset(rpc_stream_exits,0,sizeof rpc_stream_exits);
                 memset(&store_stats,0,sizeof store_stats);
                 fast_vram0=rpc_batch.fast_vram; fast_alias0=rpc_batch.fast_alias;
+                native_vram0=rpc_batch.native_vram;
                 kept0=rpc_batch.watch_kept; busy0=rpc_batch.watch_busy;
                 loads0=rpc_batch.direct_loads;
                 printf("JIT exits deferred=%u budget=%u cold=%u fetch=%u empty_guard=%u\n",

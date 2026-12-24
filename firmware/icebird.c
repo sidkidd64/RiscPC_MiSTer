@@ -444,6 +444,28 @@ int rpc_vram_write(uint32_t addr, uint32_t value, unsigned byte, uint32_t pc)
     record_vram(pa,value,byte ? 1 : 4,pc);
     return 1;
 }
+// Called directly by an A32 STR[B] stub with the CURRENT backing of a
+// matched tracked write grant. No translation, device callback or guest
+// state change here. Reject tracked RAM, ROM, aliases of MMU descriptors
+// and any backing outside the live 2 MiB VRAM allocation. The emitter
+// separately rules out the executing code page before making this call.
+// One grant describes a full aligned 1 KiB quarter, even on a mirror.
+__attribute__((noipa,used))
+unsigned rpc_pixel_write(uint32_t *page,uint32_t va,uint32_t value,uint32_t site)
+{
+    uintptr_t offset=(uintptr_t)page-(uintptr_t)video;
+    if (offset>=2*MIB || (offset&1023) ||
+        table_used[(RPC_RAM_MAX+offset)>>10]) return 0;
+    unsigned byte=site&1u;
+    unsigned off=(unsigned)offset+(va&(byte ? 1023u:1020u));
+    if (byte) {
+        value=(uint8_t)value;
+        ((uint8_t *)video)[off]=value;
+    } else video[off>>2]=value;
+    record_vram(VRAM+off,value,byte ? 1:4,site&~3u);
+    ++rpc_batch.native_vram;
+    return 1;
+}
 static unsigned vram_batches;
 int rpc_vram_stm(uint32_t opcode, uint32_t addr, uint32_t pc)
 {
@@ -1961,6 +1983,7 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
 }
 
 #ifdef ICEBIRD_HDMI
+#include "rpc_abort.h"
 __attribute__((section("rpc_memory_pc")))
 #endif
 static uint32_t physical(uint32_t va, unsigned kind)
@@ -1999,6 +2022,11 @@ static uint32_t physical(uint32_t va, unsigned kind)
     if (fault) {
         sysreg[5] = (domain << 4) | fault;
         sysreg[6] = va;
+#ifdef ICEBIRD_HDMI
+        // An impossible 29-bit physical address passes through mapped_word's
+        // existing uncached return. No data grant is filled on this path.
+        if (kind==1 && rpc_half_abort(va,l1,l2)) return UINT32_MAX;
+#endif
         fprintf(stderr, "MMU fault %s va=%08x fsr=%02x L1=%08x L2=%08x domain=%u AP=%u priv=%d\n",
                 op, va, sysreg[5], l1, l2, domain, ap, memmode);
         stop("MMU fault", va);
@@ -2346,6 +2374,9 @@ uint32_t readmemfl(uint32_t a)
 #ifdef ICEBIRD_HDMI
     uint32_t *ptr = mapped_word(va, 1, &a);
     if (ptr) return *ptr;
+    // The failed word never reaches Rd. arm_ldrh/arm_ldrsh discard the
+    // value and arm_exec takes the abort after the instruction.
+    if (a==UINT32_MAX) return 0;
 #else
     a = physical(a, 1);
 #endif
@@ -2810,6 +2841,7 @@ static void paint_return(void)
 }
 
 #ifdef ICEBIRD_HDMI
+static void rpc_reserve_report(const char *phase);
 // Bounded, read-only view of the error block supplied by Wimp_ReportError.
 static void rpc_wimp_report(uint32_t address)
 {
@@ -2824,6 +2856,7 @@ static void rpc_wimp_report(uint32_t address)
     }
     msg[n] = 0;
     printf("Wimp error %08x %s\n",number,msg);
+    if (number==0x101 || number==0x201) rpc_reserve_report("error");
 }
 #endif
 
@@ -2943,6 +2976,11 @@ void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
     }
     rpc_batch.trace = 1;
     rpc_batch.boundary = 0;
+    if (mode==ABORT && vector==0x14 && (arm.event&0x40) && rpc_abort.pending) {
+        rpc_abort.pending=0;
+        ++rpc_abort.deliveries;
+        return;
+    }
 #endif
     // RPCEmu passes vector + 4 before switching modes and saving LR/SPSR.
     if (mode == UNDEFINED && vector == 8 && fpa_pending) return;
@@ -3162,7 +3200,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.68 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.69 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3191,7 +3229,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.68 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.69 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

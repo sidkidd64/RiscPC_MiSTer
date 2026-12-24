@@ -19,7 +19,7 @@
 // The temporary emitter must also fit a load/store-heavy stereo loop
 // including its back edge. Published bodies still pay only for used cells.
 enum { J_SETS=4096, J_WAYS=4, J_SLOTS=J_SETS*J_WAYS,
-       J_BODY=320, J_MAX=24, J_WORDS=J_BODY+2*J_MAX, J_HEAT=8,
+       J_BODY=320, J_MAX=24, J_WORDS=J_BODY+2*J_MAX+128, J_HEAT=8,
        J_TRACE=0x8000, J_UNIT=64, J_PER_PAGE=4096/J_UNIT, J_PAGES=1024 };
 struct j_block {
     uint32_t key;
@@ -101,6 +101,7 @@ struct j_emit {
     // them on every compile attempt, even for an unsupported first op.
     uint16_t check[(J_WORDS+15)/16];
     uint32_t code[J_WORDS], path[J_MAX];
+    struct j_pixel { uint32_t site; unsigned rd, resume; } pixels[J_MAX];
     unsigned exits[3*J_MAX], guard[3*J_MAX], starts[J_MAX];
 };
 static inline void je(struct j_emit *e, uint32_t op)
@@ -915,6 +916,8 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         } else {
             j_load(e,12,RD);
             je(e,byte ? 0xe7c9c008 : 0xe789c108); // STR[B] r12,[r9,r8{,LSL #2}]
+            if (rpc_stream_active && RN!=15)
+                e->pixels[n]=(struct j_pixel){pc|byte,RD,e->at};
             if (cond==14) {
                 if (wb) j_loaded(e,7,RN);
                 e->pending=4;
@@ -1169,6 +1172,45 @@ static void j_write_retry(struct j_emit *e,unsigned at,unsigned pending,unsigned
     for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
 }
 
+// Native continuation for a tracked single STR[B]. r8 is the exact
+// virtual tag including privilege, r12 the primary write tag, r9 its
+// current backing, r6 the unmodified VA, r7 any pending writeback.
+// The only call target is a fixed host function. Save all live caller
+// registers and LR. The 24-byte spill keeps the AAPCS stack aligned.
+// On success rejoin just AFTER the store, before writeback and PC
+// retirement. A failed check commits nothing. In particular it cannot
+// turn a tracked RAM or page-table store into a secondary RAM hit.
+static unsigned j_pixel_retry(struct j_emit *e,unsigned prefix,unsigned pending)
+{
+    if (!(e->single_store&(1u<<prefix)) || e->at+18+pending*2>J_WORDS) return 0;
+    struct j_pixel p=e->pixels[prefix];
+    unsigned begin=e->at;
+    je(e,0xe22cc004);                 // EOR r12,r12,#RPC_TRACKED
+    je(e,0xe158000c);                 // CMP r8,r12
+    unsigned other=e->at;
+    je(e,0x1a000000);                 // BNE normal write retry
+    je(e,0xe1590001);                 // CMP r9,r1 (active physical code page)
+    unsigned alias=e->at;
+    je(e,0x0a000000);                 // BEQ ordinary store exit
+    je(e,0xe92d500f);                 // PUSH {r0-r3,r12,lr}
+    j_load(e,2,p.rd);
+    je(e,0xe1a00009);                 // MOV r0,r9
+    je(e,0xe1a01006);                 // MOV r1,r6
+    j_li(e,3,p.site);
+    j_li(e,12,(uintptr_t)&rpc_pixel_write);
+    je(e,0xe12fff3c);                 // BLX r12
+    je(e,0xe3500000);                 // CMP r0,#0
+    je(e,0xe8bd500f);                 // POP {r0-r3,r12,lr}
+    unsigned back=p.resume-(e->at+2);
+    je(e,0x1a000000|(back&0xffffff)); // BNE resume
+    j_patch(e,alias);
+    unsigned reject=e->at;
+    je(e,0xea000000);                 // B ordinary store exit
+    j_patch(e,other);
+    for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
+    return reject;
+}
+
 // Finish a native body before publishing it. MOVW encodes bit 10 for
 // a short form. Earlier conditional exits and guards keep their own
 // counts and always take precedence over this final return.
@@ -1190,8 +1232,11 @@ static void j_finish(struct j_emit *e,unsigned result)
         if (!rpc_stream_active && (e->read_tag&(1u<<prefix)))
             j_read_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
 #endif
-        if (e->write_tag&(1u<<prefix))
+        if (e->write_tag&(1u<<prefix)) {
+            unsigned reject=j_pixel_retry(e,prefix,1+e->guards-i);
             j_write_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
+            if (reject) j_patch(e,reject);
+        }
         // A span, restore or other guard for this same operation
         // must never branch back to the read path.
         while (i<e->guards && (e->guard[i]>>16)==prefix)
@@ -1224,6 +1269,7 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
     memcpy(p,e,offsetof(struct j_emit,code)+e->at*sizeof(uint32_t));
     memcpy(p->exits,e->exits,e->nexit*sizeof(unsigned));
     memcpy(p->guard,e->guard,e->guards*sizeof(unsigned));
+    if (e->single_store) memcpy(p->pixels,e->pixels,n*sizeof(*e->pixels));
     j_finish(p,1024|n);
 }
 
@@ -1292,9 +1338,12 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         if (e.targets&(1u<<n)) e.forwarded=e.apsr=0;
         if (offset>=254) e.apsr=0;
         if (group==2) {
-            unsigned count=j_mem_group(&e,base+offset,n,offset);
-            if (!count && (opcode&(1u<<20))) count=j_update(&e,base+offset,n,offset);
-            if (!count && (opcode&0xfff00fff)==0xe4800004) {
+            // In the stream profile keep each STR independently guarded.
+            // A fused group has no safe continuation after just one pixel.
+            unsigned count=rpc_stream_active && !(opcode&(1u<<20)) ? 0 :
+                           j_mem_group(&e,base+offset,n,offset);
+            if (!count && !rpc_stream_active && (opcode&(1u<<20))) count=j_update(&e,base+offset,n,offset);
+            if (!count && !rpc_stream_active && (opcode&0xfff00fff)==0xe4800004) {
                 count=j_stream(&e,base+offset,n,offset);
                 if (count) link=0;
             }
@@ -1496,12 +1545,13 @@ unavailable:
 // live across a hit. r10 carries the descriptor, r11 the number of
 // links traversed and remaining budget (8 bits each). A body can
 // consume at most 200 guest instructions, including its in-block back edges.
-// r12 returns the retired prefix and the guard-exit flag. No C calls here.
+// r12 returns the retired prefix and the guard-exit flag. A stream body
+// may call only the register-preserving wrapper for rpc_pixel_write.
 // No MMIO, mapping changes, permission changes or writes to the executing
 // physical page can retire in a native body. Validate the entire target,
 // grant and backing data before every indirect transfer, even on a hit.
-// The sole executable address is a bounded *host* cell in the published
-// code pool. On two hint misses, check the exact four-way set in place.
+// The sole chain target is a bounded *host* cell in the published code
+// pool. On two hint misses, check the exact four-way set in place.
 // An absent, cold or revoked destination still returns to C.
 _Static_assert(offsetof(struct j_block,trusted)==4 &&
                offsetof(struct j_block,link)==8 && offsetof(struct j_block,cell)==10 &&

@@ -9,6 +9,41 @@ static int module_title(unsigned base, const char *name)
            !memcmp((uint8_t *)image + base + off, name, n);
 }
 
+// Acorn PRM 5a ch.104: logical CMOS 134, 200 and 146 respectively.
+// The PCF8583 address wraps from 0xff to 0x10, skipping the RTC.
+enum { RPC_FONT_SIZE = 0xc6, RPC_FONT_MAX = 0x18, RPC_RMA_EXTRA = 0xd2 };
+static unsigned rpc_reserve_profile, rpc_reserve_seeded;
+
+// These are settings, not measured free space. !Boot or an application
+// can resize areas independently of CMOS. Never reapply during a run.
+static void rpc_reserve_report(const char *phase)
+{
+    if (!rpc_reserve_profile) return;
+    printf("CMOS reserve phase=%s seeded=%u font_min_KiB=%u "
+           "font_max_KiB=%u rma_extra_pages=%u\n",phase,rpc_reserve_seeded,
+           4u*bus.ram[RPC_FONT_SIZE],4u*bus.ram[RPC_FONT_MAX],
+           (unsigned)bus.ram[RPC_RMA_EXTRA]);
+}
+
+static void rpc_reserve_setup(int direct, unsigned drives, int noboot)
+{
+    rpc_reserve_seeded=0;
+    rpc_reserve_profile=direct && drives && !noboot &&
+        rpc_profile->cpu==CPUModel_SA110 && rpc_ram_bytes==128*MIB;
+    if (!rpc_reserve_profile) return;
+    const char *setting=getenv("RISCPC_RESERVE");
+    if ((setting && strcmp(setting,"1")) || bus.ram[RPC_FONT_SIZE] ||
+        bus.ram[RPC_FONT_MAX] || bus.ram[RPC_RMA_EXTRA]) return;
+
+    // Trial values from PRM ch.61 (*Configure FontSize/FontMax) and
+    // ch.16 (*Configure RMASize). Risc PC pages are 4 KiB. Only the
+    // volatile, unconfigured desktop profile starts with this reserve.
+    bus.ram[RPC_FONT_SIZE]=32/4;
+    bus.ram[RPC_FONT_MAX]=256/4;
+    bus.ram[RPC_RMA_EXTRA]=128/4;
+    rpc_reserve_seeded=1;
+}
+
 static void configure_machine(int mono, unsigned drives, int noboot)
 {
     // Match the WindowManager and Desktop headers of the English 3.70 ROM
@@ -35,6 +70,7 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     // Voice 1 is normally WaveSynth-Beep on the system bell channel.
     bus.ram[0xd4] = 0xc0;                 // speaker on, volume 4, voice 1
     if (drives) bus.ram[0xc5] |= 2;        // retain numbered mode during !Boot
+    rpc_reserve_setup(direct,drives,noboot);
     unsigned sum = 1;
     for (unsigned i = 16; i < 256; ++i)
         if (i != 0x3f) sum += bus.ram[i];
@@ -45,6 +81,7 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     printf("CMOS IDEDiscs=%u ADFS=%s Boot=%s Sound=16bit Loud BellVoice=%u Volume=%u\n",
            drives, drives ? ":4" : "off", (bus.ram[0x50]&16) ? "on" : "off",
            1u+(bus.ram[0xd4]&15), (bus.ram[0xd4]>>4)&7u);
+    rpc_reserve_report("boot");
 }
 
 // Fallback for ROMs which return to Supervisor. Require an isolated '*'
