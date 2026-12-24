@@ -84,6 +84,14 @@ def wait_for(test):
         time.sleep(0.01)
     raise AssertionError('Menu timeout')
 
+def menu_unlocked(temp):
+    fd = os.open(temp/'riscpc48-menu.fifo',os.O_RDWR|os.O_NONBLOCK)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return True
+    except BlockingIOError: return False
+    finally: os.close(fd)
+
 def exercise_osd(root, action, read_load, expect, finish):
     temp, folder = root/'tmp', root/'media/fat/games/RiscPC'
     core, log = temp/'CORENAME', folder/'RiscPC.log'
@@ -132,13 +140,6 @@ def exercise_osd(root, action, read_load, expect, finish):
         (temp/'guest-stop').touch()
         finish()
         status(0)
-    def unlocked():
-        fd = os.open(temp/'riscpc48-menu.fifo',os.O_RDWR|os.O_NONBLOCK)
-        try:
-            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            return True
-        except BlockingIOError: return False
-        finally: os.close(fd)
 
     for leaf in ('HD4.hdf','HD4-46.hdf','Demos.hdf','RISCOS.ROM','RISCOS600.ROM','RISCOS256.ROM'):
         (folder/leaf).unlink()
@@ -208,7 +209,7 @@ def exercise_osd(root, action, read_load, expect, finish):
         status(0)
         assert log.read_bytes() == previous and not read_load()
         core.write_text('MENU')
-        wait_for(unlocked)
+        wait_for(lambda: menu_unlocked(temp))
         assert 'Kein aktiver' in action('Stop')
         print('PASS: OSD supervisor restarts without replay and exits on core change')
     finally:
@@ -388,6 +389,9 @@ def exercise(src, root):
         overscan=folder/'RiscPC-Overscan.log'
         wait_for(lambda: demo.exists())
         assert demo.read_bytes()==log.read_bytes()
+        # A core change exits asynchronously. The final log is renamed
+        # before fsync and before the supervisor releases its FIFO.
+        wait_for(lambda: menu_unlocked(temp))
         core.write_text('RiscPC')
         action('Overscan')
         expect('HD4-46.hdf')
