@@ -15,6 +15,7 @@
 #define RPC_GUARDED_RETURN 1
 #define RPC_NATIVE_CONTROL 1
 #define RPC_STREAM67 1
+#define RPC_STORE68 1
 // Host policy only. Never change modes in an executing guest slice.
 extern unsigned rpc_stream_active;
 extern void rpc_stream_mode(unsigned);
@@ -84,6 +85,7 @@ struct rpc_batch {
     unsigned restore_guards; // live MOVS/LDM^ sent to direct handlers after a guard
     unsigned watch_kept; // disjoint stores that kept the page's code watched
     unsigned watch_busy; // disjoint writes retiring a busy mixed-use page
+    unsigned fast_vram, fast_alias;
 };
 extern struct rpc_batch rpc_batch;
 extern unsigned rpc_boot_repeat(unsigned cycle,const uint32_t *page);
@@ -181,10 +183,11 @@ enum { RPC_GRANTS = 256 };
 // Keep the fetch/read/write ABI of the primary table. A second read
 // grant is two rows past the first. Both belong to the same privilege.
 #define RPC_READ_WAY 3
-enum { RPC_ROWS = 4 };
-#else
-enum { RPC_ROWS = 3 };
 #endif
+// The native ABI uses rows 0..2. Row 4 is an independent write
+// permission, never inferred from a read. Only used in stream mode.
+#define RPC_WRITE_WAY 4
+enum { RPC_ROWS = 5 };
 extern struct mapping (*mappings)[RPC_GRANTS];
 enum { RPC_TRACKED = 4 }; // writes to VRAM, active page tables or watched code
 
@@ -249,6 +252,57 @@ static inline void rpc_write8(uint32_t va, uint8_t v)
 
 extern int rpc_vram_stm(uint32_t opcode, uint32_t addr, uint32_t pc);
 extern int rpc_vram_write(uint32_t addr, uint32_t value, unsigned byte, uint32_t pc);
+extern void rpc_sample_store(uint32_t pc,uint32_t opcode,unsigned single);
+
+// Evaluate the same subset of addressing modes as the single STR[B]
+// emitter. No memory access and no architectural side effects. Keep
+// the original base and the data register live until all checks pass.
+static inline int rpc_store_operand(uint32_t opcode,uint32_t *va,uint32_t *wb)
+{
+    unsigned pre=opcode&(1u<<24), update=opcode&(1u<<21);
+    if ((opcode&0x0c100000)!=0x04000000 || (opcode>>28)==15 ||
+        RN==15 || RD==15 || (!pre && update)) return 0;
+    uint32_t base=arm.reg[RN], d=opcode&4095;
+    if (opcode&(1u<<25)) {
+        if ((opcode&16) || RM==15) return 0;
+        uint32_t v=arm.reg[RM];
+        unsigned shift=(opcode>>7)&31;
+        switch ((opcode>>5)&3) {
+            case 0: d=v<<shift; break;
+            case 1: d=shift ? v>>shift : 0; break;
+            case 2: d=(uint32_t)((int32_t)v>>(shift ? shift:31)); break;
+            default:
+                d=shift ? (v>>shift)|(v<<(32-shift)) :
+                    (v>>1)|((arm.reg[cpsr]&CFLAG)<<2);
+        }
+    }
+    *wb=(opcode&(1u<<23)) ? base+d : base-d;
+    *va=pre ? *wb : base;
+    return 1;
+}
+
+// Only after a single-store side exit, never halfway through a body.
+// The dispatcher must validate the successor afresh, even on self-patch.
+static inline int rpc_finish_store(uint32_t pc,uint32_t opcode,const struct mapping *fetch)
+{
+    uint32_t va, wb;
+    if (!rpc_store_operand(opcode,&va,&wb)) return 0;
+    unsigned byte=opcode&(1u<<22);
+    uint32_t value=arm.reg[RD];
+    struct mapping *m=rpc_entry(va,2);
+    if (m->tag==(rpc_tag(va)|RPC_TRACKED)) {
+        if (!rpc_vram_write(byte ? va : va&~3u,value,byte,pc)) return 0;
+        ++rpc_batch.fast_vram;
+    } else {
+        if (m->tag!=rpc_tag(va)) m=rpc_entry(va,RPC_WRITE_WAY);
+        if (m->tag!=rpc_tag(va) || m->base!=fetch->base) return 0;
+        if (byte) ((uint8_t *)m->base)[va&1023]=(uint8_t)value;
+        else m->base[(va>>2)&255]=value;
+        ++rpc_batch.fast_alias;
+    }
+    if (!(opcode&(1u<<24)) || (opcode&(1u<<21))) arm.reg[RN]=wb;
+    return 1;
+}
 
 // One grant covers a whole LDM/STM within a 1 KiB AP quarter. Keep the
 // upstream path for device registers, descriptor writes, unusual VRAM stores,

@@ -367,9 +367,12 @@ static int watch_ram;
 static void revoke_writes(uint32_t pa)
 {
     for (unsigned bank=0;bank<2;bank++)
-        for (unsigned i=0;i<RPC_GRANTS;i++)
+        for (unsigned i=0;i<RPC_GRANTS;i++) {
             if (mapped_pa[bank][2][i]==(pa&~1023u))
                 grants[bank][2][i].tag |= RPC_TRACKED;
+            if (rpc_stream_active && mapped_pa[bank][RPC_WRITE_WAY][i]==(pa&~1023u))
+                grants[bank][RPC_WRITE_WAY][i].tag=0;
+        }
 }
 
 // Arm only after loading a guest. Synthetic setups which modify RAM from
@@ -2064,6 +2067,18 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
             mapped_pa[memmode][RPC_READ_WAY][i]=*saved;
         }
 #endif
+        // Save only a direct RAM grant. Tables and all aliases of watched
+        // pages lose the secondary tag in revoke_writes(). A fresh walk
+        // above may itself have revoked the old permission. CP15 and
+        // policy changes clear every row in both privilege banks.
+        if (kind==2 && rpc_stream_active) {
+            unsigned i=m-mappings[2];
+            struct mapping *other=&mappings[RPC_WRITE_WAY][i];
+            if ((m->tag&7u)==(2u|(unsigned)memmode)) {
+                *other=*m;
+                mapped_pa[memmode][RPC_WRITE_WAY][i]=*saved;
+            } else if (other->tag==tag) other->tag=0;
+        }
         *saved = addr & ~1023u;
         m->base = word(*saved, kind == 2);
         // The inline path requires an exact tag. Decide once at fill time
@@ -3044,6 +3059,7 @@ static void load_rom(const char *path)
 }
 
 #ifdef ICEBIRD_HDMI
+#include "rpc_store_stats.h"
 #include "hdmi.h"
 #include "rpc_boot.h"
 #include "rpc_upgrade.h"
@@ -3146,7 +3162,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.67 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.68 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3175,7 +3191,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.67 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.68 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

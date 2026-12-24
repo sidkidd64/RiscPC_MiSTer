@@ -94,6 +94,8 @@ struct j_emit {
     unsigned taken_swi;   // predicated SWI whose taken path exits before retirement
     unsigned saved_row;   // r7 retains the checked primary row on a miss
     unsigned read_tag;    // first guard checks r8 against the read tag in r12
+    unsigned write_tag;   // normal STR/STM path, r8 holds the expected tag
+    unsigned single_store;// a single STR[B] can retire after the side exit
     unsigned single_read; // prefix mask, only uncommitted single LDR[B] tag misses
     // Output and patch arrays are written before use. Avoid clearing
     // them on every compile attempt, even for an unsupported first op.
@@ -225,6 +227,13 @@ static void j_address(struct j_emit *e,unsigned load,unsigned byte,unsigned span
         row=7;
     }
 #endif
+    if (!load && rpc_stream_active) {
+        e->write_tag|=1u<<n;
+        if (!writeback) {
+            row=7;
+            e->saved_row|=1u<<n;
+        }
+    }
     j_data_index(e,6,row);
     if (load) {
         e->read_tag|=1u<<n;
@@ -232,9 +241,9 @@ static void j_address(struct j_emit *e,unsigned load,unsigned byte,unsigned span
         je(e,0xe1a0c006);     // MOV r12,r6
         je(e,0xe7c9c013);     // BFI r12,r3,#0,#10
     } else {
-        je(e,0xe599c800);     // LDR r12,[r9,#2048]
+        je(e,0xe590c800 | (row<<16)); // LDR r12,[row,#2048]
         je(e,0xe1a08006);     // MOV r8,r6
-        je(e,0xe5999804);     // LDR r9,[r9,#2052]
+        je(e,0xe5909804 | (row<<16)); // LDR r9,[row,#2052]
         je(e,0xe7c98013);     // BFI r8,r3,#0,#10
     }
     je(e,0xe158000c);         // CMP r8,r12 (equality only)
@@ -888,6 +897,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         }
         if (pre && wb) je(e,0xe1a06007);
         j_address(e,s,byte,0,n,wb);
+        if (!s && rpc_stream_active && RN!=15) e->single_store|=1u<<n;
         if (s) {
             e->single_read|=1u<<n;
             je(e,byte ? 0xe7d98008 : 0xe7998108); // LDR[B] r8,[r9,r8{,LSL #2}]
@@ -1140,6 +1150,25 @@ static void j_read_retry(struct j_emit *e,unsigned at,unsigned pending,unsigned 
 }
 #endif
 
+// A second write permission can rescue an alternating pair of RAM
+// pages. This branch is emitted only in stream mode. A hit returns
+// BEFORE the code-alias and span tests. r6 and any writeback survive.
+// An unavailable slot, tracked tag or privilege change still exits.
+static void j_write_retry(struct j_emit *e,unsigned at,unsigned pending,unsigned saved)
+{
+    _Static_assert(RPC_WRITE_WAY==4, "write row relative to mappings[1]");
+    if (e->at+(saved ? 5 : 8)+pending*2>J_WORDS) return;
+    unsigned begin=e->at;
+    if (!saved) j_data_index(e,8,9);
+    je(e,saved ? 0xe2879b06 : 0xe2899b06); // ADD r9,row,#6144
+    je(e,0xe599c000);       // LDR r12,[r9]
+    je(e,0xe5999004);       // LDR r9,[r9,#4]
+    je(e,0xe158000c);       // CMP r8,r12
+    unsigned back=(at+1)-(e->at+2);
+    je(e,0x0a000000 | (back&0xffffff));
+    for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
+}
+
 // Finish a native body before publishing it. MOVW encodes bit 10 for
 // a short form. Earlier conditional exits and guards keep their own
 // counts and always take precedence over this final return.
@@ -1161,6 +1190,8 @@ static void j_finish(struct j_emit *e,unsigned result)
         if (!rpc_stream_active && (e->read_tag&(1u<<prefix)))
             j_read_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
 #endif
+        if (e->write_tag&(1u<<prefix))
+            j_write_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
         // A span, restore or other guard for this same operation
         // must never branch back to the read path.
         while (i<e->guards && (e->guard[i]>>16)==prefix)
@@ -1170,6 +1201,8 @@ static void j_finish(struct j_emit *e,unsigned result)
         // transfers and all other guards retain the generic path.
         if (prefix && (e->single_read&(1u<<prefix)))
             je(e,0xe300c880 | prefix); // MOVW r12,#2048+128+prefix
+        else if (prefix && (e->single_store&(1u<<prefix)))
+            je(e,0xe304c080 | prefix); // MOVW r12,#16384+128+prefix
         else if (prefix && (e->taken_swi&(1u<<prefix)))
             je(e,0xe301c080 | prefix); // MOVW r12,#4096+128+prefix
         else if (!rpc_stream_active && prefix && (e->restore&(1u<<prefix)))
@@ -1774,7 +1807,10 @@ static __attribute__((noinline,cold,used,section("rpc_exit_probe"))) void j_exit
         else if (group==2 || group==3) category=op&(1u<<20) ? 3 : 4;
         else category=group==4 ? 5 : 6;
     }
-    if (reason==3) ++rpc_stream_exits[category];
+    if (reason>=3) {
+        ++rpc_stream_exits[category];
+        if (category==4) rpc_sample_store(addr,m->base[(addr>>2)&255],reason==4);
+    }
     else ++rpc_probe.exit[reason][category];
 }
 
@@ -1879,7 +1915,30 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
         // Classify a sparse sample of unplanned exits. No extra guest
         // fetch or MMIO. The initial desktop profile stays independent.
         if (__builtin_expect((ret&192)==128 && rpc_stream_active &&
-                             rpc_batch.guards%1021u==0,0)) j_exit_class(3);
+                             rpc_batch.guards%1021u==0,0)) j_exit_class(ret&16384 ? 4 : 3);
+        // Only single stores with a retired prefix carry this marker.
+        // On success revalidate the next PC and body from C, including
+        // the complete snapshot when the store patched this very page.
+        // The helper never walks tables or touches a device. A pending
+        // masked IRQ keeps the existing 100-step device boundaries.
+        if (__builtin_expect((ret&16384) && done<budget,0)) {
+            uint32_t tail=(arm.reg[15]-8)&mask;
+            const struct mapping *fetch=rpc_entry(tail,0);
+            if (fetch->tag==rpc_tag(tail)) {
+                uint32_t opcode=fetch->base[(tail>>2)&255];
+                unsigned cond=opcode>>28;
+                if ((cond==14 || (cond<14 && flaglookup[cond][arm.reg[cpsr]>>28])) &&
+                    rpc_finish_store(tail,opcode,fetch)) {
+                    ++rpc_batch.guards;
+                    ++native_base;
+                    cycle+=done+1;
+                    lastpc=tail;
+                    last=opcode;
+                    arm.reg[15]+=4;
+                    goto successor;
+                }
+            }
+        }
         // The rejected LDR has no side effects. The full scalar decoder
         // is about to re-fetch it and publish its PC before any MMIO.
         // Avoid a redundant decoded-cache visit and a second grant miss.

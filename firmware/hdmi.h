@@ -840,6 +840,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
     unsigned kept0=0, busy0=0, loads0=0;
+    unsigned fast_vram0=0, fast_alias0=0;
     unsigned defer0=0, tail0=0, cold0=0, miss0=0, empty0=0;
     unsigned handoff0=0, calls0=0, returns0=0, psr0=0;
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
@@ -986,12 +987,15 @@ static int hdmi_run(int simulate, int chart)
             if (rpc_batch.blocks) {
                 if (rpc_stream_active) {
                     const unsigned *x=rpc_stream_exits;
+                    store_report(rpc_batch.fast_vram-fast_vram0,rpc_batch.fast_alias-fast_alias0);
                     printf("JIT stream kept=%u busy=%u direct_loads=%u samples_swi=%u "
                            "psr=%u restore=%u load=%u store=%u multi=%u other=%u missing=%u\n",
                            rpc_batch.watch_kept-kept0,rpc_batch.watch_busy-busy0,
                            rpc_batch.direct_loads-loads0,x[0],x[1],x[2],x[3],x[4],x[5],x[6],x[7]);
                 }
                 memset(rpc_stream_exits,0,sizeof rpc_stream_exits);
+                memset(&store_stats,0,sizeof store_stats);
+                fast_vram0=rpc_batch.fast_vram; fast_alias0=rpc_batch.fast_alias;
                 kept0=rpc_batch.watch_kept; busy0=rpc_batch.watch_busy;
                 loads0=rpc_batch.direct_loads;
                 printf("JIT exits deferred=%u budget=%u cold=%u fetch=%u empty_guard=%u\n",
