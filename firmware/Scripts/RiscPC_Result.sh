@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.70. Read the current log without launching a core.
+# RiscPC v0.0.71. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -20,7 +20,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             if ($i=="RAM" && $(i-1)=="MiB") model=model " " $(i-2) " MiB"
         line = mean = quiet = older = ""
         ended = reached = reached16 = reached19 = reached20 = all_steps = all_ms = 0
-        ready = rma = rewatch = ""
+        auto71 = ready = rma = rewatch = ""
         found = total = elapsed = 0
         stream = sessions = gaps = before = invalid = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
@@ -68,6 +68,9 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if ($3~/rma/) rma="Hinweis auf RMA-Fehler"
         else if ($3~/font/ && !rma) rma="Hinweis auf Font-Fehler"
     }
+    /^RMA auto requested=135168 / { auto71="Auto-RMA angefordert, Rueckkehr offen" }
+    /^RMA auto result=ok / { auto71="Auto-RMA  +132 KiB bestaetigt" }
+    /^RMA auto result=(error|timeout) / { auto71="Auto-RMA  " substr($3,8) }
     /^RMA utility / && $3=="phase=after" && $4~/^largest=[0-9]+$/ && $5~/^free=[0-9]+$/ {
         ready=sprintf("RMA nach Test  frei %.1f KiB  groesster Block %.1f KiB",substr($5,6)/1024,substr($4,9)/1024)
     }
@@ -150,12 +153,14 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             if (found>=10) {
                 print "15 MIPS in allen Fenstern  " (reached==found ? "Ja" : "Nein")
                 print "16 MIPS in allen Fenstern  " (reached16==found ? "Ja" : "Nein")
+                print "20 MIPS in allen Fenstern  " (reached20==found ? "Ja" : "Nein")
             } else print "Dauertest ab 10 Fenstern"
         } else print "Noch keine 3 ruhigen Fenster in Folge."
         if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
         if (invalid || stream) print "Stream-Messung unvollstaendig."
         else if (sessions) print "Stream-Phasen  " sessions "   PCM-Luecken  " gaps
         if (rewatch) print rewatch
+        if (auto71) print auto71
         if (ready) print ready
         if (rma) print rma
         if (profile) print profile

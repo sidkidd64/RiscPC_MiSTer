@@ -24,3 +24,10 @@ with tempfile.TemporaryDirectory() as work:
     assert 'Hinweis auf RMA-Fehler' in a
     assert run(windows+trace+header+windows)==run(windows)
     print('PASS: 19/20 MIPS boundaries, rewatch, SWI readback, guest errors and session reset')
+    auto='RMA auto requested=135168 pc=00001000 steps=9000\n'
+    assert 'Rueckkehr offen' in run(auto)
+    assert 'bestaetigt' in run(auto+'RMA auto result=ok pc=00001004 steps=9148\n')
+    assert 'bestaetigt' not in run(auto+'RMA auto result=error pc=00001004 steps=9148\n')
+    assert '20 MIPS in allen Fenstern  Nein' in run(windows)
+    assert '20 MIPS in allen Fenstern  Ja' in run(window(600000000)*10)
+    print('PASS: RMA result and sustained desktop threshold')

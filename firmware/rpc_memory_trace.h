@@ -4,6 +4,43 @@
 #include "rpc_errtext.h"
 
 static unsigned rpc_trace70;
+// Observe one known UniBoot AddToRMA request on the isolated 71 profile.
+// The X form returns with V set on error. Trace only up to the matching
+// caller or the bounded timeout. Do not write to the guest or retry the SWI.
+static struct {
+    uint32_t resume, mode, table;
+    unsigned long long deadline;
+    unsigned seen;
+} add71;
+
+static __attribute__((noinline)) void rpc_rma_request71(void)
+{
+    uint32_t next;
+    if (add71.seen || rpc_stream_active || last_op!=0xef02002a ||
+        current>UINT32_MAX-8 || !inspect(current+4,&next,sizeof next) ||
+        next!=0x628f0028) return;
+    add71.seen=1;
+    add71.resume=current+4;
+    add71.mode=arm.mode;
+    add71.table=sysreg[2];
+    add71.deadline=steps+2000000;
+    rpc_batch.trace=1;
+    rpc_batch.boundary=0;
+    printf("RMA auto requested=135168 pc=%08x steps=%llu\n",current,steps);
+}
+
+static void rpc_rma_return71(uint32_t pc,uint32_t op)
+{
+    if (!add71.resume) return;
+    const char *status;
+    if (pc==add71.resume && arm.mode==add71.mode && sysreg[2]==add71.table &&
+        op==0x628f0028)
+        status=arm.reg[ARM_MODE_32(arm.mode) ? 16 : 15]&VFLAG ? "error":"ok";
+    else if (steps>=add71.deadline) status="timeout";
+    else return;
+    add71.resume=0;
+    printf("RMA auto result=%s pc=%08x steps=%llu\n",status,pc,steps);
+}
 static struct {
     unsigned reads, requests, bytes, changes, events, windows, reports, helper;
     unsigned long long due, last_read, claim_at;
@@ -80,7 +117,10 @@ static __attribute__((noinline)) void rpc_memory_event(unsigned number)
 
 static inline void rpc_memory_swi(unsigned number)
 {
-    if (__builtin_expect(rpc_trace70 && wimp_init,0) &&
+    if (!rpc_trace70) return;
+    if (number==0x2a && arm.reg[0]==1 && arm.reg[1]==135168)
+        rpc_rma_request71();
+    if (wimp_init &&
         (rpc_errtext_call(number) || number==0x1e || number==5 || number==0x2a ||
          number==0x65 || number==0x6f || number==0x71 || number==0x5c ||
          number==0x400de || number==0x400df))

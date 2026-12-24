@@ -79,7 +79,7 @@ static inline unsigned probe_group(uintptr_t ip)
 // and r4 holds the pipelined PC. Save only inert values. No dereference
 // or memory lookup is allowed in the handler. Ignore samples beyond the
 // cap; the pass runs just once, before the first scored desktop window.
-enum { REWATCH_SAMPLES=512, REWATCH_MIN=4, REWATCH_MAX=16 };
+enum { REWATCH_SAMPLES=512, REWATCH_MIN=4, REWATCH_MAX=48 };
 static struct { uint32_t key; uintptr_t backing; } probe_targets[REWATCH_SAMPLES];
 static inline void probe_target(unsigned index,uint32_t tag,uint32_t r15,uintptr_t backing)
 {
@@ -88,19 +88,41 @@ static inline void probe_target(unsigned index,uint32_t tag,uint32_t r15,uintptr
     PROBE_WRITE(probe_targets[index].backing,backing);
 }
 
-// Reacquire the original fetch grant and backing at an arm_exec boundary.
-// A stale sample, table page or remap must leave the existing policy alone.
+// A hot chain can run for the whole profile and still lose its direct
+// fetch slot to an IRQ just before profiling stops. In that case repeat
+// the permission check for the original bank without changing memmode,
+// filling a grant, touching a device or delivering a guest exception.
+// A watch covers physical bytes only. All later entries still require
+// a current fetch grant and the exact backing before they can execute.
+static struct {
+    unsigned cached, walked, denied, remapped, table, vram, other, skipped;
+} probe_map;
 static inline const uint32_t *probe_backing(uint32_t key,uintptr_t backing)
 {
+    if (!watch_ram || rpc_stream_active || rpc_batch.done || !(key&2u) || !main_ram) {
+        ++probe_map.skipped;
+        return NULL;
+    }
     unsigned bank=key&1u;
     unsigned index=rpc_entry(key,0)-mappings[0];
     const struct mapping *m=&grants[bank][0][index];
-    if (!watch_ram || rpc_stream_active || rpc_batch.done || !(key&2u) ||
-        m->tag!=(key&~1020u) || (uintptr_t)m->base!=backing) return NULL;
-    uintptr_t offset=backing-(uintptr_t)main_ram;
-    if (offset>=rpc_ram_bytes || (offset&1023) || table_used[offset>>10] ||
-        mapped_pa[bank][0][index]!=RAM+offset) return NULL;
-    return m->base;
+    uint32_t va=key&~1023u,pa;
+    if (m->tag==(va|2u|bank)) {
+        if ((uintptr_t)m->base!=backing) { ++probe_map.remapped; return NULL; }
+        pa=mapped_pa[bank][0][index];
+        ++probe_map.cached;
+    } else {
+        pa=physical_access(va,PEEK,bank);
+        ++probe_map.walked;
+    }
+    if (pa==UINT32_MAX) { ++probe_map.denied; return NULL; }
+    if (pa-VRAM<16*MIB) { ++probe_map.vram; return NULL; }
+    uint32_t offset=pa-RAM;
+    if (offset>=rpc_ram_bytes || (offset&1023)) { ++probe_map.other; return NULL; }
+    const uint32_t *base=main_ram+offset/4;
+    if ((uintptr_t)base!=backing) { ++probe_map.remapped; return NULL; }
+    if (table_used[offset>>10]) { ++probe_map.table; return NULL; }
+    return base;
 }
 
 static unsigned probe_rewatch(unsigned samples)
@@ -110,7 +132,10 @@ static unsigned probe_rewatch(unsigned samples)
     unsigned n=samples<REWATCH_SAMPLES ? samples : REWATCH_SAMPLES;
     unsigned hot=0, matched=0, live=0, best=0;
     uint32_t top=0;
-    // At most 512 observations and 16 new watches. Group only exact
+    memset(&probe_map,0,sizeof probe_map);
+    struct candidate { unsigned key,hits; const uint32_t *base; };
+    struct candidate ordered[REWATCH_SAMPLES/REWATCH_MIN];
+    // At most 512 observations and 48 new watches. Group only exact
     // PC, permission and backing matches. The table is private to this
     // profiling pass and SIGPROF has already been disarmed.
     for (unsigned i=0;i<n;i++) {
@@ -129,13 +154,30 @@ static unsigned probe_rewatch(unsigned samples)
         ++hot;
         const uint32_t *base=probe_backing(key,backing);
         if (!base) continue;
-        ++live;
-        if (matched<REWATCH_MAX)
-            matched+=rpc_rewatch_destination(key&~3u,base,enable);
+        // Each candidate consumed at least REWATCH_MIN unique samples.
+        // Prioritise by observed cost, not by the first time a PC ran.
+        unsigned pos=live++;
+        while (pos && ordered[pos-1].hits<hits) {
+            ordered[pos]=ordered[pos-1];
+            --pos;
+        }
+        ordered[pos]=(struct candidate){key,hits,base};
+    }
+    unsigned covered=0;
+    for (unsigned i=0;i<live && matched<REWATCH_MAX;i++) {
+        struct candidate c=ordered[i];
+        if (rpc_rewatch_destination(c.key&~3u,c.base,enable)) {
+            ++matched;
+            covered+=c.hits;
+        }
     }
     printf("CPU rewatch enabled=%u samples=%u hot=%u live=%u matched=%u armed=%u "
            "top_pc=%08x top_hits=%u\n",
            enable,n,hot,live,matched,enable ? matched : 0,top,best);
+    printf("CPU recheck cached=%u walked=%u denied=%u remapped=%u table=%u "
+           "vram=%u other=%u skipped=%u covered_samples=%u\n",
+           probe_map.cached,probe_map.walked,probe_map.denied,probe_map.remapped,
+           probe_map.table,probe_map.vram,probe_map.other,probe_map.skipped,covered);
     return enable ? matched : 0;
 }
 

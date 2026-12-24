@@ -402,7 +402,7 @@ static void invalidate_mappings(void)
     memset(grants, 0, sizeof grants);
 }
 
-unsigned rpc_stream_active, rpc_stream_exits[8];
+unsigned rpc_stream_active, rpc_stream_stm, rpc_stream_exits[8], rpc_stream_empty[4];
 void rpc_stream_mode(unsigned on)
 {
     on=!!on;
@@ -411,6 +411,8 @@ void rpc_stream_mode(unsigned on)
     // can survive a policy change. Keep all guest and device state.
     rpc_reset_translations();
     invalidate_mappings();
+    const char *opt=on ? getenv("RISCPC_STREAM_STM") : NULL;
+    rpc_stream_stm=on && (!opt || strcmp(opt,"0"));
     rpc_stream_active=on;
 }
 
@@ -1986,7 +1988,7 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
 #include "rpc_abort.h"
 __attribute__((section("rpc_memory_pc")))
 #endif
-static uint32_t physical(uint32_t va, unsigned kind)
+static uint32_t physical_access(uint32_t va, unsigned kind, int privileged)
 {
     if (!mmu) return va & 0x1fffffffu;
     uint32_t l1 = descriptor(sysreg[2] | ((va >> 18) & 0x3ffc), kind);
@@ -2012,9 +2014,9 @@ static uint32_t physical(uint32_t va, unsigned kind)
     if (!fault && access == 1) {
         unsigned sr = (sysreg[1] >> 8) & 3;
         int write = kind == 2;
-        int allow = ap == 3 || (ap == 2 && (memmode || !write)) ||
-                    (ap == 1 && memmode) ||
-                    (!ap && !write && (sr == 2 || (sr == 1 && memmode)));
+        int allow = ap == 3 || (ap == 2 && (privileged || !write)) ||
+                    (ap == 1 && privileged) ||
+                    (!ap && !write && (sr == 2 || (sr == 1 && privileged)));
         if (!allow) fault = page ? 15 : 13;
     }
     if (kind == PEEK) return fault ? UINT32_MAX : pa & 0x1fffffffu;
@@ -2037,6 +2039,11 @@ static uint32_t physical(uint32_t va, unsigned kind)
         printf("MMU %s va=%08x pa=%08x L1=%08x L2=%08x\n", op, va, pa, l1, l2);
     }
     return pa;
+}
+
+static inline uint32_t physical(uint32_t va, unsigned kind)
+{
+    return physical_access(va,kind,memmode);
 }
 
 #ifdef ICEBIRD_HDMI
@@ -2916,7 +2923,7 @@ static __attribute__((noinline)) void rpc_swi_monitor(unsigned number)
         checkpoint("poll");
 }
 
-static inline void rpc_swi_account(uint32_t op)
+static inline void rpc_swi_observe(uint32_t op)
 {
     unsigned number = (op & 0xffffffu) & ~0x20000u;
 #ifdef ICEBIRD_HDMI
@@ -2928,6 +2935,10 @@ static inline void rpc_swi_account(uint32_t op)
         (paint.target!=APPS_ICON && mouse.phase!=DONE && mouse.phase!=BLOCKED))
 #endif
         rpc_swi_monitor(number);
+}
+
+static __attribute__((noinline)) void rpc_swi_record(uint32_t op)
+{
     if (++swi_entries == 1) {
         first_swi_resume = current + 4;
         first_swi_mode = arm.mode;
@@ -2943,7 +2954,8 @@ static inline void rpc_swi_account(uint32_t op)
 // Follow the guest exception path only. No host services or SWI shortcuts.
 int opSWI(uint32_t op)
 {
-    rpc_swi_account(op);
+    rpc_swi_observe(op);
+    rpc_swi_record(op);
     exception(SUPERVISOR, 0x0c, 4);
     return 0;
 }
@@ -3002,7 +3014,17 @@ void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
 // writes the guest registers. Even the first traced call uses both.
 void rpc_swi_prepare(uint32_t op)
 {
-    rpc_swi_account(op);
+    rpc_swi_observe(op);
+    // Fuse the bookkeeping done by rpc_swi_record and the SWI branch of
+    // debugger_exception_hook. Test Paint AFTER observing the call. Until
+    // call 12, on counter wrap or with a pending Paint return use both
+    // complete hooks. Keep all other trace/boundary state unchanged.
+    if (__builtin_expect(swi_entries>=12 && swi_entries!=UINT32_MAX && !paint.resume,1)) {
+        ++swi_entries;
+        swi_pending=0;
+        return;
+    }
+    rpc_swi_record(op);
     debugger_exception_hook(SUPERVISOR,0x0c,arm.reg[15]);
 }
 #endif
@@ -3060,7 +3082,8 @@ void rpc_boundary(uint32_t pc, uint32_t op, unsigned cycle)
     if (rpc_batch.trace) {
         if (paint.resume && pc == paint.resume && arm.mode == paint.mode) paint_return();
         trace_instruction(pc, op);
-        rpc_batch.trace = steps < 15 || watch_fpa || watch_first_swi || paint.resume;
+        rpc_rma_return71(pc,op);
+        rpc_batch.trace = steps < 15 || watch_fpa || watch_first_swi || paint.resume || add71.resume;
     }
     rpc_batch.boundary = rpc_batch.trace ? 0 : (cycle < 100 ? 100 : 200);
 }
@@ -3202,7 +3225,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.70 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.71 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3231,7 +3254,7 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.70 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.71 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

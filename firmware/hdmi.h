@@ -840,7 +840,7 @@ static int hdmi_run(int simulate, int chart)
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
     unsigned kept0=0, busy0=0, loads0=0;
-    unsigned fast_vram0=0, fast_alias0=0, native_vram0=0;
+    unsigned fast_vram0=0, fast_alias0=0, native_vram0=0, native_stm0=0;
     unsigned defer0=0, tail0=0, cold0=0, miss0=0, empty0=0;
     unsigned handoff0=0, calls0=0, returns0=0, psr0=0;
     unsigned fpa0=fpa_traps, stm0=vram_batches, swi0=swi_entries;
@@ -989,6 +989,16 @@ static int hdmi_run(int simulate, int chart)
                        rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet,
                        rpc_batch.watches-watched0,rpc_batch.unwatch-revoked0,rpc_batch.masked-masked0);
             if (rpc_batch.blocks) {
+                if (rpc_stream_active || rpc_batch.native_stm!=native_stm0 ||
+                    rpc_stream_empty[0] || rpc_stream_empty[1] ||
+                    rpc_stream_empty[2] || rpc_stream_empty[3])
+                    printf("JIT STM enabled=%u native_stm=%u empty_samples_load=%u "
+                           "empty_samples_store=%u empty_samples_multi=%u empty_samples_other=%u\n",
+                           rpc_stream_stm,rpc_batch.native_stm-native_stm0,
+                           rpc_stream_empty[0],rpc_stream_empty[1],
+                           rpc_stream_empty[2],rpc_stream_empty[3]);
+                memset(rpc_stream_empty,0,sizeof rpc_stream_empty);
+                native_stm0=rpc_batch.native_stm;
                 if (rpc_stream_active) {
                     const unsigned *x=rpc_stream_exits;
                     store_report(rpc_batch.fast_vram-fast_vram0,rpc_batch.fast_alias-fast_alias0);

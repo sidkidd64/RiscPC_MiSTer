@@ -96,12 +96,13 @@ struct j_emit {
     unsigned read_tag;    // first guard checks r8 against the read tag in r12
     unsigned write_tag;   // normal STR/STM path, r8 holds the expected tag
     unsigned single_store;// a single STR[B] can retire after the side exit
+    unsigned stm_store;   // ordinary STM, no PC, user bank or ambiguous writeback
     unsigned single_read; // prefix mask, only uncommitted single LDR[B] tag misses
     // Output and patch arrays are written before use. Avoid clearing
     // them on every compile attempt, even for an unsupported first op.
     uint16_t check[(J_WORDS+15)/16];
     uint32_t code[J_WORDS], path[J_MAX];
-    struct j_pixel { uint32_t site; unsigned rd, resume; } pixels[J_MAX];
+    struct j_pixel { uint32_t site; unsigned source, resume; } pixels[J_MAX];
     unsigned exits[3*J_MAX], guard[3*J_MAX], starts[J_MAX];
 };
 static inline void je(struct j_emit *e, uint32_t op)
@@ -1048,6 +1049,13 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             }
             off+=4;
         }
+        // A successful VRAM continuation must rejoin BEFORE writeback.
+        // At entry j_commit published all ordinary registers. R15 and
+        // PSR still live in j_chain, so neither may appear in the list.
+        if (rpc_stream_stm && !s && !user && !(opcode&0x8000)) {
+            e->stm_store|=1u<<n;
+            e->pixels[n]=(struct j_pixel){pc,opcode,e->at};
+        }
         if (update) j_store(e,RN,keep ? 7 : 6);
     } else if (group==5) {
         if (pre) {
@@ -1172,7 +1180,23 @@ static void j_write_retry(struct j_emit *e,unsigned at,unsigned pending,unsigned
     for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
 }
 
-// Native continuation for a tracked single STR[B]. r8 is the exact
+// The primary tag mismatch precedes the normal span guard. Validate
+// the WHOLE aligned transfer here before any write. rpc_vram_stm checks
+// the live privilege, physical VRAM range and descriptor aliases, and
+// preserves the same pitch, dirty, touched-byte and guest STM accounting
+// as a decoded transfer. The base register remains unmodified on return.
+static __attribute__((noipa,used)) unsigned j_vram_stm(uint32_t opcode,
+                                                     uint32_t va,uint32_t pc)
+{
+    uint32_t addr=va&~3u;
+    if (!arm.stm_writeback_at_end || (arm.event&0x40) ||
+        (addr&1023)+arm_ldm_stm_offset(opcode)>1024 ||
+        !rpc_vram_stm(opcode,addr,pc)) return 0;
+    ++rpc_batch.native_stm;
+    return 1;
+}
+
+// Native continuation for a tracked STR[B] or ordinary STM. r8 is the exact
 // virtual tag including privilege, r12 the primary write tag, r9 its
 // current backing, r6 the unmodified VA, r7 any pending writeback.
 // The only call target is a fixed host function. Save all live caller
@@ -1182,7 +1206,8 @@ static void j_write_retry(struct j_emit *e,unsigned at,unsigned pending,unsigned
 // turn a tracked RAM or page-table store into a secondary RAM hit.
 static unsigned j_pixel_retry(struct j_emit *e,unsigned prefix,unsigned pending)
 {
-    if (!(e->single_store&(1u<<prefix)) || e->at+18+pending*2>J_WORDS) return 0;
+    unsigned stm=e->stm_store&(1u<<prefix);
+    if ((!stm && !(e->single_store&(1u<<prefix))) || e->at+18+pending*2>J_WORDS) return 0;
     struct j_pixel p=e->pixels[prefix];
     unsigned begin=e->at;
     je(e,0xe22cc004);                 // EOR r12,r12,#RPC_TRACKED
@@ -1193,11 +1218,18 @@ static unsigned j_pixel_retry(struct j_emit *e,unsigned prefix,unsigned pending)
     unsigned alias=e->at;
     je(e,0x0a000000);                 // BEQ ordinary store exit
     je(e,0xe92d500f);                 // PUSH {r0-r3,r12,lr}
-    j_load(e,2,p.rd);
-    je(e,0xe1a00009);                 // MOV r0,r9
-    je(e,0xe1a01006);                 // MOV r1,r6
-    j_li(e,3,p.site);
-    j_li(e,12,(uintptr_t)&rpc_pixel_write);
+    if (stm) {
+        j_li(e,0,p.source);           // opcode (validated at translation)
+        je(e,0xe1a01006);             // MOV r1,r6
+        j_li(e,2,p.site);
+        j_li(e,12,(uintptr_t)&j_vram_stm);
+    } else {
+        j_load(e,2,p.source);
+        je(e,0xe1a00009);             // MOV r0,r9
+        je(e,0xe1a01006);             // MOV r1,r6
+        j_li(e,3,p.site);
+        j_li(e,12,(uintptr_t)&rpc_pixel_write);
+    }
     je(e,0xe12fff3c);                 // BLX r12
     je(e,0xe3500000);                 // CMP r0,#0
     je(e,0xe8bd500f);                 // POP {r0-r3,r12,lr}
@@ -1269,7 +1301,7 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
     memcpy(p,e,offsetof(struct j_emit,code)+e->at*sizeof(uint32_t));
     memcpy(p->exits,e->exits,e->nexit*sizeof(unsigned));
     memcpy(p->guard,e->guard,e->guards*sizeof(unsigned));
-    if (e->single_store) memcpy(p->pixels,e->pixels,n*sizeof(*e->pixels));
+    if (e->single_store || e->stm_store) memcpy(p->pixels,e->pixels,n*sizeof(*e->pixels));
     j_finish(p,1024|n);
 }
 
@@ -1546,7 +1578,7 @@ unavailable:
 // links traversed and remaining budget (8 bits each). A body can
 // consume at most 200 guest instructions, including its in-block back edges.
 // r12 returns the retired prefix and the guard-exit flag. A stream body
-// may call only the register-preserving wrapper for rpc_pixel_write.
+// may call only the register-preserving wrappers for VRAM stores.
 // No MMIO, mapping changes, permission changes or writes to the executing
 // physical page can retire in a native body. Validate the entire target,
 // grant and backing data before every indirect transfer, even on a hit.
@@ -1565,7 +1597,7 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
 static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
     uint32_t *regs, const uint32_t *fetch, struct mapping *rw, unsigned tag,
     unsigned state, struct j_block *cache, const uint32_t *pool,
-    const uint32_t *snapshot, unsigned keymask, unsigned bias, unsigned entry)
+    uintptr_t snapshot_bias, unsigned keymask, unsigned bias, unsigned entry)
 {
     __asm__ volatile(
         "push {r4-r11,lr}\n"
@@ -1656,27 +1688,28 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         ".global rpc_snapshot_begin\n"
         "rpc_snapshot_begin:\n"
         // Never compare a trusted mismatch or a revoked trace.
-        // Offset = descriptor delta * 6. Preserve the selected cell
-        // in our consumed fifth argument slot (AAPCS32, state).
+        // The 96-byte snapshot of a 16-byte descriptor is at
+        // snapshot_bias + 6*r9, using ordinary A32 modulo arithmetic.
+        // r9 has already matched a slot in the bounded host table.
         "orrs r8,r8,lr,lsr #31\n"
         "bne 8f\n"
-        "str r12,[sp,#48]\n"
+        "ldr r10,[sp,#60]\n"
         "uxtb r8,lr\n"
-        "ldr r6,[sp,#52]\n"
+        "add r6,r9,r9,lsl #1\n"
         // The matched target's offset is always in bits 9..2 of
         // the unpipelined R15 in either mode, even at the grant end.
         "sub r7,r4,#8\n"
-        "ldr r10,[sp,#60]\n"
+        "add r10,r10,r6,lsl #1\n"
         "ubfx r7,r7,#2,#8\n"
-        "sub r6,r9,r6\n"
-        "add lr,r1,r7,lsl #2\n"
-        "add r7,r6,r6,lsl #1\n"
         "subs r8,r8,#4\n"
-        "add r10,r10,r7,lsl #1\n"
+        "add lr,r1,r7,lsl #2\n"
+        "blo 26f\n"
+        // Only the four-word loop borrows r11:r12. Preserve the
+        // selected cell in the consumed state argument slot.
+        "str r12,[sp,#48]\n"
         // Compare four words per back edge. The second pair can
         // load unconditionally: all four words are inside the grant.
         // LDM preserves Z so an earlier mismatch cannot be masked.
-        "blo 24f\n"
         "3:\n"
         "ldmia lr!,{r6,r7}\n"
         "ldmia r10!,{r11,r12}\n"
@@ -1689,8 +1722,9 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "bne 8f\n"
         "subs r8,r8,#4\n"
         "bhs 3b\n"
-        "24:\n"
-        // r8 is -4..-1. Its low bits give the exact remainder.
+        "cmn r8,#4\n"
+        "beq 27f\n"
+        // r8 is -3..-1. Its low bits give the exact remainder.
         "tst r8,#2\n"
         "beq 12f\n"
         "ldmia lr!,{r6,r7}\n"
@@ -1704,8 +1738,30 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "ldrne r12,[r10]\n"
         "cmpne r7,r12\n"
         "bne 8f\n"
+        "27:\n"
         "ldr r11,[sp,#4]\n"
         "ldr r12,[sp,#48]\n"
+        "b 4b\n"
+        // Tiny bodies have one to three words. Keep both the budget
+        // and selected cell in registers. Never read a word beyond
+        // the block, even if the last word ends the fetch grant.
+        "26:\n"
+        "ldr r6,[lr]\n"
+        "ldr r7,[r10]\n"
+        "cmp r6,r7\n"
+        "bne 8f\n"
+        "cmn r8,#3\n"
+        "beq 4b\n"
+        "ldr r6,[lr,#4]\n"
+        "ldr r7,[r10,#4]\n"
+        "cmp r6,r7\n"
+        "bne 8f\n"
+        "cmn r8,#2\n"
+        "beq 4b\n"
+        "ldr r6,[lr,#8]\n"
+        "ldr r7,[r10,#8]\n"
+        "cmp r6,r7\n"
+        "bne 8f\n"
         "b 4b\n"
         ".global rpc_snapshot_end\n"
         "rpc_snapshot_end:\n"
@@ -1850,7 +1906,7 @@ static __attribute__((noinline,cold,used,section("rpc_exit_probe"))) void j_exit
     if (m->tag==rpc_tag(addr)) {
         unsigned op=m->base[(addr>>2)&255], group=(op>>25)&7;
         if ((op&0x0f000000)==0x0f000000) category=0;
-        else if (reason==3 && j_signed_half(op)) category=3;
+        else if ((reason==3 || reason==5) && j_signed_half(op)) category=3;
         else if (rpc_psr_tail(op)) category=1;
         else if ((group==4 && (op&0x00508000)==0x00508000) ||
                  (group<=1 && (op&0x0010f000)==0x0010f000)) category=2;
@@ -1859,6 +1915,10 @@ static __attribute__((noinline,cold,used,section("rpc_exit_probe"))) void j_exit
     }
     if (reason>=3) {
         ++rpc_stream_exits[category];
+        // A subset of the existing systematic sample, never a new
+        // guest fetch. Include missing grants in the residual bucket.
+        if (reason==5)
+            ++rpc_stream_empty[category>=3 && category<=5 ? category-3 : 3];
         if (category==4) rpc_sample_store(addr,m->base[(addr>>2)&255],reason==4);
     }
     else ++rpc_probe.exit[reason][category];
@@ -1967,7 +2027,7 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
         }
         uint64_t result=j_chain(arm.reg,m->base,mappings[1],m->tag,
                                 (slot<<16)|budget,j_cache,j_pool,
-                                j_snapshot[0],mask|3,bias,entry);
+                                (uintptr_t)j_snapshot-6u*(uintptr_t)j_cache,mask|3,bias,entry);
         unsigned state=(unsigned)result, ret=(unsigned)(result>>32);
         unsigned done=budget-(state&255), prefix=ret&63, hops=(state>>8)&255;
         if (hops) {
@@ -1982,7 +2042,8 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
         // Classify a sparse sample of unplanned exits. No extra guest
         // fetch or MMIO. The initial desktop profile stays independent.
         if (__builtin_expect((ret&192)==128 && rpc_stream_active &&
-                             rpc_batch.guards%1021u==0,0)) j_exit_class(ret&16384 ? 4 : 3);
+                             rpc_batch.guards%1021u==0,0))
+            j_exit_class(!done ? 5 : ret&16384 ? 4 : 3);
         // Only single stores with a retired prefix carry this marker.
         // On success revalidate the next PC and body from C, including
         // the complete snapshot when the store patched this very page.

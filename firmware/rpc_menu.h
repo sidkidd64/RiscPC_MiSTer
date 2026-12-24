@@ -167,13 +167,19 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
+            !strcmp(test,"RMA71")      ? RPC_MENU_DIR "Compare71/RMA71.log" :
+            !strcmp(test,"Manual71")   ? RPC_MENU_DIR "Compare71/Manual71.log" :
+            !strcmp(test,"Control71")  ? RPC_MENU_DIR "Compare71/Control71.log" :
+            !strcmp(test,"Compare71")  ? RPC_MENU_DIR "Compare71/Compare71.log" :
             !strcmp(test,"Compare70")  ? RPC_MENU_DIR "Compare70/Compare70.log" :
             !strcmp(test,"Classic70")  ? RPC_MENU_DIR "Compare70/Classic70.log" :
             !strcmp(test,"Baseline70") ? RPC_MENU_DIR "Compare70/Baseline70.log" :
             !strcmp(test,"RMA70")      ? RPC_MENU_DIR "Compare70/RMA70.log" : NULL;
         if (path) {
             struct stat st;
-            if (lstat(RPC_MENU_DIR "Compare70",&st) || !S_ISDIR(st.st_mode) ||
+            const char *dir=strstr(path,"/Compare71/") ?
+                RPC_MENU_DIR "Compare71" : RPC_MENU_DIR "Compare70";
+            if (lstat(dir,&st) || !S_ISDIR(st.st_mode) ||
                 rpc_session_copy(logfd,path))
                 dprintf(logfd,"Test log copy failed. Keep RiscPC.log.\n");
             fsync(logfd);
