@@ -6,6 +6,8 @@ module test_vga;
     reg [24:0] ps2_mouse = 0;
     reg input_blocked = 0;
     reg [18:0] pixel_addr = 0;
+    wire [9:0] pixel_x = 0;
+    wire [8:0] pixel_y = 0;
     wire [23:0] pixel;
     wire [15:0] pcm_left, pcm_right;
     wire [2:0] kbd_leds, kbd_led_use;
@@ -76,7 +78,7 @@ module test_vga;
                     if (wdata[63:32] !== 32'h52504346) $fatal(1,"wrong VGA signature");
                     ack <= wdata[23:0];
                 end else if (pa == 32'h34000008) begin
-                    if ({wdata[63:32],wdata[23:0]} !== {32'h52504350,24'h00c000})
+                    if ({wdata[63:32],wdata[23:0]} !== {32'h52504350,24'h00c080})
                         $fatal(1,"wrong profile beacon during VGA");
                 end else if (pa !== 32'h34000080) $fatal(1,"unexpected write %h",pa);
             end else begin

@@ -6,6 +6,8 @@ module icebird_video (
     input  wire use_live, indexed, vga, svga,
     input  wire [23:0] pixel,
     output wire [18:0] pixel_addr,
+    output wire [9:0] pixel_x,
+    output wire [8:0] pixel_y,
     output wire vblank,
     output reg ce, timing_svga,
     output reg [23:0] rgb,
@@ -77,6 +79,9 @@ module icebird_video (
     end
     assign pixel_addr = !active ? 19'd0 : vga ? vga_pos :
                         indexed ? {1'b0,desktop_row} + {8'd0,x} : {2'b0,addr};
+    // Cursor coordinates for VIDC20. A pair of VGA pixels shares one pen.
+    assign pixel_x = x[10:1];
+    assign pixel_y = y[8:0];
     assign vblank = step && x == 0 && y == (wide ? 10'd600 : 10'd480);
     // Each 16 x 8 block of HDMI pixels selects an 8 x 4 tile in the
     // 320 x 240 artwork. Combinational decode keeps the same latency

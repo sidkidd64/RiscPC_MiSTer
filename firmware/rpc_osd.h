@@ -141,7 +141,9 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
                 valid=0;
                 continue;
             }
-            feedback=rpc_osd_launch(ctl,lock,logfd,word&255);
+            // Bit 7 advertises the 16-bit VIDC transport. Keep rejecting
+            // reserved bit 6 in rpc_osd_select. The choice is six bits.
+            feedback=rpc_osd_launch(ctl,lock,logfd,word&0x7f);
             if (feedback<0) { rc=1; break; }
             dprintf(logfd,"OSD result=%d\n",feedback);
             valid=0;

@@ -184,7 +184,8 @@ def exercise_osd(root, action, read_load, expect, finish):
         (folder/'HD4-46.hdf').touch()
         (folder/'Pouet.hdf').touch()
         (folder/'HD5.hdf').touch()
-        guest(1,1,2,'ARM610/128','HD4.hdf','Pouet.hdf')
+        # VIDC capability in the snapshot must not change drive or CPU.
+        guest(0x81,1,2,'ARM610/128','HD4.hdf','Pouet.hdf')
         shutdown()
         (folder/'RISCOS600.ROM').write_bytes(b'600')
         guest(1,2,0,'ARM610/128','HD4-46.hdf',rom='RISCOS600.ROM')

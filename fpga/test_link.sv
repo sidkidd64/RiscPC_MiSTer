@@ -6,6 +6,8 @@ module test_link;
     reg [24:0] ps2_mouse = 0;
     reg input_blocked = 0, force_stall = 0;
     reg [18:0] pixel_addr = 0;
+    wire [9:0] pixel_x = 0;
+    wire [8:0] pixel_y = 0;
     wire [23:0] pixel;
     wire [15:0] pcm_left, pcm_right;
     wire [2:0] kbd_leds, kbd_led_use;
@@ -162,7 +164,7 @@ module test_link;
     task automatic launcher;
         integer err;
         begin
-            if (launch_ready !== 0 || profile_word[23:0] !== 24'h00c000)
+            if (launch_ready !== 0 || profile_word[23:0] !== 24'h00c080)
                 $fatal(1,"launcher armed from retained DDR");
             input_blocked = 1;
             profile = 6'h2d; // ARM610, Editors, Pouet
@@ -171,7 +173,7 @@ module test_link;
             start_desktop = 0;
             echo(0,0);
             echo(0,0);
-            if (!launch_ready || profile_word[23:0] !== 24'h00ed00)
+            if (!launch_ready || profile_word[23:0] !== 24'h00ed80)
                 $fatal(1,"missing launcher or unexpected start");
             start_desktop = 1;
             @(negedge clk);
@@ -186,7 +188,7 @@ module test_link;
             repeat (12) @(negedge clk);
             force_stall = 0;
             repeat (16) @(negedge clk);
-            if (profile_word[23:0] !== 24'h01c02d) $fatal(1,"Start snapshot torn");
+            if (profile_word[23:0] !== 24'h01c0ad) $fatal(1,"Start snapshot torn");
             echo(0,0);
             echo(0,0);
             if (launch_ready || !launching) $fatal(1,"old ACK rearmed Start");
@@ -195,7 +197,7 @@ module test_link;
             for (err=1; err<=4; err=err+1) begin
                 echo(1,err);
                 if (!launch_ready || launching || launch_error !== err[2:0] ||
-                    profile_word[23:0] !== 24'h01d32d)
+                    profile_word[23:0] !== 24'h01d3ad)
                     $fatal(1,"retry code %d or duplicate Start",err);
             end
             start_desktop = 0;
@@ -205,7 +207,7 @@ module test_link;
             start_desktop = 0;
             echo(2,0);
             echo(2,0);
-            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h02d313)
+            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h02d393)
                 $fatal(1,"failed to retry Start");
             repeat (29) blank();
             if (!launch_ready) $fatal(1,"early launcher expiry");

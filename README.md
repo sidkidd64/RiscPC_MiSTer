@@ -4,6 +4,16 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.76 — VIDC20 component lookup and cursor in FPGA
+
+[MiSTer test instructions (German)](firmware/STRONGARM-76.md)
+
+RMA76 uses the same StrongARM JIT and timing as RMA75. For 320 × 480
+at 16 bpp the ARM sends original VIDC20 words, the programmable table
+and cursor data. The FPGA performs the channel lookups, doubles pixels
+and composites the cursor. Palette76 retains the v75 RGB332 comparison
+on the same bitstream. Only install this FPGA and ARM pair in Compare76.
+
 ## v0.0.75 — StrongARM, host clock and visible frame changes
 
 [MiSTer test instructions (German)](firmware/STRONGARM-75.md)

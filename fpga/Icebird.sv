@@ -73,7 +73,7 @@ localparam CONF_STR = {
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "v,0;",
-    "V,v0.0.73"
+    "V,v0.0.76"
 };
 
 wire clk_sys;
@@ -126,6 +126,8 @@ reg [1:0] reset_pipe = 2'b11;
 always @(posedge clk_sys) reset_pipe <= {reset_pipe[0],RESET};
 
 wire [18:0] pixel_addr;
+wire [9:0] pixel_x;
+wire [8:0] pixel_y;
 wire [23:0] pixel;
 assign LED_USER = live && indexed;
 assign DDRAM_CLK = clk_sys;
@@ -139,6 +141,7 @@ icebird_link link (
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
     .kbd_leds(kbd_leds), .kbd_led_use(kbd_led_use),
     .pcm_left(pcm_left), .pcm_right(pcm_right),
+    .pixel_x(pixel_x), .pixel_y(pixel_y),
     .pixel_addr(pixel_addr), .pixel(pixel), .live(live), .indexed(indexed), .vga(vga), .svga(svga),
     .addr(DDRAM_ADDR), .burst(DDRAM_BURSTCNT), .busy(DDRAM_BUSY),
     .rd(DDRAM_RD), .wr(DDRAM_WE), .wdata(DDRAM_DIN),
@@ -148,6 +151,7 @@ icebird_link link (
 icebird_video video (
     .clk(clk_sys),
     .use_live(live && !status[5]), .indexed(indexed), .vga(vga), .svga(svga), .pixel(pixel),
+    .pixel_x(pixel_x), .pixel_y(pixel_y),
     .pixel_addr(pixel_addr), .vblank(vblank),
     .pattern(status[2:1]), .ce(CE_PIXEL), .timing_svga(timing_svga),
     .rgb({VGA_R,VGA_G,VGA_B}), .hs(VGA_HS), .vs(VGA_VS), .de(VGA_DE)

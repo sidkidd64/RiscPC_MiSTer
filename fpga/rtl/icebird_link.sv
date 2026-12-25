@@ -14,6 +14,8 @@ module icebird_link (
     output wire [2:0] kbd_leds, kbd_led_use,
     output wire [15:0] pcm_left, pcm_right,
     input  wire [18:0] pixel_addr,
+    input  wire [9:0] pixel_x,
+    input  wire [8:0] pixel_y,
     output wire [23:0] pixel,
     output wire live, indexed, vga, svga,
     output wire [28:0] addr,
@@ -44,11 +46,14 @@ module icebird_link (
     // pixels. Truecolour uses separate 2 MiB slots with no palette.
     wire loading_rgb = last_header[31:24] == 8'h54 || last_header[31:24] == 8'h55;
     wire loading_svga = last_header[31:24] == 8'h53 || last_header[31:24] == 8'h55;
-    wire loading_vga = last_header[31:24] == 8'h44 || loading_svga || loading_rgb;
+    // 0x56 uses the 640x480 indexed frame size but each 16-bit VIDC20
+    // pixel supplies two adjacent columns. Only the metadata size differs.
+    wire loading_raw = last_header[31:24] == 8'h56;
+    wire loading_vga = last_header[31:24] == 8'h44 || loading_svga || loading_rgb || loading_raw;
     wire [31:0] base = loading_vga ?
             ((ticket[0] ? ODD_VGA : EVEN_VGA) + (loading_svga ? 32'd480000 : 32'd307200)) :
             (ticket[0] ? ODD_BUF : EVEN_BUF);
-    reg front_vga, front_svga, front_rgb, restart_scan, scan_slot, scan_rgb, resume_copy;
+    reg front_vga, front_svga, front_rgb, front_raw, restart_scan, scan_slot, scan_rgb, resume_copy;
     reg [17:0] fetched, consumed;
     // Hold the old address even if the front format changes while a
     // scan request is stalled. Both selectors reload on restart_scan.
@@ -249,18 +254,62 @@ module icebird_link (
     // Never prefetch over a partially consumed word. Blank pixels have
     // address 0. A missed scan deadline blanks the late pixels only.
     (* ramstyle = "M10K" *) reg [63:0] stream [0:2047];
-    reg [47:0] vga_palette [0:255];
+    // Both formats share one double-buffered palette. A burst beat
+    // carries two entries. VGA indices are common to all channels, but
+    // VIDC20 selects the three components independently at scan time.
+    reg [15:0] red_pair [0:255], green_pair [0:255], blue_pair [0:255];
+    wire [7:0] pal_write = {~front,word_no[6:0]};
+    // The raw palette uses the guest's 00BBGGRR order. Existing indexed
+    // clients continue to send their normal 00RRGGBB entries.
+    wire [15:0] low_pair = {rdata[39:32],rdata[7:0]};
+    wire [15:0] high_pair = {rdata[55:48],rdata[23:16]};
     wire [17:0] stream_word = front_rgb ? pixel_addr[18:1] : {2'b0,pixel_addr[18:3]};
     reg [63:0] group_pixels;
     reg valid_pixels;
     always @(posedge clk) begin
         if (state == SCAN_COPY && ready)
             stream[fetched[10:0]] <= rdata;
-        if (accept_word && loading_vga)
-            vga_palette[{~front,word_no[6:0]}] <= {rdata[55:32],rdata[23:0]};
+        if (accept_word && loading_vga && word_no < 128) begin
+            red_pair[pal_write] <= loading_raw ? low_pair : high_pair;
+            green_pair[pal_write] <= {rdata[47:40],rdata[15:8]};
+            blue_pair[pal_write] <= loading_raw ? high_pair : low_pair;
+        end
         group_pixels <= stream[stream_word[10:0]];
         valid_pixels <= stream_word < fetched;
     end
+
+    // The next burst holds cursor X and the three RGB pens. The final
+    // 15 bursts contain a complete 32x480, 2-bit cursor strip, clipped
+    // vertically by the HPS. Commit all metadata with the same vblank
+    // flip as the FIFO slot, never while a packet is still being checked.
+    (* ramstyle = "M10K" *) reg [63:0] cursor_shape [0:1023];
+    reg [9:0] cursor_x [0:1];
+    reg [23:0] cursor_1 [0:1], cursor_2 [0:1], cursor_3 [0:1];
+    reg [63:0] cursor_row;
+    reg [9:0] cursor_dx;
+    wire [8:0] cursor_wr = word_no[8:0] - 9'd160;
+    always @(posedge clk) begin
+        if (accept_word && loading_raw) begin
+            if (word_no == 128) begin
+                cursor_x[~front] <= rdata[9:0];
+                cursor_1[~front] <= rdata[55:32];
+            end
+            if (word_no == 129) begin
+                cursor_2[~front] <= rdata[23:0];
+                cursor_3[~front] <= rdata[55:32];
+            end
+            if (word_no >= 160)
+                cursor_shape[{~front,cursor_wr}] <= rdata;
+        end
+        // 10-bit modular difference is exact for X in -31..320 and
+        // columns in 0..319. The off-screen sentinel X=320 never hits.
+        cursor_dx <= pixel_x - cursor_x[front];
+        cursor_row <= cursor_shape[{front,pixel_y}];
+    end
+    wire [1:0] cursor_pen = cursor_row[cursor_dx[4:0]*2 +: 2];
+    wire cursor_hit = front_raw && !cursor_dx[9:5] && |cursor_pen;
+    wire [23:0] cursor_colour = cursor_pen == 1 ? cursor_1[front] :
+                                cursor_pen == 2 ? cursor_2[front] : cursor_3[front];
 
     // Two full banks. The scanout port is never held up by DDR latency.
     (* ramstyle = "M10K" *) reg [63:0] frames [0:38399];
@@ -285,8 +334,17 @@ module icebird_link (
     wire [3:0] pen = scan[lane*4 +: 4];
     wire [47:0] pair_rgb = palette[{front,pen[3:1]}];
     wire [7:0] pen8 = group_pixels[lane[2:0]*8 +: 8];
-    wire [47:0] colours8 = vga_palette[{front,pen8[7:1]}];
-    wire [23:0] rgb8 = pen8[0] ? colours8[47:24] : colours8[23:0];
+    wire [15:0] raw_pixel = group_pixels[lane[2:1]*16 +: 16];
+    wire [7:0] r_idx = front_raw ? raw_pixel[7:0] : pen8;
+    wire [7:0] g_idx = front_raw ? raw_pixel[11:4] : pen8;
+    wire [7:0] b_idx = front_raw ? raw_pixel[15:8] : pen8;
+    wire [15:0] reds = red_pair[{front,r_idx[7:1]}];
+    wire [15:0] greens = green_pair[{front,g_idx[7:1]}];
+    wire [15:0] blues = blue_pair[{front,b_idx[7:1]}];
+    wire [23:0] lut_rgb = {r_idx[0] ? reds[15:8] : reds[7:0],
+                           g_idx[0] ? greens[15:8] : greens[7:0],
+                           b_idx[0] ? blues[15:8] : blues[7:0]};
+    wire [23:0] rgb8 = cursor_hit ? cursor_colour : lut_rgb;
     wire [23:0] rgb32 = lane[0] ? group_pixels[55:32] : group_pixels[23:0];
     assign pixel = vga ? (valid_pixels ? (front_rgb ? rgb32 : rgb8) : 24'd0) :
                    indexed ? (pen[0] ? pair_rgb[47:24] : pair_rgb[23:0]) :
@@ -305,6 +363,7 @@ module icebird_link (
             front_vga <= 0;
             front_svga <= 0;
             front_rgb <= 0;
+            front_raw <= 0;
             fetched <= 0;
             consumed <= 0;
             restart_scan <= 0;
@@ -343,6 +402,7 @@ module icebird_link (
                     front_vga <= loading_vga;
                     front_svga <= loading_svga;
                     front_rgb <= loading_rgb;
+                    front_raw <= loading_raw;
                     age <= 0;
                     ack <= ticket;
                     frame_pending <= 0;
@@ -393,10 +453,10 @@ module icebird_link (
                     // Pair RPCP with the committed heartbeat, including if
                     // vblank occurred again during a stalled STATUS write.
                     // Bit 15 advertises 0x53, bit 14 advertises 0x54/0x55.
-                    // Keep captured, profile and
+                    // Bit 7 advertises 0x56. Keep captured, profile and
                     // sequence in the original locations for v57 senders.
                     wdata <= {32'h52504350,wdata[31:24],launch_seq,
-                              2'b11,profile,2'b00,captured};
+                              2'b11,profile,2'b10,captured};
                     state <= WRITE_PROFILE;
                 end
                 WRITE_PROFILE: if (!busy) state <= IDLE;
@@ -418,7 +478,8 @@ module icebird_link (
                     if (!frame_pending && primed && rdata[31:0] != last_header && rdata[23:0] != 0 &&
                         (rdata[31:24] == 8'h41 || rdata[31:24] == 8'h42 ||
                          rdata[31:24] == 8'h44 || rdata[31:24] == 8'h53 ||
-                         rdata[31:24] == 8'h54 || rdata[31:24] == 8'h55)) begin
+                         rdata[31:24] == 8'h54 || rdata[31:24] == 8'h55 ||
+                         rdata[31:24] == 8'h56)) begin
                         word_no <= 0;
                         // Truecolour needs only the matching header check.
                         state <= (rdata[31:24] == 8'h54 || rdata[31:24] == 8'h55)
@@ -430,7 +491,7 @@ module icebird_link (
                 end
                 READ_BLOCK: if (!busy) state <= COPY;
                 COPY: if (ready) begin
-                    if (word_no == (loading_vga ? 15'd127 :
+                    if (word_no == (loading_raw ? 15'd639 : loading_vga ? 15'd127 :
                                     loading_indexed ? 15'd10271 : 15'd19199))
                         state <= CHECK;
                     else begin

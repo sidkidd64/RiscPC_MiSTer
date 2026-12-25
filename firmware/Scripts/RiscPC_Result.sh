@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.75. Read the current log without launching a core.
+# RiscPC v0.0.76. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -15,7 +15,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         label["host"]="Ausserhalb der CPU"
     }
     /^RiscPC v[0-9.]+[a-z]? .*RPCEmu / {
-        target20 = ($2=="v0.0.74" || $2=="v0.0.75")
+        target20 = ($2=="v0.0.74" || $2=="v0.0.75" || $2=="v0.0.76")
         ticks = tickets = peak = checks = 0
         model = $2 " " $5
         for (i=6; i<=NF; i++)
@@ -27,8 +27,12 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         motion_ms = changes = repeats = spans = lead = span = 0
         stream = sessions = gaps = before = invalid = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
-        profile = boot = ""
+        profile = boot = transport = ""
         samples = 0
+    }
+    /^HDMI VIDC20 320x480 16bpp / || /^Live .* screen=320x480\/16 / {
+        if ($0 ~ / output=vidc16(-640x480)?( |$)/) transport="VIDC20 im FPGA"
+        if ($0 ~ / output=scaled(-640x480)?( |$)/) transport="RGB332"
     }
     /^Motion75 / && stream && NF==7 && $2~/^ms=[0-9]+$/ &&
         $3~/^first=[0-9]+$/ && $4~/^changed=[0-9]+$/ && $5~/^repeat=[0-9]+$/ &&
@@ -170,6 +174,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
     END {
         print "RiscPC " (raster=="800x600/8" ? "800x600" : "640x480") " 256 Farben"
         if (model) print model
+        if (transport) print "320x480/16  " transport
         if (boot) print boot
         if (mean) {
             print "3 ruhige Fenster im Mittel " mean
