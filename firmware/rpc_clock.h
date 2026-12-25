@@ -187,14 +187,29 @@ static __attribute__((noinline)) void rpc_edges(uint64_t ticks,unsigned rate)
     }
 }
 
+static int rpc_legacy_flyback74;
+
+static inline unsigned rpc_flyback_hz(void)
+{
+    if (!(video_ctrl & 0x20) || display.bounds != 15) return 50;
+    unsigned width = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
+    unsigned height = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
+    if ((width == 640 && height == 480) || (width == 800 && height == 600)) return 60;
+
+    // The captured 320x480/16 timing has the same SYNTH, VCR and
+    // clocks per line as 640x480/8 VGA. (HCR + 8) * (CTRL[4:2] + 1)
+    // is 400 * 8 vs 800 * 4. Leave other narrow modes at the old rate.
+    if (width == 320 && height == 480 && !rpc_legacy_flyback74 &&
+        display.raw[0xe0] == 0xe000149c && display.raw[0x80] == 0x80000188 &&
+        display.raw[0x90] == 0x9000020b && display.raw[0xd0] == 0xd0001404)
+        return 60;
+    return 50;
+}
+
 static void rpc_advance(unsigned long long ticks)
 {
     if (!ticks) return;
-    unsigned width = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
-    unsigned height = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
-    int vga = (video_ctrl & 0x20) && display.bounds == 15 &&
-              ((width == 640 && height == 480) || (width == 800 && height == 600));
-    unsigned rate = vga ? 6 : 5;
+    unsigned rate = rpc_flyback_hz() / 10;
     if (rpc_field_phase == UINT32_MAX) rpc_field_phase = frame_ticks * 5;
     // Most 200-step slices cover only a few dozen 500 ns ticks. If
     // neither counter expires and no field wraps, no divide is needed.

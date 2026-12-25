@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.73. Read the current log without launching a core.
+# RiscPC v0.0.74. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -15,6 +15,8 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         label["host"]="Ausserhalb der CPU"
     }
     /^RiscPC v[0-9.]+[a-z]? .*RPCEmu / {
+        target74 = ($2=="v0.0.74")
+        ticks = tickets = peak = checks = 0
         model = $2 " " $5
         for (i=6; i<=NF; i++)
             if ($i=="RAM" && $(i-1)=="MiB") model=model " " $(i-2) " MiB"
@@ -26,6 +28,16 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
         profile = boot = ""
         samples = 0
+    }
+    /^Scale74 / && NF==9 && $2~/^hz=(50|60)$/ && $3~/^full=[0-9]+$/ &&
+        $4~/^partial=[0-9]+$/ && $5~/^skip=[0-9]+$/ && $7~/^avg_us=[0-9]+[.][0-9]+$/ &&
+        $8~/^max_us=[0-9]+$/ && $9~/^pcm_checks=[0-9]+$/ {
+        hz = substr($2,4)+0
+        n = substr($3,6)+substr($4,9)+substr($5,6)
+        ticks += n*substr($7,8)
+        tickets += n
+        if (substr($8,8)+0>peak) peak=substr($8,8)+0
+        checks += substr($9,12)
     }
     /^Boot timing / {
         if (NF==7 && $3~/^first_poll_ms=[0-9]+$/ && $4~/^ready_ms=[0-9]+$/ &&
@@ -136,7 +148,8 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             if (steps+0 >= 20000*ms) reached20++
             if (found >= 3) {
                 mean = sprintf("%.3f MIPS", total / elapsed / 1000)
-                goal = (total >= 15000*elapsed ? "15 MIPS erreicht" : "Unter 15 MIPS")
+                if (target74) goal = (total >= 20000*elapsed ? "20 MIPS erreicht" : "Unter 20 MIPS")
+                else goal = (total >= 15000*elapsed ? "15 MIPS erreicht" : "Unter 15 MIPS")
             }
         } else ended=1
     }
@@ -161,6 +174,10 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
         if (invalid || stream) print "Stream-Messung unvollstaendig."
         else if (sessions) print "Stream-Phasen  " sessions "   PCM-Luecken  " gaps
+        if (tickets) {
+            printf "320x480/16  %d Hz  Ausgabe %.2f ms  max %.2f ms\n",hz,ticks/tickets/1000,peak/1000
+            print "PCM-Aufrufe bei Bildausgabe  " checks
+        }
         if (rewatch) print rewatch
         if (auto71) print auto71
         if (ready) print ready

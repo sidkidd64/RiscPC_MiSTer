@@ -4,6 +4,16 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.74 — StrongARM and 320 × 480 video
+
+[MiSTer test instructions (German)](firmware/STRONGARM-74.md)
+
+The HPS test pairs a faster scaled 16-bit guest path with PCM service
+during rendering, a targeted 60 Hz flyback correction and shorter A32
+block transitions. Use the complete SD test package with the v73 FPGA
+image under Compare74. The ARM workflow compares against the pinned
+v73 sources. Check playback and sustained desktop performance on hardware.
+
 ## v0.0.73 — VGA and SVGA with native direct colour
 
 [MiSTer test instructions (German)](firmware/STRONGARM-73.md)

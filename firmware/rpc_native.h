@@ -145,19 +145,23 @@ static inline void j_store(struct j_emit *e, unsigned reg, unsigned src)
 }
 // Insert the branch destination in r8 into the address part of R15 only.
 // RPCEmu increments R15 again when it retires the guest instruction.
-static void j_pc(struct j_emit *e)
+static void j_pc(struct j_emit *e,unsigned retire)
 {
     if (e->psr==5) {
         // Keep both non-address bits, even after MRC into R15. The
         // chain's bias relies on them staying fixed. Bit 2 and up still
         // wrap exactly as in the two-stage retirement of LOADREG.
         je(e,0xe7c18014); // BFI r8,r4,#0,#2
-        je(e,0xe2884004); // ADD r4,r8,#4
+        // In 32-bit mode addition of two words commutes with the
+        // low-bit merge, including wrap. A simple return can retire
+        // immediately. A general ALU result still uses j_commit.
+        je(e,retire ? 0xe2884008 : 0xe2884004); // ADD r4,r8,#8 or #4
         return;
     }
     je(e,0xe2888004); // ADD r8,r8,#4
     je(e,0xe1a08128); // LSR r8,r8,#2
     je(e,0xe7d94118); // BFI r4,r8,#2,#24
+    if (retire) je(e,0xe2844004); // preserve carry into the 26-bit PSR
 }
 // MOVS pc,Rm or LDM {...,pc}^ in 26-bit mode. R8 contains the live
 // target. The first +4 precedes the mask merge, the last follows it.
@@ -655,17 +659,18 @@ static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
             je(e,((cond^1)<<28)|0x0a000000);
         }
         if (e->forwarded!=RM+1) j_load(e,8,RM);
-        if (opcode&(1u<<20)) j_return26(e,n);
-        else j_pc(e);
+        if (opcode&(1u<<20)) {
+            j_return26(e,n);
+            je(e,0xe2844004);
+        } else j_pc(e,1);
         if (cond!=14) {
             // Return on the taken path. A failed predicate leaves r8
             // and APSR untouched, so the fall-through can stay native.
-            je(e,0xe2844004);
             je(e,0xe3a0c000 | (n+1));
             j_leave(e,14);
             j_patch(e,skip);
+            je(e,0xe2844004);
         }
-        je(e,0xe2844004);
         return cond==14;
     }
     unsigned group=(opcode>>25)&7, op=(opcode>>21)&15;
@@ -704,7 +709,7 @@ static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
     if (RD!=15) return 0;
     unsigned skip=e->at;
     if (cond!=14) je(e,((cond^1)<<28)|0x0a000000);
-    j_pc(e);
+    j_pc(e,0);
     if (cond!=14) j_patch(e,skip);
     return 1;
 }
@@ -872,7 +877,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             je(e,0xe5908000 | (base<<16) | (va&1020));
             if (va&3) je(e,0xe1a08068 | ((va&3)<<10)); // ROR r8,r8,#8/16/24
         }
-        if (RD==15) { j_pc(e); end=1; }
+        if (RD==15) { j_pc(e,1); end=1; }
         else if (cond==14) { j_loaded(e,8,RD); e->pending=4; return 0; }
         else j_store(e,RD,8);
     } else if (group==2 || group==3) {
@@ -908,7 +913,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
                 je(e,0xe1a06186); // LSL r6,r6,#3
                 je(e,0xe1a08678); // ROR r8,r8,r6
             }
-            if (RD==15) { j_pc(e); end=1; }
+            if (RD==15) { j_pc(e,1); end=1; }
             else if (cond==14) {
                 j_loaded(e,8,RD);
                 if (wb) j_loaded(e,7,RN);
@@ -986,6 +991,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             // first checked word, and no later instruction can fault.
             je(e,0xe59c8000 | (span-4)); // LDR r8,[r12,#last]
             j_return26(e,n);
+            je(e,0xe2844004);
             list&=0x7fff;
             end=1;
             if (cond!=14) e->apsr=1; // skipped path retains j_restore
@@ -1027,7 +1033,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         if (s && (list&0x8000) && (list&0x7fff) && (!update || keep)) {
             je(e,0xe89c0140); // LDMIA r12,{r6,r8}
             j_store(e,__builtin_ctz(list),6);
-            j_pc(e);
+            j_pc(e,1);
             end=1;
             list=0;
         }
@@ -1038,7 +1044,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
             if (s) {
                 je(e,0xe59c8000 | off);
                 if (reg==15) {
-                    j_pc(e);
+                    j_pc(e,1);
                     end=1;
                 }
                 else j_store(e,reg,8);
@@ -1126,14 +1132,14 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         // predicate just like a conditional MOV pc,Rm. Keep loop exits
         // separate because their budget check changes host flags.
         if (end && group>=2 && group<=4) {
-            je(e,0xe2844004);
             je(e,0xe3a0c000 | (n+1));
             j_leave(e,14);
             end=0;
         }
         j_patch(e,skip);
     }
-    je(e,0xe2844004); // advance pipelined guest PC
+    // Successful single/multiple PC loads already include retirement.
+    if (!(end && group>=2 && group<=4)) je(e,0xe2844004);
     return end;
 }
 
@@ -1460,8 +1466,7 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
                 e.path[n+1]=cursor+4;
                 if (rm==14) je(&e,0xe1a08004); // MOV r8,r4
                 else if (e.forwarded!=rm+1) j_load(&e,8,rm);
-                j_pc(&e);
-                je(&e,0xe2844004);
+                j_pc(&e,1);
                 n+=2;
                 break;
             }
@@ -1644,8 +1649,8 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         // trusted destination falls straight into the next body. On
         // mismatch exit before using either candidate, even for an
         // alias sharing the same physical backing as the caller.
-        "ubfx r10,lr,#8,#8\n"
-        "add r7,r2,r10,lsl #3\n"
+        "ubfx r9,lr,#8,#8\n"
+        "add r7,r2,r9,lsl #3\n"
         "ldr r3,[r7,#-2048]\n"
         "ldr r1,[r7,#-2044]\n"
         "cmp r3,r6\n"
@@ -1655,7 +1660,6 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "4:\n"
         "ldr r8,[sp,#56]\n"         // shared pool load after all successful checks
         "mov r12,r12,lsr #16\n"
-        "mov r10,r9\n"
         "1:\n"
         "add r8,r8,r12,lsl #6\n"
         "blx r8\n"
@@ -1669,12 +1673,13 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "ldrd r8,r9,[sp,#64]\n"
         "sub r11,r11,r12\n"
         "sub r7,r4,r9\n"
-        "add r9,r10,r6,lsl #4\n"
-        "and r7,r7,r8\n"
-        // Save the last retired descriptor, budget and prefix. All
-        // four aligned fields of the next descriptor share one load.
+        // Save the exact rollback state before advancing r10. The next
+        // descriptor is already in its final register on a hit. Only a
+        // hint miss or a snapshot needs the old address again.
         "stm sp,{r10,r11,r12}\n"
-        "ldmia r9,{r6,r8,r12,lr}\n"  // key, backing, link/cell, count/fetch/other
+        "add r10,r10,r6,lsl #4\n"
+        "and r7,r7,r8\n"
+        "ldmia r10,{r6,r8,r12,lr}\n"  // key, backing, link/cell, count/fetch/other
         // Speculatively charge the edge. A rejected candidate restores
         // the uncharged state from sp. Secondary and set hits join at 9
         // without charging again. Keep the low byte unchanged.
@@ -1688,21 +1693,11 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         // even at an exact fit with no earlier hops. For low bytes n
         // and b, (n<<24)-s < (b<<24) iff 0 < n <= b. A zero count
         // wraps above every possible budget, including b=0. Fold the
-        // shift into RSB, preserving C across TEQ as before.
+        // shift into RSB. A trusted self-link uses the same backing
+        // check as any other edge. Snapshot reuse is handled at 18.
         "rsb r7,r11,lr,lsl #24\n"
         "rsbs r7,r7,r11,lsl #24\n"
-        // Indirect loops (MOV/LDR/LDM pc) can return to this exact
-        // live descriptor. Its entire grant and code, even when held
-        // only by a snapshot, were checked on entry. Native stores
-        // cannot touch r1 through any alias and no body can change
-        // privilege, mappings or code ownership. Only reuse that proof
-        // immediately, with a matching key and room for the full body.
-        // On every other edge recheck the complete destination.
-        // A non-shifted TEQ preserves C. Route both exceptional
-        // cases with one branch. C=1 on the slow edge identifies
-        // the self-link, C=0 an empty or over-budget candidate.
-        "teqhi r9,r10\n"
-        "bls 20f\n"
+        "blo 20f\n"
         "22:\n"
         // r3:r1 is the active fetch grant. The matched destination
         // key includes the ISA width. Compare its entire virtual page
@@ -1717,19 +1712,26 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "18:\n"
         ".global rpc_snapshot_begin\n"
         "rpc_snapshot_begin:\n"
+        // An immediate self-link has already checked every word on
+        // entry. No native store can write r1, even through an alias.
+        // This holds for short forms too, since validation covers the
+        // full body. All other untrusted targets require a new check.
+        "ldr r9,[sp]\n"
+        "cmp r10,r9\n"
+        "beq 4b\n"
         // Never compare a trusted mismatch or a revoked trace.
         // The 96-byte snapshot of a 16-byte descriptor is at
-        // snapshot_bias + 6*r9, using ordinary A32 modulo arithmetic.
-        // r9 has already matched a slot in the bounded host table.
+        // snapshot_bias + 6*r10, using ordinary A32 modulo arithmetic.
+        // r10 has already matched a slot in the bounded host table.
         "orrs r8,r8,lr,lsr #31\n"
         "bne 8f\n"
-        "ldr r10,[sp,#60]\n"
+        "ldr r9,[sp,#60]\n"
         "uxtb r8,lr\n"
-        "add r6,r9,r9,lsl #1\n"
+        "add r6,r10,r10,lsl #1\n"
         // The matched target's offset is always in bits 9..2 of
         // the unpipelined R15 in either mode, even at the grant end.
         "sub r7,r4,#8\n"
-        "add r10,r10,r6,lsl #1\n"
+        "add r9,r9,r6,lsl #1\n"
         "ubfx r7,r7,#2,#8\n"
         "subs r8,r8,#4\n"
         "add lr,r1,r7,lsl #2\n"
@@ -1742,11 +1744,11 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         // LDM preserves Z so an earlier mismatch cannot be masked.
         "3:\n"
         "ldmia lr!,{r6,r7}\n"
-        "ldmia r10!,{r11,r12}\n"
+        "ldmia r9!,{r11,r12}\n"
         "cmp r6,r11\n"
         "cmpeq r7,r12\n"
         "ldmia lr!,{r6,r7}\n"
-        "ldmia r10!,{r11,r12}\n"
+        "ldmia r9!,{r11,r12}\n"
         "cmpeq r6,r11\n"
         "cmpeq r7,r12\n"
         "bne 8f\n"
@@ -1758,14 +1760,14 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "tst r8,#2\n"
         "beq 12f\n"
         "ldmia lr!,{r6,r7}\n"
-        "ldmia r10!,{r11,r12}\n"
+        "ldmia r9!,{r11,r12}\n"
         "cmp r6,r11\n"
         "cmpeq r7,r12\n"
         "bne 8f\n"
         "12:\n"
         "tst r8,#1\n"
         "ldrne r7,[lr]\n"
-        "ldrne r12,[r10]\n"
+        "ldrne r12,[r9]\n"
         "cmpne r7,r12\n"
         "bne 8f\n"
         "27:\n"
@@ -1778,19 +1780,19 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         // the block, even if the last word ends the fetch grant.
         "26:\n"
         "ldr r6,[lr]\n"
-        "ldr r7,[r10]\n"
+        "ldr r7,[r9]\n"
         "cmp r6,r7\n"
         "bne 8f\n"
         "cmn r8,#3\n"
         "beq 4b\n"
         "ldr r6,[lr,#4]\n"
-        "ldr r7,[r10,#4]\n"
+        "ldr r7,[r9,#4]\n"
         "cmp r6,r7\n"
         "bne 8f\n"
         "cmn r8,#2\n"
         "beq 4b\n"
         "ldr r6,[lr,#8]\n"
-        "ldr r7,[r10,#8]\n"
+        "ldr r7,[r9,#8]\n"
         "cmp r6,r7\n"
         "bne 8f\n"
         "b 4b\n"
@@ -1799,10 +1801,11 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "5:\n"
         // Fetch the second candidate once just like the first.
         // Only a full set hit needs to rotate the old trace bit.
-        "ldrh r6,[r10,#14]\n"
+        "ldr r9,[sp]\n"
+        "ldrh r6,[r9,#14]\n"
         "sbfx r6,r6,#0,#15\n"
-        "add r9,r10,r6,lsl #4\n"
-        "ldmia r9,{r6,r8,r12,lr}\n"
+        "add r10,r9,r6,lsl #4\n"
+        "ldmia r10,{r6,r8,r12,lr}\n"
         "cmp r6,r7\n"
         "beq 9b\n"
         // Search j_lookup's exact four-way set after two hint misses.
@@ -1811,53 +1814,52 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "eor r6,r6,r7,lsr #13\n"
         "eor r6,r6,r7,lsr #21\n"
         "ubfx r6,r6,#0,#12\n"
-        "add r9,r8,r6,lsl #6\n"
-        "ldr r6,[r9]\n"
+        "add r10,r8,r6,lsl #6\n"
+        "ldr r6,[r10]\n"
         "cmp r7,r6\n"
         "beq 13f\n"
         ".rept 2\n"
-        "ldr r6,[r9,#16]!\n"
+        "ldr r6,[r10,#16]!\n"
         "cmp r7,r6\n"
         "beq 13f\n"
         ".endr\n"
-        "ldr r6,[r9,#16]!\n"
+        "ldr r6,[r10,#16]!\n"
         "cmp r7,r6\n"
         "bne 8f\n"
         "13:\n"
         // A four-way hit has already compared the key. Rotate both
         // hints with a single pair load, retaining the trace bit and
         // all entry metadata. Only this context uses the live table.
-        "ldrd r6,r7,[r10,#8]\n"
-        "sub r8,r9,r10\n"
+        "ldrd r6,r7,[r9,#8]\n"
+        "sub r8,r10,r9\n"
         "bfi r7,r6,#16,#15\n"
         "mov r8,r8,asr #4\n"
         "bfi r6,r8,#0,#16\n"
-        "strd r6,r7,[r10,#8]\n"
-        "ldmia r9,{r6,r8,r12,lr}\n"
+        "strd r6,r7,[r9,#8]\n"
+        "ldmia r10,{r6,r8,r12,lr}\n"
         "b 9b\n"
         "20:\n"
-        "bhs 4b\n"
-        "uxtb r10,lr\n"
+        "uxtb r9,lr\n"
         "uxtb r7,r11\n"
-        "cmp r10,#0\n"
+        "cmp r9,#0\n"
         "beq 21f\n"
-        // Candidate r9 is a matched, published slot. A short body
+        // Candidate r10 is a matched, published slot. A short body
         // still needs all grant, backing and snapshot checks. Keep
         // lr unchanged so the entire snapshot is checked at 18.
         "cmp r7,#4\n"
         "blo 23f\n"
         "ldr r12,[sp,#72]\n"
-        "sub r10,r9,r12\n"
+        "sub r9,r10,r12\n"
         "add r12,r12,#262144\n"
-        "add r10,r12,r10,lsr #1\n"   // 8 bytes per 16-byte descriptor
+        "add r9,r12,r9,lsr #1\n"   // 8 bytes per 16-byte descriptor
         // Fetch both adjacent forms once. The lengths live in their
         // low halves. Shift away the host cell, preserving the selected
         // word for the common validation at 22. UINT16_MAX never fits.
-        "ldr r12,[r10]\n"
-        "ldr r10,[r10,#4]\n"
+        "ldr r12,[r9]\n"
+        "ldr r9,[r9,#4]\n"
         "mov r7,r7,lsl #16\n"
-        "cmp r7,r10,lsl #16\n"
-        "movhs r12,r10\n"
+        "cmp r7,r9,lsl #16\n"
+        "movhs r12,r9\n"
         "cmplo r7,r12,lsl #16\n"
         "bhs 22b\n"
         "23:\n"
@@ -1874,7 +1876,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "cmp r7,#1\n"
         "bls 8f\n"
         "sub r7,r7,#1\n"
-        "strb r7,[r9,#14]\n"
+        "strb r7,[r10,#14]\n"
         "ldmia sp,{r10,r11,r12}\n"
         "orr r12,r12,#512\n"
         "b 15f\n"

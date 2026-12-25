@@ -195,7 +195,7 @@ static int vidc_dram_valid(unsigned bytes, uint32_t addr, uint32_t start, uint32
 // Use exact pen colours on RGB scanout. Indexed scanout preserves all
 // 256 guest pens, including entries not currently visible on screen.
 static void vidc_pointer(uint32_t *out, struct cursor_view p, unsigned width,
-                         int height, const uint32_t *palette)
+                         int height, const uint32_t *palette, unsigned repeat)
 {
     if (!p.shape) return;
     unsigned map[4] = {0};
@@ -212,7 +212,10 @@ static void vidc_pointer(uint32_t *out, struct cursor_view p, unsigned width,
             unsigned idx = (shape[x/4] >> (2*(x%4))) & 3;
             if (!idx || dest >= width) continue;
             unsigned pixel = width*y + dest;
-            if (palette) ((uint8_t *)out)[pixel] = map[idx];
+            if (repeat == 2) {
+                uint8_t *pair = (uint8_t *)out + pixel*2;
+                pair[0] = pair[1] = map[idx];
+            } else if (palette) ((uint8_t *)out)[pixel] = map[idx];
             else out[pixel] = map[idx];
         }
     }
@@ -223,7 +226,43 @@ static void vidc_composite(uint32_t *out, struct cursor_view p, unsigned width, 
     uint32_t *palette = out + width*height/4;
     for (unsigned i = 0; i < 256; ++i)
         palette[i] = vidc_rgb(display.palette[i]);
-    vidc_pointer(out,p,width,height,palette);
+    vidc_pointer(out,p,width,height,palette,1);
+}
+
+static uint32_t vidc_rgb332(unsigned i)
+{
+    return ((i >> 5)*255/7 << 16) | (((i >> 2) & 7)*255/7 << 8) | ((i & 3)*85);
+}
+
+// 320x480 at 16 bpp has exactly the same byte stride as the 640x480
+// indexed link. Each guest pixel is sampled twice. Combine green and
+// blue into a 4 KiB table indexed by bits 15:4, leaving red at bits 7:0.
+// Both tables fit in L1 even for arbitrary VIDC20 component mappings.
+struct vidc_pair_lut { uint8_t r[256], gb[4096]; };
+
+static void vidc_pair_init(struct vidc_pair_lut *lut, uint32_t *palette)
+{
+    for (unsigned i=0; i<256; ++i) {
+        palette[i] = vidc_rgb332(i);
+        lut->r[i] = display.palette[i] & 0xe0;
+        unsigned b = (display.palette[i] >> 22) & 3;
+        for (unsigned j=0; j<16; ++j) {
+            unsigned k = i*16+j;
+            lut->gb[k] = b | ((display.palette[k & 255] >> 11) & 0x1c);
+        }
+    }
+}
+
+static void vidc_pairs(uint32_t *dst, const uint8_t *src, unsigned words,
+                       const struct vidc_pair_lut *lut)
+{
+    for (unsigned i=0; i<words; ++i, src+=4) {
+        uint32_t v;
+        memcpy(&v,src,sizeof v); // DMA can start mid-word.
+        unsigned a = lut->r[v & 255] | lut->gb[(v >> 4) & 4095];
+        unsigned b = lut->r[(v >> 16) & 255] | lut->gb[v >> 20];
+        dst[i] = (a | (b << 16)) * 0x0101u;
+    }
 }
 
 // VIDC20 component tables are programmable, even at 32 bpp. At 16 bpp
@@ -399,7 +438,7 @@ static int vidc_raster(uint32_t out[77056],unsigned pitch)
             r[i] = display.palette[i] & 0xe0;
             g[i] = (display.palette[i] >> 11) & 0x1c;
             b[i] = (display.palette[i] >> 22) & 3;
-            palette[i] = ((i >> 5)*255/7 << 16) | (((i >> 2) & 7)*255/7 << 8) | ((i & 3)*85);
+            palette[i] = vidc_rgb332(i);
         }
     }
     struct cursor_view p = cursor_view();

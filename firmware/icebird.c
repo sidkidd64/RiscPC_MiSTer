@@ -2415,7 +2415,7 @@ static void video_write(uint32_t a, uint32_t v)
     };
     unsigned group = v >> 28, tag = v >> 24, slot = group << 4;
 #ifdef ICEBIRD_HDMI
-    if (group==8 || group==9 || group==11) rpc_clock_barrier(0);
+    if (group==8 || group==9 || group==11 || group==13 || group==14) rpc_clock_barrier(0);
 #endif
     const char *name = groups[group];
     if (!name || ((group == 8 || group == 9) && (tag & 8)))
@@ -3229,7 +3229,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.73 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.74 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3258,7 +3258,9 @@ int main(int argc, char **argv)
 #endif
     debugger_hook_active = 1;
 #ifdef ICEBIRD_HDMI
-    printf("RiscPC v0.0.73 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
+    rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
+    printf("RiscPC v0.0.74 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
     if (!self) {

@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "vidc_frame.h"
+#define RPC_SCALE74 1
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error RiscPC needs a little-endian host
@@ -46,8 +47,14 @@ struct hdmi_port {
     unsigned first_page, visible_pages, direct_width, direct_bpp, direct_linear;
     unsigned svga, rgb_cap, rgb_pixels, rgb_full;
     unsigned long long rgb_ticks, rgb_peak;
+    unsigned scale_full, scale_partial, scale_skip;
+    unsigned long long scale_pixels, scale_ticks, scale_peak;
+    struct rpc_audio *audio;
+    unsigned long long render_start;
+    unsigned render_active, render_polls, scale_hz;
     uint32_t palette[256];
     struct vidc_lut lut;
+    struct vidc_pair_lut pairs;
     struct cursor_view pointer;
     uint8_t pending[RGB_SVGA_WORDS / 256]; // one bit per DDR bank per KiB
 };
@@ -306,16 +313,47 @@ static int hdmi_vga(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
     return 8;
 }
 
-// Convert only the changed 1 KiB source spans. A 16bpp span expands
-// into two DDR pages. Only the linear, aligned VRAM case can consume
-// the guest's dirty bitmap. DRAM and split rings use a raw snapshot.
-static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
+// The guest cannot run its mixer while the HPS is converting a frame.
+// Count the whole pause when testing a held bank for stability, even if
+// individual PCM services were close together. Leave any DMA interrupt
+// pending for the normal instruction boundary. Never advance guest time
+// by an estimated frame cost.
+static void hdmi_audio_at(struct hdmi_port *p, unsigned long long tick)
+{
+    struct rpc_audio *a = p->audio;
+    if (a->hold && tick-p->render_start >= 4000) a->stable = tick;
+    if (tick-a->tick < 250) return;
+    rpc_audio_service(a,tick);
+    ++p->render_polls;
+}
+
+static void hdmi_audio_check(struct hdmi_port *p)
+{
+    if (p->render_active && !hdmi_stop) hdmi_audio_at(p,rpc_now());
+}
+
+static void hdmi_audio_begin(struct hdmi_port *p)
+{
+    if (!p->render_active && p->audio && rpc_realtime && !hdmi_stop &&
+        sd0.initialized && (sd0.control & 0x20) && sd0.hz == 41666) {
+        p->render_active = 1;
+        p->render_start = rpc_now();
+        hdmi_audio_at(p,p->render_start);
+    }
+}
+
+// A 16bpp span expands into two DDR pages for native RGB or one page
+// for doubled RGB332. Only aligned VRAM can use the guest dirty bitmap.
+static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c,
+                    unsigned *converted)
 {
     unsigned bpp = vidc_depth(display.raw[0xe0]);
     unsigned width = (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe);
     unsigned height = (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff);
+    int pair = bpp == 16 && width == 320 && height == 480;
     if ((bpp != 16 && bpp != 32) || !(video_ctrl & 0x20) || display.bounds != 15 ||
-        !((width == 640 && height == 480) || hdmi_svga(p))) return 0;
+        (!pair && !(p->rgb_cap && ((width == 640 && height == 480) || hdmi_svga(p)))))
+        return 0;
 
     uint32_t addr = video_addr[3] & 0x1fffffffu, start = video_addr[2], end = vidc_end(addr);
     unsigned bytes = width*height*(bpp/8), pages = (bytes + 1023) >> 10;
@@ -323,6 +361,7 @@ static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
     if (dram ? !vidc_dram_valid(bytes,addr,start,end)
              : !vidc_dma_valid(bytes,addr,start,end)) return 0;
 
+    if (pair) hdmi_audio_begin(p);
     unsigned offset = (addr - VRAM) & (2*MIB-1);
     unsigned linear = !dram && !(offset & 1023) && offset + bytes <= 2*MIB &&
                       addr + bytes <= end;
@@ -335,37 +374,47 @@ static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
         p->direct_bpp = bpp;
         p->direct_linear = linear;
         memcpy(p->palette,display.palette,sizeof p->palette);
-        vidc_lut_init(&p->lut);
+        if (pair) {
+            vidc_pair_init(&p->pairs,out + bytes/4);
+            p->pending[pages] = 3; // indexed palette occupies a separate page
+        } else vidc_lut_init(&p->lut);
     }
     static uint8_t prior[RGB_SVGA_WORDS*4];
     uint8_t split[1024], local[RGB_SVGA_WORDS/256];
-    uint8_t *changed = linear ? vram_dirty + (offset >> 10) : local;
-    if (!linear) memset(changed,0,pages);
+    uint8_t *dirty = vram_dirty + (offset >> 10);
+    uint8_t *changed = linear && !pair ? dirty : local;
+    if (changed == local) memset(changed,0,pages);
     unsigned stride = width*(bpp/8);
     hdmi_pointer_pages(changed,p->pointer,stride,height);
     hdmi_pointer_pages(changed,c,stride,height);
-    unsigned expand = 32/bpp;
+    unsigned expand = pair ? 1 : 32/bpp;
     for (unsigned i=0; i<pages; ++i) {
+        if (pair && !(i & 31) && i) hdmi_audio_check(p);
         unsigned pos = i*1024, n = bytes-pos;
         if (n > 1024) n = 1024;
         const uint8_t *src;
         if (linear) {
-            if (!refresh && !changed[i]) continue;
+            if (!refresh && !dirty[i] && !changed[i]) continue;
             src = (const uint8_t *)video + offset + pos;
         } else {
             src = vidc_row(addr+pos,start,end,n,split);
+        }
+        // A 16bpp effect can repeatedly clear already black areas. The
+        // pointer spans must be restored even when the source is unchanged.
+        if (!linear || pair) {
             if (!refresh && !changed[i] && !memcmp(prior+pos,src,n)) continue;
             memcpy(prior+pos,src,n);
         }
         unsigned words = n*expand/4;
-        vidc_truecolour(out + i*256*expand,src,words,bpp,&p->lut);
-        p->rgb_pixels += words;
+        if (pair) vidc_pairs(out + i*256,src,words,&p->pairs);
+        else vidc_truecolour(out + i*256*expand,src,words,bpp,&p->lut);
+        *converted += pair ? words*2 : words;
         p->pending[i*expand] = 3;
         if (words > 256) p->pending[i*expand+1] = 3;
     }
-    if (linear) memset(changed,0,pages);
+    if (linear) memset(dirty,0,pages);
     p->pointer = c;
-    vidc_pointer(out,c,width,height,NULL);
+    vidc_pointer(out,c,width,height,pair ? out + bytes/4 : NULL,pair ? 2 : 1);
     return bpp;
 }
 
@@ -382,6 +431,7 @@ static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, u
     volatile uint32_t *out = words == IB_WORDS ? p->slot[bank] :
                              words > SVGA_WORDS ? p->rgb[bank] : p->vga[bank];
     for (unsigned i = 0; i < words; i += BLOCK) {
+        if (!(i & 8191) && p->render_active) hdmi_audio_check(p);
         if (p->direct && !(i & 255)) {
             uint8_t *dirty = &p->pending[i >> 8];
             if (!(*dirty & (1u << bank))) {
@@ -626,8 +676,8 @@ static unsigned hdmi_pitch(struct hdmi_port *p,unsigned long long now)
     return p->pitch;
 }
 
-// Only present between interpreter batches. A stalled or absent display must
-// never change the emulated timers, inject an IRQ or consume guest memory.
+// Only present between interpreter batches. The audio checks below use
+// the same elapsed-time service as the interpreter, independent of tickets.
 static void hdmi_update(struct hdmi_port *p, unsigned long long now)
 {
     uint32_t status = p->status[0], tick = status >> 24;
@@ -651,7 +701,9 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
 
     if (hdmi_stop || p->sent != p->accepted) return;
     static uint32_t frame[RGB_SVGA_WORDS];
-    unsigned long long started = 0;
+    unsigned long long started = p->scaled && p->width == 320 && p->height == 480 &&
+                                 p->bpp == 16 ? rpc_now() : 0;
+    unsigned converted = 0;
     p->rgb_pixels = 0;
     // Do not expand an unchanged desktop or compare it against DDR shadows
     // every refresh. The pointer bitmap can change independently in RAM.
@@ -681,10 +733,14 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
             scaled=bpp!=0;
         } else {
             bpp = 0;
-            if (p->rgb_cap && vidc_depth(display.raw[0xe0]) > 8) {
-                started = rpc_now();
-                bpp = hdmi_rgb(p,frame,c);
-                if (bpp) transport = hdmi_svga(p) ? RGB_SVGA_MODE : RGB_VGA_MODE;
+            if (vidc_depth(display.raw[0xe0]) > 8) {
+                if (!started) started = rpc_now();
+                bpp = hdmi_rgb(p,frame,c,&converted);
+                if (bpp && p->direct_width == 320) scaled = 1;
+                else if (bpp) {
+                    transport = hdmi_svga(p) ? RGB_SVGA_MODE : RGB_VGA_MODE;
+                    p->rgb_pixels = converted;
+                }
             }
             if (!bpp) {
                 bpp=hdmi_vga(p,frame,c);
@@ -781,6 +837,8 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
                          p->transport == RGB_VGA_MODE ? RGB_VGA_WORDS :
                          p->transport == SVGA_MODE ? SVGA_WORDS :
                          p->transport == VGA_MODE ? VGA_WORDS : IB_WORDS;
+        if (p->scaled && p->width == 320 && p->height == 480 && p->bpp == 16)
+            hdmi_audio_begin(p);
         hdmi_copy(p,bank,frame,words);
         p->fresh |= 1u << bank;
     }
@@ -789,7 +847,20 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     hdmi_fence();
     p->sent = ticket;
     p->published_ms = now;
-    if (p->rgb_pixels && p->rgb_pixels == p->width*p->height) {
+    if (p->render_active) {
+        hdmi_audio_check(p);
+        p->render_active = 0;
+    }
+    if (p->scaled && p->width == 320 && p->height == 480 && p->bpp == 16) {
+        p->scale_hz = rpc_flyback_hz();
+        unsigned long long elapsed = rpc_now()-started;
+        if (converted == 320*480) ++p->scale_full;
+        else if (converted) ++p->scale_partial;
+        else ++p->scale_skip;
+        p->scale_pixels += converted;
+        p->scale_ticks += elapsed;
+        if (elapsed > p->scale_peak) p->scale_peak = elapsed;
+    } else if (p->rgb_pixels && p->rgb_pixels == p->width*p->height) {
         unsigned long long elapsed = rpc_now()-started;
         p->rgb_full++;
         p->rgb_ticks += elapsed;
@@ -1028,6 +1099,7 @@ static int hdmi_run(int simulate, int chart)
         else {
             rpc_pcm_live = 1;
             rpc_audio_start(&pcm,port.pcm,port.status,rpc_now());
+            if (!chart) port.audio = &pcm;
             if (chart == 2) rpc_realtime = 1;
             puts("SD0 bank snapshot -> MiSTer 48000 Hz. OSD Sound controls mute.");
         }
@@ -1179,6 +1251,16 @@ static int hdmi_run(int simulate, int chart)
         if (!simulate && now-then >= 2000) {
             double ms = (double)(now-then);
             rpc_audio_stats(&pcm);
+            unsigned tickets = port.scale_full+port.scale_partial+port.scale_skip;
+            if (tickets) {
+                printf("Scale74 hz=%u full=%u partial=%u skip=%u pixels=%llu "
+                       "avg_us=%.1f max_us=%llu pcm_checks=%u\n",
+                       port.scale_hz,port.scale_full,port.scale_partial,port.scale_skip,
+                       port.scale_pixels,port.scale_ticks/(2.0*tickets),
+                       port.scale_peak/2,port.render_polls);
+                port.scale_full = port.scale_partial = port.scale_skip = port.render_polls = 0;
+                port.scale_pixels = port.scale_ticks = port.scale_peak = 0;
+            }
             rpc_memory_interval(port.width,port.height,port.bpp);
             if (rpc_batch.blocks)
                 printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u quiet=%u watched=%u revoked=%u masked=%u\n",
