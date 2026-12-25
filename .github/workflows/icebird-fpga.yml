@@ -1,4 +1,4 @@
-name: RiscPC Icebird, 74 · scaled video, PCM and StrongARM
+name: RiscPC Icebird, 75 · changed frames, host cadence and StrongARM
 on:
   push:
     paths:
@@ -20,11 +20,11 @@ permissions:
 
 jobs:
   strongarm:
-    name: StrongARM, 320x480/16, audio deadlines and v73 parity
+    name: StrongARM, ACK deltas, PCM and v74 parity
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      PRIOR73: d244004a1df233a73ff128e2d651bf14e7bc058b
+      PRIOR74: c47f2c00fa478c1a354e27262691a9d417b5a8f5
       TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
       LIVE_FLAGS: -mcpu=cortex-a9 -marm -O3 -flto -DICEBIRD_HDMI
       RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
@@ -47,36 +47,36 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.PRIOR73 }}
+          ref: ${{ env.PRIOR74 }}
           persist-credentials: false
-          path: prior73
+          path: prior74
       - name: Cross-build ARM and prepare HDL fixtures
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iverilog gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
           bash fpga/prepare.sh framework build
-          mkdir -p dist/SD/games/RiscPC/Compare74 dist/SD/Scripts dist/source dist/validation
+          mkdir -p dist/SD/games/RiscPC/Compare75 dist/SD/Scripts dist/source dist/validation
           cp -R firmware dist/source/
           cp .github/workflows/icebird-fpga.yml README.md dist/source/
-          printf '%s\n' "$GITHUB_SHA" "$PRIOR73" "$RPCEMU" "$TEMPLATE" > dist/source/REVISIONS
-          cp firmware/STRONGARM-74.md dist/
-          cp firmware/Scripts/{RiscPC_RMA74,RiscPC_VGA74,RiscPC_Clock74}.sh dist/SD/Scripts/
-          cp firmware/Scripts/RiscPC_Result.sh dist/SD/Scripts/RiscPC_Result74.sh
-          mkdir -p cpu74/src
-          cp firmware/{*.c,*.h,build.sh} cpu74/
-          cp upstream/src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} cpu74/src/
+          printf '%s\n' "$GITHUB_SHA" "$PRIOR74" "$RPCEMU" "$TEMPLATE" > dist/source/REVISIONS
+          cp firmware/STRONGARM-75.md dist/
+          cp firmware/Scripts/{RiscPC_RMA75,RiscPC_VGA75,RiscPC_Clock75}.sh dist/SD/Scripts/
+          cp firmware/Scripts/RiscPC_Result.sh dist/SD/Scripts/RiscPC_Result75.sh
+          mkdir -p cpu75/src
+          cp firmware/{*.c,*.h,build.sh} cpu75/
+          cp upstream/src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} cpu75/src/
           cp upstream/COPYING dist/source/firmware/
-          cp -R cpu74/src dist/source/firmware/
-          (cd cpu74 && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
-          cp cpu74/icebird dist/SD/games/RiscPC/Compare74/cpu74
-          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Werror -static -mcpu=cortex-a9 firmware/auto71.c -o dist/SD/games/RiscPC/Compare74/auto74
+          cp -R cpu75/src dist/source/firmware/
+          (cd cpu75 && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
+          cp cpu75/icebird dist/SD/games/RiscPC/Compare75/cpu75
+          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Werror -static -mcpu=cortex-a9 firmware/auto71.c -o dist/SD/games/RiscPC/Compare75/auto75
           arm-linux-gnueabihf-gcc -std=c11 -O3 -Wall -Wextra -Werror -static -s -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard fpga/icebird-live.c -lm -o riscpc-live
-          qemu-arm -cpu cortex-a9 cpu74/icebird --vga-test > build/frame.vga
-          qemu-arm -cpu cortex-a9 cpu74/icebird --frame-test > build/frame.idx
+          qemu-arm -cpu cortex-a9 cpu75/icebird --vga-test > build/frame.vga
+          qemu-arm -cpu cortex-a9 cpu75/icebird --frame-test > build/frame.idx
           qemu-arm -cpu cortex-a9 ./riscpc-live --selftest
           qemu-arm -cpu cortex-a9 ./riscpc-live --preview > build/frame.rgb565
-          (cd cpu74 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_rgb73.c arm.o common.o -lm -o test_rgb73)
-          (cd build && qemu-arm -cpu cortex-a9 ../cpu74/test_rgb73)
+          (cd cpu75 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_rgb73.c arm.o common.o -lm -o test_rgb73)
+          (cd build && qemu-arm -cpu cortex-a9 ../cpu75/test_rgb73)
           test "$(stat -c%s build/frame.640)" = 1228800
           test "$(stat -c%s build/frame.800)" = 1920000
       - name: Simulate both rasters, real ARM colour data, PCM and stalls
@@ -98,30 +98,30 @@ jobs:
       - name: Test launch, logs, locked disk copy and original profiles
         run: |
           for f in dist/SD/Scripts/*.sh; do sh -n "$f"; done
-          for test in test_menu test_compare{68,69,70,71,72,73,74} test_result{65,66,67,69,70,74}; do python3 -B "firmware/$test.py"; done
-          for test in test_auto71 test_auto73; do python3 -B "firmware/$test.py" qemu-arm -cpu cortex-a9 dist/SD/games/RiscPC/Compare74/auto74; done
+          for test in test_menu test_compare{68,69,70,71,72,73,74,75} test_result{65,66,67,69,70,74,75}; do python3 -B "firmware/$test.py"; done
+          for test in test_auto71 test_auto73; do python3 -B "firmware/$test.py" qemu-arm -cpu cortex-a9 dist/SD/games/RiscPC/Compare75/auto75; done
           python3 -B firmware/rma_tool.py tool.hdf
       - name: Test Arm profiles, synthetic desktop, video and memory
         run: |
-          qemu-arm -cpu cortex-a9 cpu74/icebird --selftest
-          qemu-arm -cpu cortex-a9 cpu74/icebird --reference --selftest
+          qemu-arm -cpu cortex-a9 cpu75/icebird --selftest
+          qemu-arm -cpu cortex-a9 cpu75/icebird --reference --selftest
           for model in ARM610 ARM710; do
-            RISCPC_CPU=$model qemu-arm -cpu cortex-a9 cpu74/icebird --selftest
+            RISCPC_CPU=$model qemu-arm -cpu cortex-a9 cpu75/icebird --selftest
           done
-          qemu-arm -cpu cortex-a9 cpu74/icebird --ram-test
-          python3 -B firmware/test_profiles.py qemu-arm -cpu cortex-a9 cpu74/icebird
-          python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 cpu74/icebird
+          qemu-arm -cpu cortex-a9 cpu75/icebird --ram-test
+          python3 -B firmware/test_profiles.py qemu-arm -cpu cortex-a9 cpu75/icebird
+          python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 cpu75/icebird
           python3 -B firmware/adfs.py --output disk1.hdf
           cp disk1.hdf disk2.hdf
           sha256sum disk1.hdf disk2.hdf > disks.sha
-          qemu-arm -cpu cortex-a9 cpu74/icebird --check-ide disk1.hdf disk2.hdf
-          qemu-arm -cpu cortex-a9 cpu74/icebird --check-ide disk1.hdf tool.hdf
+          qemu-arm -cpu cortex-a9 cpu75/icebird --check-ide disk1.hdf disk2.hdf
+          qemu-arm -cpu cortex-a9 cpu75/icebird --check-ide disk1.hdf tool.hdf
           sha256sum -c disks.sha
-          python3 -B firmware/test_hdmi.py qemu-arm -cpu cortex-a9 cpu74/icebird
-          python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu74/icebird
-          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu74/icebird
+          python3 -B firmware/test_hdmi.py qemu-arm -cpu cortex-a9 cpu75/icebird
+          python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu75/icebird
+          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu75/icebird
       - name: Compare native A32 with scalar state, events and self-modifying code
-        working-directory: cpu74
+        working-directory: cpu75
         run: |
           # Isolated executables. Keep benchmark timing outside this phase.
           check_cpu() (
@@ -132,7 +132,7 @@ jobs:
             qemu-arm -cpu cortex-a9 "./$test"
           )
           failed=0
-          tests="test_audio74 test_scale74 test_cpu74 test_flyback74 test_entry73 test_svga73 test_clock72 test_chain72 test_load72 test_auto_return71 test_desktop71 test_stream71 test_rewatch test_rma test_errtext test_trace70 test_reserve test_abort69 test_video69 test_writeway test_vram68 test_playback test_stream_policy test_switch test_readway test_wayjit test_edges test_native65 test_cadence test_exception test_direct test_boot test_bridge test_control test_clock test_tails test_links test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product"
+          tests="test_jit75 test_cadence75 test_frames75 test_scene75 test_audio74 test_scale74 test_cpu74 test_flyback74 test_entry73 test_svga73 test_clock72 test_chain72 test_load72 test_auto_return71 test_desktop71 test_stream71 test_rewatch test_rma test_errtext test_trace70 test_reserve test_abort69 test_video69 test_writeway test_vram68 test_playback test_stream_policy test_switch test_readway test_wayjit test_edges test_native65 test_cadence test_exception test_direct test_boot test_bridge test_control test_clock test_tails test_links test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product"
           pids=()
           for test in $tests; do
             check_cpu "$test" > "$test.log" 2>&1 & pids+=("$!")
@@ -147,6 +147,9 @@ jobs:
             cat "$test.log"
           done
           test "$failed" = 0
+          grep -q '^Sound75 signal=1 lead_ms=20 span_ms=25 tail_ms=5$' test_scene75.log
+          grep -q '^Sound75 signal=0 lead_ms=0 span_ms=0 tail_ms=0$' test_scene75.log
+          grep -q '^Motion75 ms=17 first=0 changed=1 repeat=0 peak_ms=34 phase=play$' test_scene75.log
           test "$(grep -c '^RMA auto result=ok ' test_auto_return71.log)" = 4
           test "$(grep -c '^RMA auto result=error ' test_auto_return71.log)" = 4
           grep -q '^RMA auto result=timeout ' test_auto_return71.log
@@ -161,7 +164,7 @@ jobs:
           # after a long silent desktop, including intentional underruns.
           for mode in old new; do
             (
-              if [ "$mode" = old ]; then export RISCPC_CADENCE=5; else unset RISCPC_CADENCE; fi
+              if [ "$mode" = old ]; then export RISCPC_BASE74=1; else unset RISCPC_BASE74; fi
               qemu-arm -cpu cortex-a9 ./test_playback --idle
               qemu-arm -cpu cortex-a9 ./test_playback --idle --stall
             ) > "idle-$mode.log"
@@ -173,26 +176,26 @@ jobs:
             test "$rc" = 3 || { cat fatal.log; exit 1; }
             grep -q '^STOP ' fatal.log
           done
-      - name: Same inputs, interleaved v73 and v74, no guest ROM
+      - name: Same inputs, interleaved v74 and v75, no guest ROM
         run: |
           set -o pipefail
-          mkdir cpu73
-          cp -R cpu74/src cpu73/
-          cp prior73/firmware/{*.c,*.h,build.sh} cpu73/
-          (cd cpu73 && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
-          for v in 73 74; do
+          mkdir cpu74
+          cp -R cpu75/src cpu74/
+          cp prior74/firmware/{*.c,*.h,build.sh} cpu74/
+          (cd cpu74 && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
+          for v in 74 75; do
             qemu-arm -cpu cortex-a9 cpu$v/icebird --benchmark | tee dist/validation/native$v.log
             test "$(grep -c 'checksum=02ffba6c ' dist/validation/native$v.log)" = 3
           done
           for task in dispatch transition handoff status tails poll frames hops conflict stream stores pixels; do
-            cmp "cpu73/test_$task.c" "cpu74/test_$task.c"
-            for v in 73 74; do
+            cmp "cpu74/test_$task.c" "cpu75/test_$task.c"
+            for v in 74 75; do
               (cd cpu$v && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "test_$task.c" arm.o common.o -lm -o "$task") &
               pid[$v]=$!
             done
-            wait "${pid[73]}"
             wait "${pid[74]}"
-            for v in 73 74 74 73 73 74 74 73 73 74 74 73; do
+            wait "${pid[75]}"
+            for v in 74 75 75 74 74 75 75 74 74 75 75 74; do
               qemu-arm -cpu cortex-a9 cpu$v/$task --bench > timed.log
               grep -q '^PASS:' timed.log
               grep "^Synthetic $task " timed.log | sed "s/^/$v /" >> dist/validation/times.log
@@ -200,11 +203,11 @@ jobs:
             test "$(grep -c " Synthetic $task " dist/validation/times.log)" = 12
             test "$(grep " Synthetic $task " dist/validation/times.log | cut -d' ' -f6- | sort -u | wc -l)" = 1
           done
-          # Same byte-for-byte stimulus, checked against v73's scalar raster.
-          cp cpu74/test_scale74.c cpu73/
-          (cd cpu73 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_scale74.c arm.o common.o -lm -o test_scale74)
-          qemu-arm -cpu cortex-a9 cpu73/test_scale74 > dist/validation/scale73.log
-          for v in 73 74 74 73 73 74 74 73 73 74 74 73; do
+          # Identical input. Include the v75 ACK comparison in measured costs.
+          cmp cpu75/test_scale74.c cpu74/test_scale74.c
+          (cd cpu74 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_scale74.c arm.o common.o -lm -o test_scale74)
+          qemu-arm -cpu cortex-a9 cpu74/test_scale74 > dist/validation/scale74.log
+          for v in 74 75 75 74 74 75 75 74 74 75 75 74; do
             qemu-arm -cpu cortex-a9 cpu$v/test_scale74 --bench > timed.log
             grep '^scale74 ' timed.log | sed "s/^/$v /" >> dist/validation/scale.log
           done
@@ -212,11 +215,11 @@ jobs:
             test "$(grep -c " scale74 $mode " dist/validation/scale.log)" = 12
             test "$(grep " scale74 $mode " dist/validation/scale.log | cut -d' ' -f6- | sort -u | wc -l)" = 1
           done
-          cp cpu74/*.log dist/validation/
+          cp cpu75/*.log dist/validation/
           cd dist
-          find SD source validation STRONGARM-74.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+          find SD source validation STRONGARM-75.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.74-ARM
+          name: RiscPC-v0.0.75-ARM
           path: dist/
           if-no-files-found: error

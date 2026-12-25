@@ -5,6 +5,7 @@
 #include "icebird.c"
 #undef main
 #include "rpc_stream.h"
+#undef NDEBUG
 #include <assert.h>
 
 int main(int argc, char **argv)
@@ -33,6 +34,7 @@ int main(int argc, char **argv)
     probe_running=idle;
     video_ctrl=0x20;
     display.bounds=15;
+    display.raw[0xe0]=0xe000146c; // Exercise the indexed desktop cadence during --idle.
     display.raw[0x84]=640; display.raw[0x94]=480;
     rpc_field_phase=frame_edges=frame_ticks=flyback=0;
     clocks[0]=(struct countdown){19999,15500,2,0};

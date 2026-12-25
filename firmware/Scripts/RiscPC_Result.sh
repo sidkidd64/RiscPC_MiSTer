@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.74. Read the current log without launching a core.
+# RiscPC v0.0.75. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -15,7 +15,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         label["host"]="Ausserhalb der CPU"
     }
     /^RiscPC v[0-9.]+[a-z]? .*RPCEmu / {
-        target74 = ($2=="v0.0.74")
+        target20 = ($2=="v0.0.74" || $2=="v0.0.75")
         ticks = tickets = peak = checks = 0
         model = $2 " " $5
         for (i=6; i<=NF; i++)
@@ -24,10 +24,24 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         ended = reached = reached16 = reached19 = reached20 = all_steps = all_ms = 0
         auto71 = ready = rma = rewatch = ""
         found = total = elapsed = 0
+        motion_ms = changes = repeats = spans = lead = span = 0
         stream = sessions = gaps = before = invalid = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
         profile = boot = ""
         samples = 0
+    }
+    /^Motion75 / && stream && NF==7 && $2~/^ms=[0-9]+$/ &&
+        $3~/^first=[0-9]+$/ && $4~/^changed=[0-9]+$/ && $5~/^repeat=[0-9]+$/ &&
+        $6~/^peak_ms=[0-9]+$/ && $7=="phase=play" {
+        motion_ms+=substr($2,4)
+        changes+=substr($4,9)
+        repeats+=substr($5,8)
+    }
+    /^Sound75 signal=1 / && stream && NF==5 && $3~/^lead_ms=[0-9]+$/ &&
+        $4~/^span_ms=[0-9]+$/ && $5~/^tail_ms=[0-9]+$/ {
+        lead+=substr($3,9)
+        span+=substr($4,9)
+        spans++
     }
     /^Scale74 / && NF==9 && $2~/^hz=(50|60)$/ && $3~/^full=[0-9]+$/ &&
         $4~/^partial=[0-9]+$/ && $5~/^skip=[0-9]+$/ && $7~/^avg_us=[0-9]+[.][0-9]+$/ &&
@@ -148,7 +162,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             if (steps+0 >= 20000*ms) reached20++
             if (found >= 3) {
                 mean = sprintf("%.3f MIPS", total / elapsed / 1000)
-                if (target74) goal = (total >= 20000*elapsed ? "20 MIPS erreicht" : "Unter 20 MIPS")
+                if (target20) goal = (total >= 20000*elapsed ? "20 MIPS erreicht" : "Unter 20 MIPS")
                 else goal = (total >= 15000*elapsed ? "15 MIPS erreicht" : "Unter 15 MIPS")
             }
         } else ended=1
@@ -174,6 +188,11 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
         if (invalid || stream) print "Stream-Messung unvollstaendig."
         else if (sessions) print "Stream-Phasen  " sessions "   PCM-Luecken  " gaps
+        if (sessions && !invalid && !stream && spans==sessions) {
+            printf "Vorlauf %.2f s  Tonspanne %.2f s\\n",lead/1000,span/1000
+            if (motion_ms>0)
+                printf "320x480/16 nach Tonstart  %.2f Bildaenderungen/s  %d Wiederholungen\\n",1000*changes/motion_ms,repeats
+        }
         if (tickets) {
             printf "320x480/16  %d Hz  Ausgabe %.2f ms  max %.2f ms\n",hz,ticks/tickets/1000,peak/1000
             print "PCM-Aufrufe bei Bildausgabe  " checks

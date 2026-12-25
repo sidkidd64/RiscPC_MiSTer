@@ -86,7 +86,7 @@ _Static_assert(J_UNIT % 4==0 && 4096%J_UNIT==0 && J_WORDS*4<=4096 &&
                J_PER_PAGE*J_PAGES<=65536 && RPC_GRANTS<=256, "A32 page layout");
 
 struct j_emit {
-    unsigned at, psr, nexit, apsr, forwarded;
+    unsigned at, psr, apsr, forwarded;
     unsigned pending, flags, dirty, owner[10];
     unsigned guards, guarded, targets, skips[J_MAX];
     unsigned control;     // AL MSR CPSR_c, direct handoff on mode change
@@ -103,7 +103,7 @@ struct j_emit {
     uint16_t check[(J_WORDS+15)/16];
     uint32_t code[J_WORDS], path[J_MAX];
     struct j_pixel { uint32_t site; unsigned source, resume; } pixels[J_MAX];
-    unsigned exits[3*J_MAX], guard[3*J_MAX], starts[J_MAX];
+    unsigned guard[3*J_MAX], starts[J_MAX];
 };
 static inline void je(struct j_emit *e, uint32_t op)
 {
@@ -114,10 +114,27 @@ static inline void j_patch(struct j_emit *e, unsigned at)
     // Bcc: delta in words relative to the pipelined PC. Intra-block only.
     e->code[at] |= (e->at-at-2) & 0x00ffffff;
 }
-static inline void j_leave(struct j_emit *e, unsigned cond)
+// A linked return has a known prefix in 1..24. Encode n-256 in
+// one MVN so the caller can debit the prefix and charge one speculative
+// hop in the same subtraction. A failed candidate removes the charge.
+// A taken conditional exits directly instead of branching to another
+// BX. Forward joins may replace this exact pair before publication.
+static inline void j_link_return(struct j_emit *e,unsigned n)
 {
-    e->exits[e->nexit++] = e->at;
-    je(e,(cond<<28)|0x0a000000);
+    je(e,0xe3e0c000 | (255-n)); // MVN r12,#(255-n)
+    je(e,0xe12fff1e);           // BX lr
+}
+
+// All bodies are entered by the single BLX in j_chain. A slow exit
+// returns directly to its cold continuation in the same ARM function.
+// LR is host-only and preserved even across the checked C wrappers.
+// The assembler assertion beside BLX checks this offset on every build.
+#define J_SLOW_DELTA 68
+#define J_TEXT_(n) #n
+#define J_TEXT(n) J_TEXT_(n)
+static inline void j_slow_return(struct j_emit *e)
+{
+    je(e,0xe24ef000 | J_SLOW_DELTA); // SUB pc,lr,#68 (A32)
 }
 // Group exits for each faulting instruction out of line. A successful
 // memory access needs no prefix marker, and r10 stays live over the body.
@@ -666,8 +683,7 @@ static int j_alu(struct j_emit *e,uint32_t opcode,unsigned n)
         if (cond!=14) {
             // Return on the taken path. A failed predicate leaves r8
             // and APSR untouched, so the fall-through can stay native.
-            je(e,0xe3a0c000 | (n+1));
-            j_leave(e,14);
+            j_link_return(e,n+1);
             j_patch(e,skip);
             je(e,0xe2844004);
         }
@@ -1122,8 +1138,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
                 e->targets|=1u<<to;
                 e->skips[n]=e->at;
             }
-            je(e,0xe3a0c000 | (n+1));
-            j_leave(e,14);
+            j_link_return(e,n+1);
         } else end=1;
         if (cond==14 && folded) return end;
     } else return -1;
@@ -1132,8 +1147,7 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         // predicate just like a conditional MOV pc,Rm. Keep loop exits
         // separate because their budget check changes host flags.
         if (end && group>=2 && group<=4) {
-            je(e,0xe3a0c000 | (n+1));
-            j_leave(e,14);
+            j_link_return(e,n+1);
             end=0;
         }
         j_patch(e,skip);
@@ -1277,13 +1291,13 @@ static unsigned j_pixel_retry(struct j_emit *e,unsigned prefix,unsigned pending)
 static void j_finish(struct j_emit *e,unsigned result)
 {
     j_commit(e,0);
-    // Only straight-line fall-through uses the decoder hint. Early
-    // branches land past this MOV and retain their normal link search.
-    // The first unsupported word is outside the block and may change.
-    // The decoder always fetches and validates the live opcode.
-    je(e,(result<256 ? 0xe3a0c000 : 0xe300c000) | result);
-    for (unsigned i=0;i<e->nexit;i++) j_patch(e,e->exits[i]);
-    je(e,0xe12fff1e); // BX lr, return to the dispatch loop
+    // Only straight-line fall-through uses the decoder hint. The first
+    // unsupported word remains outside the block and is fetched live.
+    if (result<128) j_link_return(e,result);
+    else {
+        je(e,(result<256 ? 0xe3a0c000 : 0xe300c000) | result);
+        j_slow_return(e);
+    }
     for (unsigned i=0;i<e->guards;) {
         unsigned prefix=e->guard[i]>>16;
         unsigned at=e->guard[i++]&65535;
@@ -1318,7 +1332,7 @@ static void j_finish(struct j_emit *e,unsigned result)
         else if (prefix && (e->control&(1u<<prefix)))
             je(e,0xe3a0c0c0 | prefix); // MOV r12,#192+prefix (planned AL tail)
         else je(e,0xe3a0c080 | prefix);
-        je(e,0xe12fff1e);         // BX lr
+        j_slow_return(e);
     }
 }
 
@@ -1330,7 +1344,6 @@ static void j_finish(struct j_emit *e,unsigned result)
 static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
 {
     memcpy(p,e,offsetof(struct j_emit,code)+e->at*sizeof(uint32_t));
-    memcpy(p->exits,e->exits,e->nexit*sizeof(unsigned));
     memcpy(p->guard,e->guard,e->guards*sizeof(unsigned));
     if (e->single_store || e->stm_store) memcpy(p->pixels,e->pixels,n*sizeof(*e->pixels));
     j_finish(p,1024|n);
@@ -1607,7 +1620,7 @@ unavailable:
 // live across a hit. r10 carries the descriptor, r11 the number of
 // links traversed and remaining budget (8 bits each). A body can
 // consume at most 200 guest instructions, including its in-block back edges.
-// r12 returns the retired prefix and the guard-exit flag. A stream body
+// r12 returns n-256 for a link or the full side-exit code. A stream body
 // may call wrappers for tracked stores or a checked plain-memory read.
 // The latter may fill a read slot and mark a page-table page. It never
 // changes guest mappings or the fetch grant. No MMIO or writes to the executing
@@ -1625,7 +1638,7 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
                offsetof(struct j_block,heat)==14,
                "A32 linked block layout");
 
-static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
+static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
     uint32_t *regs, const uint32_t *fetch, struct mapping *rw, unsigned tag,
     struct j_block *first, unsigned entry_budget, const uint32_t *pool,
     uintptr_t snapshot_bias, unsigned keymask, unsigned bias, struct j_block *cache)
@@ -1643,6 +1656,13 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "mov r12,r11,lsr #16\n"     // C-selected initial cell
         "uxth r11,r11\n"
         "b 1f\n"
+        // A non-link return lands here, bypassing the hot edge.
+        "6:\n"
+        "cmp r12,#128\n"
+        "beq 7f\n"                  // guard before the first instruction
+        "and r6,r12,#63\n"          // guard 128+n or known decoder tail 192+n
+        "sub r11,r11,r6\n"
+        "b 15f\n"
         "2:\n"
         // Cross-page edge. The fetch table starts 2048 bytes before
         // the read table. Load tag and base independently, so a valid
@@ -1663,27 +1683,22 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "1:\n"
         "add r8,r8,r12,lsl #6\n"
         "blx r8\n"
-        // Start the relative-hint load before the side-exit test. Even a
-        // rejected first instruction still has a live active descriptor.
+        ".if (. - 6b) != " J_TEXT(J_SLOW_DELTA) "\n"
+        ".error \"j_chain slow return offset changed\"\n"
+        ".endif\n"
         "ldrsh r6,[r10,#8]\n"
-        "cmp r12,#128\n"
-        "bhs 6f\n"
         // Relative hints use the active descriptor as base. The
         // actual PC and mode still have to match the full target key.
         "ldrd r8,r9,[sp,#64]\n"
         "sub r11,r11,r12\n"
         "sub r7,r4,r9\n"
-        // Save the exact rollback state before advancing r10. The next
-        // descriptor is already in its final register on a hit. Only a
-        // hint miss or a snapshot needs the old address again.
+        // The saved r11 includes the next hop, r12 is the negative
+        // link result. A failed candidate restores the retired PC's
+        // descriptor, removes that hop and reconstructs its prefix.
         "stm sp,{r10,r11,r12}\n"
         "add r10,r10,r6,lsl #4\n"
         "and r7,r7,r8\n"
         "ldmia r10,{r6,r8,r12,lr}\n"  // key, backing, link/cell, count/fetch/other
-        // Speculatively charge the edge. A rejected candidate restores
-        // the uncharged state from sp. Secondary and set hits join at 9
-        // without charging again. Keep the low byte unchanged.
-        "add r11,r11,#256\n"
         "cmp r6,r7\n"
         "bne 5f\n"
         "9:\n"
@@ -1773,7 +1788,6 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "27:\n"
         "ldr r11,[sp,#4]\n"
         "ldr r12,[sp,#48]\n"
-        "add r11,r11,#256\n"        // restore charged state after borrowing r11
         "b 4b\n"
         // Tiny bodies have one to three words. Keep both the budget
         // and selected cell in registers. Never read a word beyond
@@ -1864,7 +1878,8 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "bhs 22b\n"
         "23:\n"
         "ldmia sp,{r10,r11,r12}\n"
-        "orr r12,r12,#256\n"       // published count would exceed budget
+        "sub r11,r11,#256\n"
+        "add r12,r12,#512\n"       // n-256 -> n|256: published count exceeds budget
         "b 15f\n"
         // A matched, unpublished descriptor would just decrement heat in
         // the C loop and return to the decoder. Do it here. Let C compile
@@ -1878,15 +1893,13 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "sub r7,r7,#1\n"
         "strb r7,[r10,#14]\n"
         "ldmia sp,{r10,r11,r12}\n"
-        "orr r12,r12,#512\n"
+        "sub r11,r11,#256\n"
+        "add r12,r12,#768\n"       // n-256 -> n|512: cold target
         "b 15f\n"
         "8:\n"
         "ldmia sp,{r10,r11,r12}\n"
-        "b 15f\n"
-        "6:\n"
-        "beq 7f\n"                 // guard after a non-empty prefix
-        "and r6,r12,#63\n"          // guard 128+n or known decoder tail 192+n
-        "sub r11,r11,r6\n"
+        "sub r11,r11,#256\n"
+        "add r12,r12,#256\n"       // n-256 -> n
         "b 15f\n"
         "7:\n"
         // Prefix zero on the initial body has no predecessor. r10
@@ -1899,8 +1912,7 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
         "tst r8,#255\n"            // unchanged budget: no completed lap
         "ldreq r10,[sp]\n"
         "ldreq r12,[sp,#8]\n"
-        "addeq r11,r7,#256\n"
-        "orreq r12,r12,#128\n"
+        "addeq r12,r12,#384\n"     // completed link, n-256 -> n|128
         "15:\n"
         "str r4,[r0,#60]\n"
         "str r5,[r0,#64]\n"
@@ -1914,6 +1926,9 @@ static __attribute__((naked,noipa,used,section("rpc_links"))) uint64_t j_chain(
     );
 }
 
+#undef J_TEXT
+#undef J_TEXT_
+#undef J_SLOW_DELTA
 static __attribute__((noinline,cold)) struct j_block *j_replace(
         uint32_t key,uint32_t pc,unsigned h)
 {

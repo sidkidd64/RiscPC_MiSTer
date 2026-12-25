@@ -32,6 +32,14 @@ static inline void hdmi_fence(void);
 #include "rpc_audio.h"
 #include "rpc_stream.h"
 
+// Only acknowledged 320x480/16 guest frames, after RGB332 conversion and
+// pointer composition. First frames establish a reference, never a delta.
+struct hdmi_motion {
+    unsigned first, changed, repeat;
+    unsigned long long ms, peak_ms;
+};
+enum hdmi_delta { HDMI_OTHER, HDMI_FIRST, HDMI_REPEAT, HDMI_CHANGED };
+
 struct hdmi_port {
     volatile uint32_t *status, *slot[2], *vga[2], *rgb[2];
     volatile uint32_t *pcm;
@@ -49,6 +57,9 @@ struct hdmi_port {
     unsigned long long rgb_ticks, rgb_peak;
     unsigned scale_full, scale_partial, scale_skip;
     unsigned long long scale_pixels, scale_ticks, scale_peak;
+    struct hdmi_motion motion;
+    enum hdmi_delta delta;
+    unsigned long long motion_ack_ms, motion_since_ms;
     struct rpc_audio *audio;
     unsigned long long render_start;
     unsigned render_active, render_polls, scale_hz;
@@ -424,6 +435,26 @@ static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c,
     return bpp;
 }
 
+// Keep the pending classification and both timestamps across report
+// boundaries. A long pause remains visible even if it spans two intervals.
+static void hdmi_motion_ack(struct hdmi_port *p, unsigned long long now)
+{
+    struct hdmi_motion *s = &p->motion;
+    if (p->delta == HDMI_FIRST) {
+        ++s->first;
+        p->motion_since_ms = now;
+    } else {
+        unsigned long long held = now - p->motion_since_ms;
+        if (held > s->peak_ms) s->peak_ms = held;
+        s->ms += now - p->motion_ack_ms;
+        if (p->delta == HDMI_CHANGED) {
+            ++s->changed;
+            p->motion_since_ms = now;
+        } else ++s->repeat;
+    }
+    p->motion_ack_ms = now;
+}
+
 // Each DDR slot has a different history. Always publish the ticket, but
 // write only changed 256-byte blocks. No reads from uncached pixel memory.
 static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, unsigned words)
@@ -434,6 +465,12 @@ static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, u
                    RGB_SVGA_WORDS % 256 == 0, "Whole DDR blocks required");
     static uint32_t shadow[2][RGB_SVGA_WORDS];
     uint32_t *old = shadow[bank];
+    // The opposite slot holds the last ACK. The RGB332 output palette is
+    // fixed and injective, so comparing the indexed pixel plane is exact.
+    // The general raster fallback does not maintain per-page dirty bits.
+    const uint32_t *prev = shadow[bank ^ 1];
+    if (!p->direct && p->delta == HDMI_REPEAT && memcmp(prev,src,640*480))
+        p->delta = HDMI_CHANGED;
     volatile uint32_t *out = words == IB_WORDS ? p->slot[bank] :
                              words > SVGA_WORDS ? p->rgb[bank] : p->vga[bank];
     for (unsigned i = 0; i < words; i += BLOCK) {
@@ -444,6 +481,12 @@ static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, u
                 i += 256 - BLOCK;
                 continue;
             }
+            // A catch-up copy has only the destination bit. Both bits
+            // identify a freshly converted page, even when it happens to
+            // match the destination (A/B/A). Stop after one difference.
+            if (p->delta == HDMI_REPEAT && *dirty == 3 && i < 640*480/4 &&
+                memcmp(prev+i,src+i,1024))
+                p->delta = HDMI_CHANGED;
             *dirty &= ~(1u << bank);
         }
         if (p->size[bank] == words && !memcmp(old+i,src+i,BLOCK*4)) continue;
@@ -693,6 +736,7 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     }
     if (p->sent && p->sent != p->accepted) {
         if ((status & IB_MASK) == p->sent) {
+            if (p->delta != HDMI_OTHER) hdmi_motion_ack(p,now);
             p->accepted = p->sent;
             if (!p->acknowledgements++)
                 printf("FPGA ACK=%06x steps=%llu\n", p->sent,steps);
@@ -838,6 +882,11 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     if (!p->transport || hdmi_stop) return;
     unsigned ticket = hdmi_ticket(p->status[IB_HEADER],status);
     unsigned bank = ticket & 1;
+    if (p->scaled && p->width == 320 && p->height == 480 && p->bpp == 16 &&
+        p->transport == VGA_MODE) {
+        p->delta = p->delta != HDMI_OTHER && p->accepted &&
+                   (status & IB_MASK) == p->accepted ? HDMI_REPEAT : HDMI_FIRST;
+    } else p->delta = HDMI_OTHER;
     if (!(p->fresh & (1u << bank))) {
         unsigned words = p->transport == RGB_SVGA_MODE ? RGB_SVGA_WORDS :
                          p->transport == RGB_VGA_MODE ? RGB_VGA_WORDS :
@@ -885,10 +934,13 @@ static void rpc_cadence_start(uint64_t now)
         !rpc_batch.old_burst && !rpc_batch.no_native && (!opt || strcmp(opt,"1"));
     cadence.legacy=opt && !strcmp(opt,"3");
     cadence.idle_pcm=cadence.enabled && !cadence.legacy && (!opt || strcmp(opt,"5"));
+    const char *base=getenv("RISCPC_BASE74");
+    cadence.quiet75=cadence.idle_pcm && (!base || strcmp(base,"1"));
     cadence.remaining=cadence.skipped=cadence.io=0;
     cadence.last=now;
     printf("Host cadence slice=200 max_slices=%u idle_pcm=%u\n",
-           !cadence.enabled ? 1 : cadence.legacy ? 3 : 5,cadence.idle_pcm);
+           !cadence.enabled ? 1 : cadence.legacy ? 3 : cadence.quiet75 ? RPC_CADENCE_MAX : 5,
+           cadence.idle_pcm);
 }
 
 // In the last 90 ticks before PCM service the normal policy has no
@@ -911,11 +963,24 @@ static inline int rpc_idle_hold(const struct rpc_audio *a,uint64_t tick)
     return a->credit+12<limit;
 }
 
+// Only the two indexed desktop modes. RISC OS changes these registers
+// through clock barriers, so a mode switch interrupts an admitted group.
+static inline int rpc_quiet_screen75(void)
+{
+    if (!cadence.quiet75 || !(video_ctrl&0x20) || display.bounds!=15 ||
+        vidc_depth(display.raw[0xe0])!=8) return 0;
+    unsigned w=(display.raw[0x84]&0x3ffe)-(display.raw[0x83]&0x3ffe);
+    unsigned h=(display.raw[0x94]&0x1fff)-(display.raw[0x93]&0x1fff);
+    return (w==800 && h==600) || (w==640 && h==480);
+}
+
 static inline void rpc_cadence_audio(struct rpc_audio *a,uint64_t tick)
 {
     uint64_t age=tick-a->tick;
     if (age<250) {
-        if (age<160 || !rpc_idle_hold(a,tick)) return;
+        // Pay a short silent period before planning the next group.
+        // The twelve-frame guard still covers two 125 us periods.
+        if (age<96 || (age<160 && !rpc_quiet_screen75()) || !rpc_idle_hold(a,tick)) return;
         if (probe_running) ++cadence.stats.early_pcm;
     }
     rpc_audio_service(a,tick);
@@ -966,6 +1031,16 @@ static inline void rpc_cadence_next(uint64_t tick,uint64_t next_io,const struct 
     unsigned fast=dt<=40*n;
     uint64_t age=tick-pcm->tick, until_io=next_io-tick;
     if (fast && !cadence.legacy && !rpc_stream_active) {
+        // A fresh PCM service is mandatory for a seven-slice group.
+        // Six skipped boundaries of up to 40 ticks each still precede
+        // the normal 250 tick PCM poll. The idle guard also keeps the
+        // next RAM probe and capture beyond 500 ticks, even if a single
+        // slice is slow. Timers, flyback and link reserve all 7 slices.
+        if (!age && rpc_quiet_screen75() && rpc_idle_hold(pcm,tick) &&
+            rpc_cadence_room(until_io,48*RPC_CADENCE_MAX)) {
+            cadence.remaining=RPC_CADENCE_MAX-1;
+            return;
+        }
         // A quiet slice took at most 20 us on average. Budget 24 us
         // per slice for timers and the link. Audio is checked on the
         // final slice, so only skipped polls must precede its 125 us
@@ -988,17 +1063,19 @@ static void rpc_cadence_report(void)
 {
     const struct rpc_cadence_stats *s=&cadence.stats;
     unsigned omitted=0,slices=0;
-    for (unsigned i=0;i<5;i++) {
+    for (unsigned i=0;i<RPC_CADENCE_MAX;i++) {
         omitted+=i*s->groups[i];
         slices+=(i+1)*s->groups[i];
     }
     // Extra catch-up calls are debited here. Existing timer writes and
     // unrelated wall-clock queries are not host polling opportunities.
     if (slices) printf("CPU cadence single=%u double=%u triple=%u quad=%u quint=%u catchups=%u "
-                       "saved=%.1f%% slow=%u max_us=%llu grouped_max_us=%llu early_pcm=%u\n",
+                       "saved=%.1f%% slow=%u max_us=%llu grouped_max_us=%llu early_pcm=%u "
+                       "six=%u seven=%u\n",
         s->groups[0],s->groups[1],s->groups[2],s->groups[3],s->groups[4],s->catchups,
         100.0*(omitted-s->catchups)/slices,s->slow,
-        (unsigned long long)(s->peak/2),(unsigned long long)(s->group_peak/2),s->early_pcm);
+        (unsigned long long)(s->peak/2),(unsigned long long)(s->group_peak/2),s->early_pcm,
+        s->groups[5],s->groups[6]);
 }
 
 // One complete 30 s window per live 8bpp desktop geometry, independent of the test
@@ -1057,6 +1134,53 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
                            rpc_batch.translated,polls,events,w->phase,p->width};
 }
 
+// A stream can begin many seconds before the first nonzero PCM frame.
+// Split ACK intervals at the 1 ms host poll that observes this change.
+// Timestamps describe PCM submission, not the physical speaker or HDMI.
+struct rpc_scene75 {
+    uint64_t start, first, last, audible;
+    unsigned active, signal;
+};
+
+static void rpc_motion75_report(struct hdmi_port *p,const struct rpc_scene75 *scene)
+{
+    struct hdmi_motion *m=&p->motion;
+    if (!m->first && !m->changed && !m->repeat) return;
+    printf("Motion75 ms=%llu first=%u changed=%u repeat=%u peak_ms=%llu phase=%s\n",
+           m->ms,m->first,m->changed,m->repeat,m->peak_ms,
+           !scene->active ? "outside" : scene->signal ? "play" : "lead");
+    *m=(struct hdmi_motion){0};
+}
+
+static void rpc_scene75_update(struct hdmi_port *p,struct rpc_scene75 *scene,
+                               uint64_t now,uint64_t audible,unsigned active)
+{
+    if (active && !scene->active) {
+        rpc_motion75_report(p,scene);
+        scene->active=1;
+        scene->signal=0;
+        scene->start=now;
+        scene->first=scene->last=0;
+    }
+    if (scene->active && audible!=scene->audible) {
+        if (!scene->signal) {
+            rpc_motion75_report(p,scene);
+            scene->first=now;
+            scene->signal=1;
+        }
+        scene->last=now;
+    }
+    scene->audible=audible;
+    if (!active && scene->active) {
+        rpc_motion75_report(p,scene);
+        printf("Sound75 signal=%u lead_ms=%llu span_ms=%llu tail_ms=%llu\n",
+               scene->signal,(unsigned long long)(scene->signal ? scene->first-scene->start : 0),
+               (unsigned long long)(scene->last-scene->first),
+               (unsigned long long)(scene->signal ? now-scene->last : 0));
+        scene->active=0;
+    }
+}
+
 static int hdmi_run(int simulate, int chart)
 {
     struct hdmi_port port = {0};
@@ -1112,6 +1236,7 @@ static int hdmi_run(int simulate, int chart)
     }
     if (!simulate) port.seq = port.status[RPC_HEAD];
     struct rpc_window window = {0};
+    struct rpc_scene75 scene = {0};
     unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
@@ -1212,6 +1337,7 @@ static int hdmi_run(int simulate, int chart)
                 unsigned hz=sd0.initialized && (sd0.control&0x20) && pcm.serial ? pcm.hz : 0;
                 unsigned next=rpc_stream_detect(&stream,(uint32_t)now,wimp_poll+wimp_idle,
                                                 hz,pcm.captured,(uint32_t)pcm.audible);
+                rpc_scene75_update(&port,&scene,now,pcm.audible,next);
                 if (next!=rpc_stream_active) {
                     cadence.remaining=0;
                     rpc_stream_mode(next);
@@ -1257,6 +1383,7 @@ static int hdmi_run(int simulate, int chart)
         if (!simulate && now-then >= 2000) {
             double ms = (double)(now-then);
             rpc_audio_stats(&pcm);
+            rpc_motion75_report(&port,&scene);
             unsigned tickets = port.scale_full+port.scale_partial+port.scale_skip;
             if (tickets) {
                 printf("Scale74 hz=%u full=%u partial=%u skip=%u pixels=%llu "
@@ -1373,6 +1500,7 @@ static int hdmi_run(int simulate, int chart)
         probe_finish(hdmi_ms()-window.ms,wimp_poll+wimp_idle-window.polls,
                      port.keys+port.mouse-window.events,0);
     if (simulate) return 1;
+    rpc_motion75_report(&port,&scene);
     if (rpc_pcm_live && !port.detached && port.status[1] == IB_ID && hdmi_core()) {
         port.status[PCM_CONTROL] = 0;
         hdmi_fence();

@@ -237,12 +237,14 @@ static void rpc_sync(unsigned long long now)
 // Group only host polls between full arm_exec calls. The guest still
 // runs every instruction, including the 100-step device boundaries.
 // A skipped poll NEVER advances emulated time by an estimate.
+#define RPC_CADENCE75 1
+enum { RPC_CADENCE_MAX=7 };
 struct rpc_cadence_stats {
-    unsigned groups[5],catchups,slow,early_pcm;
+    unsigned groups[RPC_CADENCE_MAX],catchups,slow,early_pcm;
     uint64_t peak,group_peak;
 };
 static struct {
-    unsigned enabled,legacy,remaining,skipped,io,idle_pcm;
+    unsigned enabled,legacy,remaining,skipped,io,idle_pcm,quiet75;
     uint64_t last;
     struct rpc_cadence_stats stats;
 } cadence;
