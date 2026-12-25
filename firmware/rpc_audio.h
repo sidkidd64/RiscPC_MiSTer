@@ -123,6 +123,11 @@ static void rpc_audio_observe(struct rpc_audio *a)
     }
 }
 
+static inline unsigned rpc_audio_settle(const struct rpc_audio *a)
+{
+    return a->hold < 144 ? a->hold*10 : 1500;
+}
+
 static int rpc_audio_ready(struct rpc_audio *a, unsigned *due)
 {
     if (!a->remaining) {
@@ -160,8 +165,7 @@ static int rpc_audio_ready(struct rpc_audio *a, unsigned *due)
     // scaled down for very short transfers, within the 40 ms deadline.
     rpc_audio_observe(a);
     if (rpc_realtime) {
-        unsigned settle = a->hold < 144 ? a->hold*10 : 1500;
-        if (a->tick-a->stable < settle) {
+        if (a->tick-a->stable < rpc_audio_settle(a)) {
             if (a->tick-a->armed < 80000u) return 0;
             ++a->forced;
         }

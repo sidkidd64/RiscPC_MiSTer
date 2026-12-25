@@ -321,7 +321,13 @@ static int hdmi_vga(struct hdmi_port *p, uint32_t *out, struct cursor_view c)
 static void hdmi_audio_at(struct hdmi_port *p, unsigned long long tick)
 {
     struct rpc_audio *a = p->audio;
-    if (a->hold && tick-p->render_start >= 4000) a->stable = tick;
+    // A sub-2ms poll can cross the settle deadline before we know
+    // how long the entire render will take. Only honour stability
+    // already established on entry. Keep the 40ms limit in audio_ready.
+    if (a->hold && tick>p->render_start &&
+        (tick-p->render_start >= 4000 || a->stable >= p->render_start ||
+         p->render_start-a->stable < rpc_audio_settle(a)))
+        a->stable = tick;
     if (tick-a->tick < 250) return;
     rpc_audio_service(a,tick);
     ++p->render_polls;

@@ -40,6 +40,28 @@ int main(void)
     a.probed=1;
     hdmi_audio_at(&p,249);
     assert(!p.render_polls && !a.tick);
+    // A bank one millisecond short of its deadline must not appear
+    // settled just because a renderer poll ran before the 2 ms guard.
+    // Once settled before the pause, a timely snapshot remains legal.
+    for (unsigned ready=0;ready<2;++ready) {
+        struct rpc_audio test=a;
+        struct hdmi_port panel={.audio=&test,.render_start=18000};
+        test.tick=18000;
+        test.stable=ready ? 16500 : 18000;
+        test.probed=1;
+        test.credit=432;
+        test.remaining=512; // 10 ms hold, enough data to avoid an IRQ in this subtest
+        hdmi_audio_at(&panel,20000);
+        assert(test.captured==ready && test.written==48 && !test.gaps);
+        if (!ready) {
+            assert(test.stable==20000 && test.hold && test.credit==480);
+            hdmi_audio_at(&panel,21700);
+            assert(!test.captured && test.stable==21700);
+            rpc_audio_tick(&test,23200);
+            assert(test.captured==1 && !test.forced);
+        }
+        assert(!sd0.swaps);
+    }
     // 14 ms, longer than 440 source frames but each slice < 2 ms.
     for (unsigned i=1;i<=14;i++) hdmi_audio_at(&p,2000*i);
     assert(a.stable==28000 && a.captured==0 && a.hold==480 && !a.gaps);
