@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// One Linux CPU-time sampling pass, outside all scored windows. No guest
+// Linux CPU-time sampling outside scored desktop windows. No guest
 // memory reads, logging, locks, syscalls or allocation in the signal handler.
 // Single-threaded desktop child only. SIGPROF masks itself during delivery.
 #include <sys/time.h>
@@ -12,6 +12,7 @@ enum { P_GRANT, P_BODY, P_CHAIN, P_NATIVE, P_DECODE, P_BUILD, P_CPU, P_HOST,
        P_SCALAR, P_TRAP, P_MEMORY, P_MMIO, P_BOUNDARY, P_EXIT_PROBE,
        P_CLOCK, P_AUDIO, P_SYNC, P_LINK, P_VIDEO, P_COUNT };
 static unsigned probe_hits[P_COUNT], probe_phase=P_HOST;
+enum { PROBE_DESKTOP=1, PROBE_SCENE78=2 };
 static int probe_running;
 _Static_assert(__atomic_always_lock_free(sizeof(unsigned),0), "signal-safe counters");
 #define PROBE_READ(v) __atomic_load_n(&(v),__ATOMIC_RELAXED)
@@ -196,7 +197,7 @@ static void probe_sample(int sig,siginfo_t *info,void *context)
     unsigned group=probe_group(ip);
     unsigned hits=PROBE_READ(probe_hits[group]);
 #if defined(__arm__) && !defined(RPC_DISABLE_NATIVE)
-    if (group==P_SNAPSHOT)
+    if (group==P_SNAPSHOT && PROBE_READ(probe_running)==PROBE_DESKTOP)
         probe_target(hits,uc->uc_mcontext.arm_r3,uc->uc_mcontext.arm_r4,
                      uc->uc_mcontext.arm_r1);
 #endif
@@ -204,7 +205,7 @@ static void probe_sample(int sig,siginfo_t *info,void *context)
 }
 
 // Do not take over a timer, blocked signal or handler owned by another user.
-static int probe_begin(void)
+static int probe_start(int mode)
 {
     struct sigaction action={.sa_sigaction=probe_sample,.sa_flags=SA_SIGINFO|SA_RESTART}, old;
     struct itimerval timer;
@@ -217,6 +218,20 @@ static int probe_begin(void)
     if (sigaction(SIGPROF,&action,NULL)) return 0;
     for (unsigned i=0;i<P_COUNT;++i) PROBE_WRITE(probe_hits[i],0);
     PROBE_WRITE(probe_phase,P_HOST);
+    timer.it_value=timer.it_interval=(struct timeval){.tv_usec=3701};
+    if (setitimer(ITIMER_PROF,&timer,NULL)) {
+        sigaction(SIGPROF,&old,NULL);
+        return 0;
+    }
+    PROBE_WRITE(probe_running,mode);
+    return 1;
+}
+
+// Only the desktop pass enables CPU-side exit accounting and rewatch.
+// The optional scene pass uses the interrupted host PC and phase alone.
+static int probe_begin(void)
+{
+    if (!probe_start(PROBE_DESKTOP)) return 0;
     memset(&rpc_probe,0,sizeof rpc_probe);
     rpc_probe.kept_start=rpc_batch.watch_kept;
     rpc_probe.restore_start=rpc_batch.restore_guards;
@@ -228,12 +243,7 @@ static int probe_begin(void)
     rpc_probe.control_start=rpc_batch.direct_control;
     rpc_probe.partial_start=rpc_batch.partial;
     rpc_probe.partial_steps_start=rpc_batch.partial_steps;
-    timer.it_value=timer.it_interval=(struct timeval){.tv_usec=3701};
-    if (setitimer(ITIMER_PROF,&timer,NULL)) {
-        sigaction(SIGPROF,&old,NULL);
-        return 0;
-    }
-    probe_running=rpc_probe.active=1;
+    rpc_probe.active=1;
     return 1;
 }
 
@@ -263,17 +273,26 @@ static void probe_detail(const unsigned *hits,unsigned total,unsigned group,
     printf(" rest=%.1f%%\n",100.0*hits[group]/total);
 }
 
-// This child runs one desktop only. Ignore any final pending tick after
-// disarming. A missed timer or too few samples never aborts a guest.
-static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int complete)
+// Discard any final pending tick before returning SIGPROF to the default
+// disposition accepted by probe_start. Never rearm a failed timer.
+static int probe_stop(unsigned *count,unsigned *total)
 {
-    if (!probe_running) return;
     const struct itimerval off={0};
     int failed=setitimer(ITIMER_PROF,&off,NULL);
-    signal(SIGPROF,SIG_IGN);
-    rpc_probe.active=probe_running=0;
-    unsigned count[P_COUNT],total=0;
-    for (unsigned i=0;i<P_COUNT;++i) total+=(count[i]=PROBE_READ(probe_hits[i]));
+    if (signal(SIGPROF,SIG_IGN)==SIG_ERR) failed=1;
+    if (!failed && signal(SIGPROF,SIG_DFL)==SIG_ERR) failed=1;
+    PROBE_WRITE(probe_running,0);
+    *total=0;
+    for (unsigned i=0;i<P_COUNT;++i) *total+=(count[i]=PROBE_READ(probe_hits[i]));
+    return failed;
+}
+
+static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int complete)
+{
+    if (probe_running!=PROBE_DESKTOP) return;
+    unsigned count[P_COUNT],total;
+    int failed=probe_stop(count,&total);
+    rpc_probe.active=0;
     printf("CPU profile ms=%llu samples=%u polls=%u input=%u complete=%u quiet=%u\n",
            ms,total,polls,input,!!complete,complete && !polls && !input && total>=100 && !failed);
     if (failed || total<100) { puts("CPU profile insufficient samples"); return; }

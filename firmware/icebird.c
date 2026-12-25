@@ -38,6 +38,8 @@ static unsigned long long gap_reads;
 #include "rpc_cpu.h"
 const uint32_t *rpc_rom_base;
 uint32_t rpc_rom_bytes;
+#define RPC_LOOPS78 1
+uint32_t rpc_loops78, rpc_loads78, rpc_branches78;
 // Fixed for this process. Query only when compiling a block, never
 // while following a link. The control image retains the old chain too.
 int rpc_edges77(void)
@@ -310,11 +312,12 @@ static struct {
     unsigned long long words;
 } pitch_trace = { .low=2*MIB };
 #endif
-static void record_vram(uint32_t a, uint32_t value, unsigned width, uint32_t pc)
+// Fast stores have already resolved the aligned VRAM offset. Keep the
+// counters and coverage shared, while letting the compiler fold the masks
+// for the two constant widths without remapping a synthetic address.
+static inline __attribute__((always_inline))
+void record_vram_offset(unsigned off,uint32_t value,unsigned width,uint32_t pc)
 {
-    if (a - VRAM >= 16 * MIB) return;
-    unsigned off = (a - VRAM) & (2 * MIB - 1);
-    if (width == 4) off &= ~3u;
 #ifdef ICEBIRD_HDMI
     vram_dirty[off >> 10] = 1;
     if (pitch_trace.enabled) {
@@ -326,9 +329,20 @@ static void record_vram(uint32_t a, uint32_t value, unsigned width, uint32_t pc)
 #endif
     touched[off >> 3] |= ((1u << width) - 1) << (off & 7);
     ++vram_writes;
+#ifdef RPC_CHAIN77
     zero_stores += value == 0;
+#else
+    if (!value) ++zero_stores;
+#endif
     byte_stores += width == 1;
     last_store_pc = pc;
+}
+static void record_vram(uint32_t a, uint32_t value, unsigned width, uint32_t pc)
+{
+    if (a - VRAM >= 16 * MIB) return;
+    unsigned off = (a - VRAM) & (2 * MIB - 1);
+    if (width == 4) off &= ~3u;
+    record_vram_offset(off,value,width,pc);
 }
 static void track_vram(uint32_t a, uint32_t value, unsigned width)
 {
@@ -474,6 +488,7 @@ __attribute__((noipa,used))
 unsigned rpc_pixel_write(uint32_t *page,uint32_t va,uint32_t value,uint32_t site)
 {
     uintptr_t offset=(uintptr_t)page-(uintptr_t)video;
+#ifdef RPC_CHAIN77
     if (offset>=2*MIB || (offset&1023) ||
         table_used[(RPC_RAM_MAX+offset)>>10]) return 0;
     unsigned byte=site&1u;
@@ -483,6 +498,22 @@ unsigned rpc_pixel_write(uint32_t *page,uint32_t va,uint32_t value,uint32_t site
         ((uint8_t *)video)[off]=value;
     } else video[off>>2]=value;
     record_vram(VRAM+off,value,byte ? 1:4,site&~3u);
+#else
+    // The limit is a multiple of 1 KiB. Combine the two page checks:
+    // any misalignment becomes a high bit of the rotated index.
+    uintptr_t index=(offset>>10)|(offset<<(8*sizeof(offset)-10));
+    if (index>=(2*MIB>>10) || table_used[(RPC_RAM_MAX>>10)+index]) return 0;
+    if (site&1u) {
+        unsigned off=(unsigned)offset+(va&1023u);
+        value=(uint8_t)value;
+        ((uint8_t *)video)[off]=value;
+        record_vram_offset(off,value,1,site&~3u);
+    } else {
+        unsigned off=(unsigned)offset+(va&1020u);
+        video[off>>2]=value;
+        record_vram_offset(off,value,4,site&~3u);
+    }
+#endif
     ++rpc_batch.native_vram;
     return 1;
 }
@@ -3244,7 +3275,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.77 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.78 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3275,13 +3306,18 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.77 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.78 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76
     puts("JIT77 edges=0 chain=76");
 #else
     printf("JIT77 edges=%d chain=77\n",rpc_edges77());
+#endif
+#ifdef RPC_CHAIN77
+    puts("JIT78 tier=0");
+#else
+    puts("JIT78 tier=1");
 #endif
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no

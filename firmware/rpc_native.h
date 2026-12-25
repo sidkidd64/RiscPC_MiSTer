@@ -1350,6 +1350,8 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
     j_finish(p,1024|n);
 }
 
+#include "rpc_region78.h"
+
 static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
 {
@@ -1396,6 +1398,20 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         unsigned alu=group==1 || (!group && (opcode&0x90)!=0x90);
         // PC reads and 26-bit carry into status must observe every step.
         unsigned product=!group && (opcode&0x90)==0x90 && j_multiply(opcode);
+#ifndef RPC_CHAIN77
+        if (e.pending && e.dirty && offset<253 && !e.targets && n+1<J_MAX &&
+            !(block->other&J_TRACE) && (group==5 || (alu && RD==15))) {
+            unsigned start=e.at;
+            unsigned moved=j_branch78(&e,opcode,n,cursor);
+            if (moved) {
+                ++rpc_branches78;
+                e.starts[n]=start;
+                e.path[n++]=cursor;
+                if (moved==2) { cursor+=4; continue; }
+                goto follow78;
+            }
+        }
+#endif
         unsigned advance=0;
         if ((!alu && !product) || RD==15 || RN==15 || (!group && RM==15) ||
             (e.targets&(1u<<n)) || offset>=254) {
@@ -1494,6 +1510,9 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         if (result<0) { e.at=at; decode_tail=1; break; }
         ++n;
         if (!result) { cursor+=4; continue; }
+#ifndef RPC_CHAIN77
+follow78: ;
+#endif
         // Treat the observed value of Rm at compilation as a prediction,
         // never as authority. The register may have changed even in this
         // very prefix, so validate the retired R15 unconditionally. Limit
@@ -1578,6 +1597,9 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         e.code[at]=0xe28bb000 | d; // ADD r11,r11,#skipped
         e.code[at+1]=0xea000000 | ((e.starts[target]-at-3)&0xffffff);
     }
+#ifndef RPC_CHAIN77
+    if (!decode_tail) j_region78(&e,base,n);
+#endif
     const unsigned full=(e.at*4+J_UNIT-1)/J_UNIT;
     unsigned units=full, start[2]={0,0};
     for (unsigned k=0;k<2;k++) {
@@ -1917,9 +1939,14 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "bhs 2b\n"  // page mismatch, otherwise try a short form
 #endif
         "20:\n"
+#ifndef RPC_CHAIN77
+        "uxtb r7,r11\n"
+        "tst lr,#255\n"
+#else
         "uxtb r9,lr\n"
         "uxtb r7,r11\n"
         "cmp r9,#0\n"
+#endif
         "beq 21f\n"
         // Candidate r10 is a matched, published slot. A short body
         // still needs all grant, backing and snapshot checks. Keep

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.77. Read the current log without launching a core.
+# RiscPC v0.0.78. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -18,26 +18,38 @@ if [ -f "$log" ] && [ -r "$log" ]; then
     /^Affinity77 / {
         pending = ""
         if (NF==5 && $2~/^requested=(0|0,1)$/ && $3~/^effective=(0|1|0,1|unknown)$/ &&
-            $4~/^fallback=[01]$/ && $5~/^profile=(Pin|RMA|VGA|Control)77$/)
+            $4~/^fallback=[01]$/ && $5~/^profile=((Pin|RMA|VGA|Control)77|(Profile|RMA|VGA|Control)78)$/) {
             pending=substr($5,9) "  CPU " substr($3,11) ($4=="fallback=1" ? " (Fallback)" : "")
+            version="v0.0." substr($5,length($5)-1)
+        }
     }
     /^RiscPC v[0-9.]+[a-z]? .*RPCEmu / {
         target20 = ($2=="v0.0.74" || $2=="v0.0.75" || $2=="v0.0.76" || $2=="v0.0.77")
-        affinity = $2=="v0.0.77" ? pending : ""
+        target40 = ($2=="v0.0.78")
+        affinity = $2==version ? pending : ""
         pending = ""
         ticks = tickets = peak = checks = 0
         model = $2 " " $5
         for (i=6; i<=NF; i++)
             if ($i=="RAM" && $(i-1)=="MiB") model=model " " $(i-2) " MiB"
         line = mean = quiet = older = raster = ""
-        ended = reached = reached16 = reached19 = reached20 = all_steps = all_ms = 0
+        ended = reached = reached16 = reached19 = reached20 = reached40 = all_steps = all_ms = 0
         auto71 = ready = rma = rewatch = ""
         found = total = elapsed = 0
         motion_ms = changes = repeats = spans = lead = span = 0
         stream = sessions = gaps = before = invalid = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
-        profile = boot = transport = ""
+        profile = boot = transport = scene = ""
+        if (affinity ~ /^Profile78 /) scene="Demo-Profil ausstehend oder nicht verfuegbar."
         samples = 0
+    }
+    /^Scene78 profile / && target40 {
+        scene="Demo-Profil unvollstaendig."
+        if (NF==7 && $3~/^ms=[0-9]+$/ && substr($3,4)+0>=20000 &&
+            $4~/^samples=[0-9]+$/ && substr($4,9)+0>=100 && $5=="complete=1" &&
+            $6=="usable=1" && $7~/^gaps=[0-9]+$/)
+            scene=sprintf("Demo-Profil ab Tonstart  %.2f s  %d Stichproben",
+                          substr($3,4)/1000,substr($4,9))
     }
     /^HDMI VIDC20 320x480 16bpp / || /^Live .* screen=320x480\/16 / {
         if ($0 ~ / output=vidc16(-640x480)?( |$)/) transport="VIDC20 im FPGA"
@@ -173,9 +185,11 @@ if [ -f "$log" ] && [ -r "$log" ]; then
             if (steps+0 >= 16000*ms) reached16++
             if (steps+0 >= 19000*ms) reached19++
             if (steps+0 >= 20000*ms) reached20++
+            if (steps+0 >= 40000*ms) reached40++
             if (found >= 3) {
                 mean = sprintf("%.3f MIPS", total / elapsed / 1000)
-                if (target20) goal = (total >= 20000*elapsed ? "20 MIPS erreicht" : "Unter 20 MIPS")
+                if (target40) goal = (total >= 40000*elapsed ? "40 MIPS im Dreiermittel" : "Unter 40 MIPS im Dreiermittel")
+                else if (target20) goal = (total >= 20000*elapsed ? "20 MIPS erreicht" : "Unter 20 MIPS")
                 else goal = (total >= 15000*elapsed ? "15 MIPS erreicht" : "Unter 15 MIPS")
             }
         } else ended=1
@@ -189,15 +203,21 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (mean) {
             print "3 ruhige Fenster im Mittel " mean
             print "Desktop-Ziel  " goal
-            print "Fenster ab 15 MIPS  " reached " von " found
-            print "Fenster ab 16 MIPS  " reached16 " von " found
-            print "Fenster ab 19 MIPS  " reached19 " von " found
+            if (!target40) {
+                print "Fenster ab 15 MIPS  " reached " von " found
+                print "Fenster ab 16 MIPS  " reached16 " von " found
+                print "Fenster ab 19 MIPS  " reached19 " von " found
+            }
             print "Fenster ab 20 MIPS  " reached20 " von " found
+            if (target40) print "Fenster ab 40 MIPS  " reached40 " von " found
             printf "Gesamt %.0f s  %.3f MIPS\n", all_ms/1000, all_steps/all_ms/1000
             if (found>=10) {
-                print "15 MIPS in allen Fenstern  " (reached==found ? "Ja" : "Nein")
-                print "16 MIPS in allen Fenstern  " (reached16==found ? "Ja" : "Nein")
+                if (!target40) {
+                    print "15 MIPS in allen Fenstern  " (reached==found ? "Ja" : "Nein")
+                    print "16 MIPS in allen Fenstern  " (reached16==found ? "Ja" : "Nein")
+                }
                 print "20 MIPS in allen Fenstern  " (reached20==found ? "Ja" : "Nein")
+                if (target40) print "40 MIPS in allen Fenstern  " (reached40==found ? "Ja" : "Nein")
             } else print "Dauertest ab 10 Fenstern"
         } else print "Noch keine 3 ruhigen Fenster in Folge."
         if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
@@ -217,6 +237,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (ready) print ready
         if (rma) print rma
         if (profile) print profile
+        if (scene) print scene
         if (line) {print "Letztes volles 30s-Fenster"; print line}
         else print "Noch keine 30s-Messung."
         if (quiet) {

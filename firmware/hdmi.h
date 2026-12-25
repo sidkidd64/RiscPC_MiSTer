@@ -1137,7 +1137,7 @@ static inline void rpc_cadence_audio(struct rpc_audio *a,uint64_t tick)
         // Pay a short silent period before planning the next group.
         // The twelve-frame guard still covers two 125 us periods.
         if (age<96 || (age<160 && !rpc_quiet_screen75()) || !rpc_idle_hold(a,tick)) return;
-        if (probe_running) ++cadence.stats.early_pcm;
+        if (probe_running==PROBE_DESKTOP) ++cadence.stats.early_pcm;
     }
     rpc_audio_service(a,tick);
 }
@@ -1175,7 +1175,7 @@ static inline void rpc_cadence_next(uint64_t tick,uint64_t next_io,const struct 
     uint64_t dt=tick-cadence.last;
     cadence.last=tick;
     cadence.remaining=cadence.skipped=cadence.io=0;
-    if (probe_running) {
+    if (probe_running==PROBE_DESKTOP) {
         struct rpc_cadence_stats *s=&cadence.stats;
         ++s->groups[n-1];
         if (dt>s->peak) s->peak=dt;
@@ -1234,6 +1234,27 @@ static void rpc_cadence_report(void)
         s->groups[5],s->groups[6]);
 }
 
+// Cumulative totals at desktop windows and stream boundaries. Limit new
+// messages inside a stream to one per ten ordinary reporting intervals.
+static int rpc_jit78_report(unsigned periodic)
+{
+#ifdef RPC_LOOPS78
+    static unsigned interval, loops, loads, branches;
+    if (periodic && ++interval<10) return 0;
+    interval=0;
+    if (!(rpc_loops78|rpc_loads78|rpc_branches78) ||
+        (loops==rpc_loops78 && loads==rpc_loads78 && branches==rpc_branches78)) return 0;
+    loops=rpc_loops78;
+    loads=rpc_loads78;
+    branches=rpc_branches78;
+    printf("JIT78 loops=%u loads=%u branches=%u\n",loops,loads,branches);
+    return 1;
+#else
+    (void)periodic;
+    return 0;
+#endif
+}
+
 // One complete 30 s window per live 8bpp desktop geometry, independent of the test
 // program, boot phase, reporting interval and any brief mode transitions.
 // A matching video mode alone cannot identify the foreground application.
@@ -1248,7 +1269,7 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
         !((p->width==640 && p->height==480) ||
           (p->width==800 && p->height==600 && p->transport==SVGA_MODE)) ||
         (w->ms && p->width!=w->width) || p->bpp!=8 || !p->acknowledgements) {
-        if (probe_running) {
+        if (probe_running==PROBE_DESKTOP) {
             probe_finish(now-w->ms,wimp_poll+wimp_idle-w->polls,p->keys+p->mouse-w->events,0);
             w->phase=2;
         }
@@ -1286,6 +1307,7 @@ static void rpc_measure(struct rpc_window *w,const struct hdmi_port *p,
                1000.0*(p->acknowledgements-w->ack)/elapsed,
                polls-w->polls,events-w->events,p->width,p->height);
     else if (w->ms) puts("Desktop series ended gap");
+    if (w->phase==2 && w->ms) rpc_jit78_report(0);
     *w=(struct rpc_window){now,steps,p->acknowledgements,
                            rpc_batch.translated,polls,events,w->phase,p->width};
 }
@@ -1334,6 +1356,59 @@ static void rpc_scene75_update(struct hdmi_port *p,struct rpc_scene75 *scene,
                (unsigned long long)(scene->last-scene->first),
                (unsigned long long)(scene->signal ? now-scene->last : 0));
         scene->active=0;
+    }
+}
+
+// Profile78 only. One diagnostic interval per launch, aligned with the
+// first nonzero PCM submission in a 320x480/16 VIDC20 stream. Do not mix
+// a later mode, stream or desktop into an interrupted sample.
+enum { SCENE78_OFF, SCENE78_ARMED, SCENE78_SAMPLING };
+struct rpc_scene78 {
+    unsigned state, gaps;
+    uint64_t start, ack;
+};
+
+static int rpc_scene78_requested(void)
+{
+    const char *opt=getenv("RISCPC_PROFILE78");
+    return opt && !strcmp(opt,"1");
+}
+
+static void rpc_scene78_finish(struct rpc_scene78 *sample,const struct hdmi_port *p,
+                               uint64_t now,unsigned gaps,unsigned complete)
+{
+    unsigned count[P_COUNT],summary[P_BASE_COUNT],total;
+    int failed=probe_stop(count,&total);
+    sample->state=SCENE78_OFF;
+    unsigned usable=complete && !failed && total>=100 && p->acknowledgements!=sample->ack;
+    printf("Scene78 profile ms=%llu samples=%u complete=%u usable=%u gaps=%u\n",
+           (unsigned long long)(now-sample->start),total,complete,usable,gaps-sample->gaps);
+    if (!usable) return;
+    probe_totals(count,summary);
+    printf("Scene78 samples");
+    for (unsigned i=0;i<P_BASE_COUNT;++i) printf(" %s=%u",probe_names[i],summary[i]);
+    printf("\nScene78 host");
+    for (unsigned i=P_CLOCK;i<P_COUNT;++i) printf(" %s=%u",probe_names[i],count[i]);
+    printf(" rest=%u\n",count[P_HOST]);
+}
+
+static void rpc_scene78_update(struct rpc_scene78 *sample,const struct hdmi_port *p,
+                               const struct rpc_scene75 *scene,uint64_t now,unsigned gaps)
+{
+    unsigned valid=rpc_stream_active && scene->active && scene->signal &&
+                   !hdmi_stop && !p->detached && p->width==320 && p->height==480 &&
+                   p->bpp==16 && p->transport==VIDC16_MODE;
+    if (sample->state==SCENE78_SAMPLING) {
+        if (!valid || now-sample->start>=20000)
+            rpc_scene78_finish(sample,p,now,gaps,valid);
+    } else if (sample->state==SCENE78_ARMED && valid && scene->first==now) {
+        if (!probe_start(PROBE_SCENE78)) {
+            sample->state=SCENE78_OFF;
+            puts("Scene78 timer unavailable");
+            return;
+        }
+        *sample=(struct rpc_scene78){SCENE78_SAMPLING,gaps,now,p->acknowledgements};
+        puts("Scene78 sampling started");
     }
 }
 
@@ -1396,6 +1471,8 @@ static int hdmi_run(int simulate, int chart)
     if (!simulate) port.seq = port.status[RPC_HEAD];
     struct rpc_window window = {0};
     struct rpc_scene75 scene = {0};
+    struct rpc_scene78 sample = {.state=auto_stream && rpc_scene78_requested()
+                                        ? SCENE78_ARMED : SCENE78_OFF};
     unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
@@ -1503,6 +1580,7 @@ static int hdmi_run(int simulate, int chart)
                     rpc_rma_sample(next ? "stream_on":"stream_off",1);
                     printf("CPU stream active=%u hz=%u ms=%llu gaps=%u steps=%llu\n",
                            next,hz,now,pcm.gaps,steps);
+                    rpc_jit78_report(0);
                 }
             }
         }
@@ -1510,6 +1588,7 @@ static int hdmi_run(int simulate, int chart)
         hdmi_update(&port,now);
         probe_mark(P_HOST);
         if (!simulate) rpc_measure(&window,&port,now);
+        if (sample.state) rpc_scene78_update(&sample,&port,&scene,now,pcm.gaps);
         if (simulate == 2 && steps == 5000000) {
             uint32_t *last = buffers[port.accepted&1];
             unsigned sum = 1;
@@ -1562,6 +1641,7 @@ static int hdmi_run(int simulate, int chart)
                        rpc_batch.links-prior_links,
                        rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet,
                        rpc_batch.watches-watched0,rpc_batch.unwatch-revoked0,rpc_batch.masked-masked0);
+            if (rpc_stream_active) rpc_jit78_report(1);
             if (rpc_batch.blocks) {
                 if (rpc_stream_active || rpc_batch.native_stm!=native_stm0 ||
                     rpc_stream_empty[0] || rpc_stream_empty[1] ||
@@ -1656,10 +1736,13 @@ static int hdmi_run(int simulate, int chart)
             then = now;
         }
     }
-    if (probe_running)
+    if (probe_running==PROBE_SCENE78)
+        rpc_scene78_finish(&sample,&port,hdmi_ms(),pcm.gaps,0);
+    if (probe_running==PROBE_DESKTOP)
         probe_finish(hdmi_ms()-window.ms,wimp_poll+wimp_idle-window.polls,
                      port.keys+port.mouse-window.events,0);
     if (simulate) return 1;
+    rpc_jit78_report(0);
     rpc_motion75_report(&port,&scene);
     if (rpc_pcm_live && !port.detached && port.status[1] == IB_ID && hdmi_core()) {
         port.status[PCM_CONTROL] = 0;
