@@ -45,6 +45,11 @@ struct hdmi_motion {
 };
 enum hdmi_delta { HDMI_OTHER, HDMI_FIRST, HDMI_REPEAT, HDMI_CHANGED };
 
+struct rpc_irq77 {
+    unsigned sync, timer0, timer1, flyback, raised;
+    unsigned long long max_gap;
+};
+
 struct hdmi_port {
     volatile uint32_t *status, *slot[2], *vga[2], *rgb[2];
     volatile uint32_t *pcm;
@@ -68,6 +73,8 @@ struct hdmi_port {
     struct rpc_audio *audio;
     unsigned long long render_start;
     unsigned render_active, render_polls, scale_hz;
+    unsigned irq77_enabled;
+    struct rpc_irq77 irq77;
     uint32_t palette[256];
     struct vidc_lut lut;
     struct vidc_pair_lut pairs;
@@ -371,6 +378,47 @@ static void hdmi_audio_begin(struct hdmi_port *p)
         p->render_start = rpc_now();
         hdmi_audio_at(p,p->render_start);
     }
+}
+
+static int rpc_irq77_enabled(void)
+{
+    const char *base=getenv("RISCPC_BASE77"), *opt=getenv("RISCPC_IRQ77");
+    return rpc_profile->cpu==CPUModel_SA110 && !rpc_batch.reference &&
+           !rpc_batch.old_burst && !rpc_batch.no_native &&
+           (!base || strcmp(base,"1")) && (!opt || strcmp(opt,"0"));
+}
+
+// No guest instructions run during presentation. Settle the two timers
+// and the field clock to the final Scale74 sample before handing control
+// back to arm_exec. PCM has its own clock and has already been serviced.
+// The next regular rpc_sync pays only the time since this sample.
+static void rpc_irq77_settle(struct hdmi_port *p,unsigned long long tick)
+{
+    if (!p->irq77_enabled || !rpc_realtime || hdmi_stop || p->detached ||
+        tick<=rpc_last_tick) return;
+    unsigned long long gap=tick-rpc_last_tick;
+    unsigned t0=clocks[0].expiries, t1=clocks[1].expiries, fb=frame_edges;
+    unsigned event=arm.event;
+    rpc_sync(tick);
+
+    // Count elapsed edges even if masked or coalesced. "raised" counts
+    // low-to-high transitions on the IRQ input, not guest IRQ entries.
+    struct rpc_irq77 *s=&p->irq77;
+    ++s->sync;
+    s->timer0+=clocks[0].expiries-t0;
+    s->timer1+=clocks[1].expiries-t1;
+    s->flyback+=frame_edges-fb;
+    s->raised+=arm.event & ~event & 1u;
+    if (gap>s->max_gap) s->max_gap=gap;
+}
+
+static void rpc_irq77_report(struct hdmi_port *p)
+{
+    struct rpc_irq77 *s=&p->irq77;
+    if (!s->sync) return;
+    printf("IRQ77 sync=%u timer0=%u timer1=%u flyback=%u raised=%u max_gap_us=%llu\n",
+           s->sync,s->timer0,s->timer1,s->flyback,s->raised,s->max_gap/2);
+    *s=(struct rpc_irq77){0};
 }
 
 // Command 0x56. Send the original 320x480 pixels in the same space as
@@ -1014,7 +1062,9 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     }
     if (p->scaled && p->width == 320 && p->height == 480 && p->bpp == 16) {
         p->scale_hz = rpc_flyback_hz();
-        unsigned long long elapsed = rpc_now()-started;
+        unsigned long long finished = rpc_now();
+        unsigned long long elapsed = finished-started;
+        rpc_irq77_settle(p,finished);
         if (converted == 320*480) ++p->scale_full;
         else if (converted) ++p->scale_partial;
         else ++p->scale_skip;
@@ -1335,7 +1385,10 @@ static int hdmi_run(int simulate, int chart)
         else {
             rpc_pcm_live = 1;
             rpc_audio_start(&pcm,port.pcm,port.status,rpc_now());
-            if (!chart) port.audio = &pcm;
+            if (!chart) {
+                port.audio = &pcm;
+                port.irq77_enabled = rpc_irq77_enabled();
+            }
             if (chart == 2) rpc_realtime = 1;
             puts("SD0 bank snapshot -> MiSTer 48000 Hz. OSD Sound controls mute.");
         }
@@ -1499,6 +1552,7 @@ static int hdmi_run(int simulate, int chart)
                        port.scale_peak/2,port.render_polls);
                 port.scale_full = port.scale_partial = port.scale_skip = port.render_polls = 0;
                 port.scale_pixels = port.scale_ticks = port.scale_peak = 0;
+                rpc_irq77_report(&port);
             }
             rpc_memory_interval(port.width,port.height,port.bpp);
             if (rpc_batch.blocks)

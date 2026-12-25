@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <stddef.h>
+extern int rpc_edges77(void);
 
 // Hot tags are separate from the opcode snapshots. A whole four-way
 // set fits in 64 bytes on ARM. Successors are replaceable hints only.
@@ -1363,7 +1364,7 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     e.psr=cpsr==15 ? 4 : 5;
     const uint32_t *base=src-((pc>>2)&255);
     unsigned rom=rpc_rom_base && (uintptr_t)src-(uintptr_t)rpc_rom_base<rpc_rom_bytes;
-    unsigned trace=0, n=0, decode_tail=0;
+    unsigned trace=0, n=0, decode_tail=0, predicted=0;
     uint32_t cursor=pc, link=0;
     // At most 64 words per operation (including a 16-register transfer).
     // Stay entirely within the current subpage or return to the decoder.
@@ -1493,16 +1494,60 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         if (result<0) { e.at=at; decode_tail=1; break; }
         ++n;
         if (!result) { cursor+=4; continue; }
-        // An unconditional B or BL can include its successor directly.
-        // No new mapping, privilege or code-page check is needed inside
-        // this grant. Do not follow a cycle, a revoked trace or a target
-        // that might mutate while the block is live.
-        if ((opcode>>25)!=0x75 || n>=J_MAX || (block->other&J_TRACE)) break;
-        cursor+=8+((int32_t)(opcode<<8)>>6);
+        // Treat the observed value of Rm at compilation as a prediction,
+        // never as authority. The register may have changed even in this
+        // very prefix, so validate the retired R15 unconditionally. Limit
+        // speculative expansion to one edge plus a possible loop closure.
+        unsigned indirect=(opcode&0xfffffff0)==0xe1a0f000 && RM!=15;
+        // Keep grant-end pipeline carries and code first seen under a
+        // pending interrupt on the ordinary, fully linked path.
+        if (indirect && (offset>=254 || arm.event || !rpc_edges77())) break;
+        if (!indirect && (opcode>>25)!=0x75) break;
+        if (n>=J_MAX || (block->other&J_TRACE)) break;
+        cursor=indirect ? arm.reg[RM]&arm.r15_mask : cursor+8+((int32_t)(opcode<<8)>>6);
         if ((pc^cursor)>=1024) break;
         unsigned i=0;
         while (i<n && e.path[i]!=cursor) ++i;
-        if (i<n) break;
+        if (indirect) {
+            unsigned off=((cursor>>2)&255)+2;
+            // Admit straight self loops on previously validated linear
+            // bodies (including snapshots). No new word can be reached.
+            // New targets are strictly limited to read-only ROM.
+            unsigned loop=cursor==pc && (predicted || (!trace && !e.targets && !e.guards));
+            if (off>255 || (!loop && (!rom || predicted || i<n))) break;
+            if (!loop) {
+                // Amortize the guard only on short, straight return paths.
+                // Keep branch-heavy targets on their trained dispatch links.
+                unsigned k=off-2, end=k+(J_MAX-n);
+                for (; k<256 && k<end; ++k) {
+                    unsigned word=base[k];
+                    if ((word&0xfffffff0)==0xe1a0f000 && (word&15)!=15) break;
+                    if ((word>>28)!=14 || ((word>>25)&7)>=4 ||
+                        ((word>>12)&15)==15) { k=256; break; }
+                }
+                if (k>=256 || k>=end) break;
+            }
+            // r3 = page | permission (two bits). EOR then discard
+            // both low bits and, in 26-bit mode, the embedded PSR.
+            // Compare all remaining bits, including the virtual page.
+            je(&e,0xe0248003);  // EOR r8,r4,r3
+            je(&e,e.psr==4 ? 0xe7f78158 : 0xe1a08128); // UBFX #2,#24 or LSR #2
+            je(&e,0xe3580000|off); // CMP r8,#pipelined_word
+            if (loop) {
+                unsigned reject=e.at;
+                je(&e,0x1a000000);  // BNE normal exit
+                je(&e,0xe6efc07b);  // UXTB r12,r11
+                je(&e,0xe35c0000 | (2*n));
+                je(&e,0x224bb000 | n);
+                je(&e,0x2a000000 | ((0u-e.at-2)&0xffffff)); // BHS body
+                j_patch(&e,reject);
+                break;
+            }
+            je(&e,0x13e0c000 | (255-n)); // MVNNE r12,#(255-n)
+            je(&e,0x112fff1e);           // BXNE lr
+            e.apsr=e.forwarded=link=0;
+            predicted=1;
+        } else if (i<n) break;
         if (!trace && !rom) {
             block->trusted=NULL;
             rpc_watch_code(j_watch+slot,base,&block->trusted);
@@ -1711,6 +1756,7 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         // shift into RSB. A trusted self-link uses the same backing
         // check as any other edge. Snapshot reuse is handled at 18.
         "rsb r7,r11,lr,lsl #24\n"
+#ifdef RPC_CHAIN76
         "rsbs r7,r7,r11,lsl #24\n"
         "blo 20f\n"
         "22:\n"
@@ -1724,6 +1770,20 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "bne 2b\n"
         "cmp r8,r1\n"
         "beq 4b\n"
+#else
+        // BFI uses only the matched key and the current grant. Label
+        // 20 preserves the result. RSBS cannot set Z because s is
+        // nonzero and below 2^16. Failure leaves C=0,Z=0. On success
+        // (also on the short-form BHS to 22), unshifted TEQ tests the
+        // complete tag while preserving C=1 for the cross-page path.
+        "bfi r6,r3,#0,#10\n"
+        "rsbs r7,r7,r11,lsl #24\n"
+        "22:\n"
+        "teqhs r3,r6\n"
+        "bne 19f\n"
+        "cmp r8,r1\n"
+        "beq 4b\n"
+#endif
         "18:\n"
         ".global rpc_snapshot_begin\n"
         "rpc_snapshot_begin:\n"
@@ -1852,6 +1912,10 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "strd r6,r7,[r9,#8]\n"
         "ldmia r10,{r6,r8,r12,lr}\n"
         "b 9b\n"
+#ifndef RPC_CHAIN76
+        "19:\n"
+        "bhs 2b\n"  // page mismatch, otherwise try a short form
+#endif
         "20:\n"
         "uxtb r9,lr\n"
         "uxtb r7,r11\n"

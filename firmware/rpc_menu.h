@@ -18,10 +18,17 @@
 
 #define RPC_MENU_DIR "/media/fat/games/RiscPC/"
 #define RPC_MENU_RBF "/media/fat/_Computer/RiscPC.rbf"
+#define RPC_MENU_TEST77 RPC_MENU_DIR "Compare77/RiscPC.rbf"
 #define RPC_MENU_TEST76 RPC_MENU_DIR "Compare76/RiscPC.rbf"
 #define RPC_MENU_TEST75 RPC_MENU_DIR "Compare75/RiscPC.rbf"
 #define RPC_MENU_TEST74 RPC_MENU_DIR "Compare74/RiscPC.rbf"
 #define RPC_MENU_TEST73 RPC_MENU_DIR "Compare73/RiscPC.rbf"
+
+static int rpc_test_core77(void)
+{
+    const char *opt=getenv("RISCPC_TEST77");
+    return opt && !strcmp(opt,"1");
+}
 
 static int rpc_test_core76(void)
 {
@@ -52,6 +59,12 @@ static int rpc_test_core73(void)
 #define RPC_MENU_BENCH RPC_MENU_DIR "Benchmark.log"
 
 #define RPC_MENU_CTL "/tmp/riscpc48-menu.fifo"
+
+static unsigned rpc_log_kib(void)
+{
+    return (rpc_test_core77() || rpc_test_core76() || rpc_test_core75() ||
+            rpc_test_core74()) ? 960u : 512u;
+}
 
 static int rpc_open_log(const char *path, int rotate)
 {
@@ -84,7 +97,7 @@ static int rpc_session_copy(int logfd, const char *path)
     char data[4096];
     off_t pos = 0;
     int ok = 0;
-    while (pos < ((rpc_test_core76() || rpc_test_core75() || rpc_test_core74()) ? 961 : 513)*1024) {
+    while (pos < (rpc_log_kib()+1)*1024) {
         ssize_t got = pread(logfd,data,sizeof data,pos);
         if (got < 0 && errno == EINTR) continue;
         if (got < 0) break;
@@ -105,6 +118,50 @@ finish:
     return -1;
 }
 
+#if defined(__arm__) && defined(SYS_sched_setaffinity)
+// Only the freshly forked emulator changes its own mask. Main's scripts
+// can inherit CPU1 alone. Pin77 tests CPU0, leaving CPU1 available to
+// Main, while the other launches retain the two-core scheduling policy.
+static unsigned rpc_read_mask77(void)
+{
+#ifdef SYS_sched_getaffinity
+    // The syscall requires a buffer large enough for the kernel's CPU
+    // configuration, even if only two cores are physically present.
+    unsigned long actual[32]={0};
+    if (syscall(SYS_sched_getaffinity,0,sizeof actual,actual)<=0) return 0;
+    for (unsigned i=1;i<32;++i) if (actual[i]) return 0;
+    if (actual[0]<=3) return (unsigned)actual[0];
+#endif
+    return 0;
+}
+
+static void rpc_guest_affinity77(int bench)
+{
+    int test=!bench && rpc_test_core77();
+    const char *trace=test ? getenv("RISCPC_TRACE_NAME") : NULL;
+    const char *pin=test ? getenv("RISCPC_PIN77") : NULL;
+    const char *profile=!trace ? "unknown" :
+                        !strcmp(trace,"Pin77") ? "Pin77" :
+                        !strcmp(trace,"Control77") ? "Control77" :
+                        !strcmp(trace,"VGA77") ? "VGA77" :
+                        !strcmp(trace,"RMA77") ? "RMA77" : "unknown";
+    unsigned long mask=pin && !strcmp(pin,"1") && !strcmp(profile,"Pin77") ? 1 : 3;
+    const unsigned requested=mask;
+    int failed=syscall(SYS_sched_setaffinity,0,sizeof mask,&mask)!=0;
+    if (!test) return;
+    unsigned actual=rpc_read_mask77();
+    int fallback=failed || actual!=requested;
+    if (fallback && requested==1) {
+        mask=3;
+        (void)syscall(SYS_sched_setaffinity,0,sizeof mask,&mask);
+        actual=rpc_read_mask77();
+    }
+    static const char *const names[]={"unknown","0","1","0,1"};
+    dprintf(STDOUT_FILENO,"Affinity77 requested=%s effective=%s fallback=%d profile=%s\n",
+            names[requested],names[actual],fallback,profile);
+}
+#endif
+
 // One child at a time. Re-exec the running image, even if RiscPC.sh has
 // already cleaned up the temporary binary. Keep draining on a full card.
 static int rpc_menu_child(int ctl, int *logfd, char **args, int bench)
@@ -118,10 +175,7 @@ static int rpc_menu_child(int ctl, int *logfd, char **args, int bench)
             _exit(126);
         close(out[1]);
 #if defined(__arm__) && defined(SYS_sched_setaffinity)
-        // The framebuffer script path can inherit Main's CPU1-only mask.
-        // Let Linux schedule this child on either Cortex-A9.
-        unsigned long mask = 3;
-        (void)syscall(SYS_sched_setaffinity,0,sizeof mask,&mask);
+        rpc_guest_affinity77(bench);
 #endif
         execv("/proc/self/exe", args);
         perror("HPS launch");
@@ -147,7 +201,7 @@ static int rpc_menu_child(int ctl, int *logfd, char **args, int bench)
         if (got < 0 && errno == EINTR) continue;
         if (got <= 0) break;
         if (*logfd < 0) continue;
-        if (!bench && written + (size_t)got > ((rpc_test_core76() || rpc_test_core75() || rpc_test_core74()) ? 960u : 512u)*1024) {
+        if (!bench && written + (size_t)got > rpc_log_kib()*1024) {
             close(*logfd);
             *logfd = rpc_menu_log(0);
             written = 0;
@@ -180,7 +234,8 @@ static int rpc_menu_load(void)
     int fd = open("/dev/MiSTer_cmd",O_WRONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
-    const char *cmd=rpc_test_core76() ? "load_core " RPC_MENU_TEST76 "\n" :
+    const char *cmd=rpc_test_core77() ? "load_core " RPC_MENU_TEST77 "\n" :
+                    rpc_test_core76() ? "load_core " RPC_MENU_TEST76 "\n" :
                     rpc_test_core75() ? "load_core " RPC_MENU_TEST75 "\n" :
                     rpc_test_core74() ? "load_core " RPC_MENU_TEST74 "\n" :
                     rpc_test_core73() ? "load_core " RPC_MENU_TEST73 "\n" :
@@ -200,6 +255,10 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
+            !strcmp(test,"RMA77")       ? RPC_MENU_DIR "Compare77/RMA77.log" :
+            !strcmp(test,"VGA77")       ? RPC_MENU_DIR "Compare77/VGA77.log" :
+            !strcmp(test,"Pin77")       ? RPC_MENU_DIR "Compare77/Pin77.log" :
+            !strcmp(test,"Control77")   ? RPC_MENU_DIR "Compare77/Control77.log" :
             !strcmp(test,"RMA76")       ? RPC_MENU_DIR "Compare76/RMA76.log" :
             !strcmp(test,"RMA75")       ? RPC_MENU_DIR "Compare75/RMA75.log" :
             !strcmp(test,"VGA76")       ? RPC_MENU_DIR "Compare76/VGA76.log" :
@@ -224,7 +283,8 @@ static void rpc_menu_snapshot(int logfd, const char *data)
             !strcmp(test,"RMA70")      ? RPC_MENU_DIR "Compare70/RMA70.log" : NULL;
         if (path) {
             struct stat st;
-            const char *dir=strstr(path,"/Compare76/") ? RPC_MENU_DIR "Compare76" :
+            const char *dir=strstr(path,"/Compare77/") ? RPC_MENU_DIR "Compare77" :
+                            strstr(path,"/Compare76/") ? RPC_MENU_DIR "Compare76" :
                             strstr(path,"/Compare75/") ? RPC_MENU_DIR "Compare75" :
                             strstr(path,"/Compare74/") ? RPC_MENU_DIR "Compare74" :
                             strstr(path,"/Compare73/") ? RPC_MENU_DIR "Compare73" :
@@ -311,7 +371,12 @@ static int rpc_menu(int argc, char **argv)
         fflush(stdout);
         return rpc_menu_child(ctl,&logfd,burst,1);
     }
-    if (access(rpc_test_core76() ? RPC_MENU_TEST76 : rpc_test_core75() ? RPC_MENU_TEST75 : rpc_test_core74() ? RPC_MENU_TEST74 : rpc_test_core73() ? RPC_MENU_TEST73 : RPC_MENU_RBF,R_OK)) { puts("RiscPC.rbf fehlt."); return 1; }
+    const char *rbf=rpc_test_core77() ? RPC_MENU_TEST77 :
+                    rpc_test_core76() ? RPC_MENU_TEST76 :
+                    rpc_test_core75() ? RPC_MENU_TEST75 :
+                    rpc_test_core74() ? RPC_MENU_TEST74 :
+                    rpc_test_core73() ? RPC_MENU_TEST73 : RPC_MENU_RBF;
+    if (access(rbf,R_OK)) { puts("RiscPC.rbf fehlt."); return 1; }
 
     puts(manual ? "Jetzt RiscPC manuell laden." : "Lade RiscPC ...");
     fflush(NULL);

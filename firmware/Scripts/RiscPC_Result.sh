@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.76. Read the current log without launching a core.
+# RiscPC v0.0.77. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -14,8 +14,17 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         label["cpu_other"]="Sonstige CPU-Arbeit"
         label["host"]="Ausserhalb der CPU"
     }
+    # The supervisor writes this once just before exec of the guest.
+    /^Affinity77 / {
+        pending = ""
+        if (NF==5 && $2~/^requested=(0|0,1)$/ && $3~/^effective=(0|1|0,1|unknown)$/ &&
+            $4~/^fallback=[01]$/ && $5~/^profile=(Pin|RMA|VGA|Control)77$/)
+            pending=substr($5,9) "  CPU " substr($3,11) ($4=="fallback=1" ? " (Fallback)" : "")
+    }
     /^RiscPC v[0-9.]+[a-z]? .*RPCEmu / {
-        target20 = ($2=="v0.0.74" || $2=="v0.0.75" || $2=="v0.0.76")
+        target20 = ($2=="v0.0.74" || $2=="v0.0.75" || $2=="v0.0.76" || $2=="v0.0.77")
+        affinity = $2=="v0.0.77" ? pending : ""
+        pending = ""
         ticks = tickets = peak = checks = 0
         model = $2 " " $5
         for (i=6; i<=NF; i++)
@@ -174,6 +183,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
     END {
         print "RiscPC " (raster=="800x600/8" ? "800x600" : "640x480") " 256 Farben"
         if (model) print model
+        if (affinity) print affinity
         if (transport) print "320x480/16  " transport
         if (boot) print boot
         if (mean) {
@@ -194,9 +204,9 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         if (invalid || stream) print "Stream-Messung unvollstaendig."
         else if (sessions) print "Stream-Phasen  " sessions "   PCM-Luecken  " gaps
         if (sessions && !invalid && !stream && spans==sessions) {
-            printf "Vorlauf %.2f s  Tonspanne %.2f s\\n",lead/1000,span/1000
+            printf "Vorlauf %.2f s  Tonspanne %.2f s\n",lead/1000,span/1000
             if (motion_ms>0)
-                printf "320x480/16 nach Tonstart  %.2f Bildaenderungen/s  %d Wiederholungen\\n",1000*changes/motion_ms,repeats
+                printf "320x480/16 nach Tonstart  %.2f Bildaenderungen/s  %d Wiederholungen\n",1000*changes/motion_ms,repeats
         }
         if (tickets) {
             printf "320x480/16  %d Hz  Ausgabe %.2f ms  max %.2f ms\n",hz,ticks/tickets/1000,peak/1000

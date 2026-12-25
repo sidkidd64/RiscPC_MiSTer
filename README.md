@@ -4,6 +4,18 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.77 — StrongARM block links, timer delivery and CPU affinity
+
+[MiSTer test instructions (German)](firmware/STRONGARM-77.md)
+
+Start with RMA77. It reuses the v76 VIDC20 FPGA image in Compare77.
+The A32 compiler guards predicted local returns and combines budget
+and grant checks. Timers catch up at the end of 320 × 480 presentation.
+Pin77 independently tests CPU 0 affinity. Control77 keeps v76 linking
+and timer delivery in the v77 launcher. The ARM workflow compares
+both releases with synthetic inputs. Real desktop speed and demo
+timing require a DE10-Nano run.
+
 ## v0.0.76 — VIDC20 component lookup and cursor in FPGA
 
 [MiSTer test instructions (German)](firmware/STRONGARM-76.md)
