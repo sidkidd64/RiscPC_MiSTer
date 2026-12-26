@@ -21,7 +21,7 @@ module test_link;
     wire busy = (force_stall && wr) || cycles[2:0] < 3;
     reg stop_desktop = 0;
     reg start_desktop = 0;
-    reg [5:0] profile = 0;
+    reg [6:0] profile = 0;
     wire launch_ready, launching;
     wire [2:0] launch_error;
     icebird_link dut (.*);
@@ -95,7 +95,7 @@ module test_link;
                     ack <= wdata[23:0];
                     heartbeats <= heartbeats + 1;
                 end else if (pa === 32'h34000008) begin
-                    if (heartbeats != profiles+1 || wdata[63:24] !== {32'h52504350,tick})
+                    if (heartbeats != profiles+1 || wdata[63:24] !== {32'h52504352,tick})
                         $fatal(1,"orphan or mistimed profile %h",wdata);
                     profile_word <= wdata[31:0];
                     profiles <= profiles+1;
@@ -167,7 +167,7 @@ module test_link;
             if (launch_ready !== 0 || profile_word[23:0] !== 24'h00c080)
                 $fatal(1,"launcher armed from retained DDR");
             input_blocked = 1;
-            profile = 6'h2d; // ARM610, Editors, Pouet
+            profile = 7'h6d; // ARM610, Editors, Pouet, Profile on
             start_desktop = 1;
             repeat (3) @(negedge clk);
             start_desktop = 0;
@@ -188,7 +188,7 @@ module test_link;
             repeat (12) @(negedge clk);
             force_stall = 0;
             repeat (16) @(negedge clk);
-            if (profile_word[23:0] !== 24'h01c0ad) $fatal(1,"Start snapshot torn");
+            if (profile_word[23:0] !== 24'h01c0ed) $fatal(1,"Start snapshot torn");
             echo(0,0);
             echo(0,0);
             if (launch_ready || !launching) $fatal(1,"old ACK rearmed Start");
@@ -197,7 +197,7 @@ module test_link;
             for (err=1; err<=4; err=err+1) begin
                 echo(1,err);
                 if (!launch_ready || launching || launch_error !== err[2:0] ||
-                    profile_word[23:0] !== 24'h01d3ad)
+                    profile_word[23:0] !== 24'h01d3ed)
                     $fatal(1,"retry code %d or duplicate Start",err);
             end
             start_desktop = 0;

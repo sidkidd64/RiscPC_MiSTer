@@ -1,0 +1,107 @@
+name: Icebird 82 · OSD and Cyclone V
+on:
+  push:
+    paths:
+      - 'fpga/**'
+      - '.github/workflows/icebird-osd82.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fpga:
+    name: Fresh Quartus build and timing for DE10-Nano
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      FITTER_SEED: '4'
+      TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
+      LIVE_FLAGS: -mcpu=cortex-a9 -marm -O3 -flto -DICEBIRD_HDMI
+      RPCEMU: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
+      QUARTUS: raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: MiSTer-devel/Template_MiSTer
+          ref: ${{ env.TEMPLATE }}
+          persist-credentials: false
+          path: framework
+      - name: Generate the exact video design
+        run: |
+          bash fpga/prepare.sh framework build
+          mkdir core
+          cp -R build core/source
+          cp fpga/{card.py,icebird.hex,test_*.sv,prepare.sh,icebird-live.c,live_scene.h} core/source/
+          cp firmware/test_demo.sv core/source/
+          cp .github/workflows/icebird-osd82.yml core/source/
+          printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" "$RPCEMU" > core/source/REVISIONS
+          echo "FITTER_SEED=$FITTER_SEED" >> core/source/REVISIONS
+      - name: Simulate the captured profile, launch handshake, VGA and sound
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog
+          cd build
+          for unit in link audio vga; do
+            iverilog -g2012 -Wall -s "test_$unit" -o "../sim_$unit" rtl/icebird_link.sv "../fpga/test_$unit.sv"
+            vvp "../sim_$unit"
+          done
+      - name: Pull Quartus Prime Lite 17.0.2
+        run: |
+          # Reserve space on the disposable hosted VM for the Cyclone V tools.
+          if [ "$(df -BG --output=avail / | tail -1 | tr -dc '0-9')" -lt 23 ]; then
+            sudo rm -rf /usr/local/lib/android/sdk
+          fi
+          df -h /
+          image="ghcr.io/$QUARTUS"
+          if ! docker pull "$image"; then
+            image="$QUARTUS"
+            docker pull "$image"
+          fi
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker run --rm --network none "$image" quartus_sh --version
+
+      - name: Compile RiscPC for Cyclone V
+        run: |
+          set -o pipefail
+          quartus() {
+            docker run --rm --network none -v "$PWD/build:/build" -w /build "$IMAGE" "$@"
+          }
+          quartus quartus_sh --flow compile Icebird 2>&1 | tee compile.log
+          # Request a compressed MiSTer bitstream explicitly.
+          quartus quartus_cpf -c -o bitstream_compression=on output_files/Icebird.sof RiscPC.rbf
+
+      - name: Check timing and package the verified RiscPC files
+        run: |
+          cat build/output_files/Icebird.fit.summary
+          cat build/output_files/Icebird.sta.summary
+          python3 - <<'PY'
+          import pathlib, re
+          out = pathlib.Path('build/output_files')
+          summary = (out/'Icebird.sta.summary').read_text(errors='replace')
+          slacks = [float(v) for v in re.findall(r'^\s*Slack\s*:\s*(-?[0-9.]+)', summary, re.M)]
+          if not slacks or min(slacks) < 0:
+              raise SystemExit('Missing or negative timing slack. Check the STA report.')
+          print('PASS: minimum reported slack %.3f ns' % min(slacks))
+          PY
+          test -s build/RiscPC.rbf
+          cp build/RiscPC.rbf core/
+          cp build/output_files/Icebird.{fit,sta}.summary core/
+          cd core
+          find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > ../checks
+          mv ../checks SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RiscPC-v0.0.82-Quartus
+          path: core/
+          if-no-files-found: error
+      - name: Keep Quartus diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiscPC-v0.0.82-reports
+          path: |
+            compile.log
+            build/output_files/*.summary
+            build/output_files/*.rpt

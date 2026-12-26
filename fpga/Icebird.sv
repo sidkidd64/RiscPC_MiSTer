@@ -51,14 +51,15 @@ assign BUTTONS = 0;
 localparam CONF_STR = {
     "RiscPC;;",
     "H0H8O[10:9],CPU,StrongARM 128M,ARM610 128M,ARM710 128M,StrongARM 256M;",
-    "H0H8O[12:11],Boot :4,Auto,HD4,HD4-46,Editors;",
+    "H0H8O[12:11],Boot :4,HD4-46,HD4-Plus,HD4,Editors;",
     "H0H8O[14:13],Data :5 (RO),Off,Demos,Pouet,HD5;",
-    "H0H8h2-,:4 changes lost on exit;",
+    "H0H8O[16],Diagnostics,Off,Profile;",
+    "H0H8-,:4 changes lost on exit;",
     "h3-,Check ROM in games/RiscPC;",
     "h4-,Check :4 boot image;",
     "h5-,Check :5 data image;",
     "h6-,Start failed. See RiscPC.log;",
-    "h7-,Run Scripts > RiscPC_Start;",
+    "h7-,Start RiscPC 82 helper;",
     "h8-,Starting desktop...;",
     "h1H9T[15],Start desktop;",
     "h9-,Use Source Auto for desktop;",
@@ -73,7 +74,7 @@ localparam CONF_STR = {
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "v,0;",
-    "V,v0.0.76"
+    "V,v0.0.82"
 };
 
 wire clk_sys;
@@ -136,7 +137,7 @@ icebird_link link (
     .clk(clk_sys), .reset(reset_pipe[1]), .vblank(vblank),
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
     .stop_desktop(status[8]),
-    .start_desktop(status[15] && !status[5]), .profile(status[14:9]),
+    .start_desktop(status[15] && !status[5]), .profile({status[16],status[14:9]}),
     .launch_ready(launch_ready), .launch_error(launch_error), .launching(launching),
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
     .kbd_leds(kbd_leds), .kbd_led_use(kbd_led_use),

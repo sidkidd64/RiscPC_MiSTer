@@ -31,6 +31,7 @@ def poly(c, *vertices):
 
 # Status text uses seven rows, five bits per row.
 font = {
+    'K':'11121418141211',
     'i':'04000404040404', 's':'00000f100e011e', 'c':'00000f1010100f',
     'm':'00001a15151515', 'e':'00000e111f100e', 'r':'00001619101010',
     'A':'0e11111f111111', 'B':'1e11111e11111e', 'C':'0f10101010100f',
@@ -327,7 +328,7 @@ for i in range(3):
     x = 16 + 5*i
     poly(5+i,(x,19),(x+3,12),(x+6,12),(x+3,19))
 text(37,12,'RiscPC /MiSTer FPGA',9)
-text(263,12,'V0.0.76',13)
+text(263,12,'V0.0.82',13)
 landscape()
 bird()
 credit('Code by:', 'SIDKidd64 & AIce')
@@ -337,8 +338,8 @@ processor(64,181,'ARM610',7)
 processor(160,181,'ARM710',15)
 processor(256,181,'StrongARM',13)
 text(16,220,'640X480',9)
-text(94,220,'SCRIPTS / RISCPC START',7)
-text(263,220,'F12 OSD',9)
+text(103,220,'F12 / START DESKTOP',7)
+text(263,220,'ICEBIRD',9)
 
 assert len(palette) <= 128 and all(max(row) < len(palette) for row in pixels)
 # 8 x 4 source pixels per tile, 64 map entries per row in the RTL.
