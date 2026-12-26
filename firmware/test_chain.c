@@ -33,6 +33,9 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
     arm.reg[cpsr]|=0x30000000u | (mode&16 ? 0xc0 : 0x0c000000) | mode;
     rpc_batch.reference=scalar;
     unsigned before_links=rpc_batch.chains;
+#if defined(RPC_HOT80) && defined(RPC_REQUIRE_NATIVE)
+    unsigned before_hits=rpc_trace80.hit;
+#endif
     for (unsigned j=0;j<WINDOWS;++j) {
         if (!(j%128)) {
             main_ram[START_C>>20]=((j&128) ? RAM+3*MIB : MIB)|0xc02;
@@ -57,8 +60,21 @@ static void chain_trial(unsigned mode, unsigned scalar, unsigned alternate)
     if (scalar && rpc_batch.chains!=before_links) fatal("Scalar followed native chain\n");
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
     unsigned minimum=alternate==3 ? 70000u : alternate==2 ? 24000u : 100u;
-    if (!scalar && rpc_batch.chains-before_links<minimum)
-        fatal("Insufficient native links mode=%x variant=%u links=%u\n",mode,alternate,rpc_batch.chains-before_links);
+    unsigned links=rpc_batch.chains-before_links, folded=0;
+#ifdef RPC_HOT80
+    // Variant 2 can now execute the same-page transfer inside the
+    // body. Count executed, successful guards only, never predictions
+    // at translation time or misses. Keep the cross-page tests strict.
+    unsigned hits=rpc_trace80.hit-before_hits;
+    if (scalar && hits) fatal("Scalar followed native trace\n");
+    if (alternate==2) {
+        folded=hits;
+        if (!scalar) printf("Chain80 mode=%x links=%u folded=%u\n",mode,links,folded);
+    }
+#endif
+    if (!scalar && links+folded<minimum)
+        fatal("Insufficient native transitions mode=%x variant=%u links=%u folded=%u\n",
+              mode,alternate,links,folded);
 #endif
 }
 
@@ -108,6 +124,9 @@ static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar, unsi
     arm.reg[cpsr]|=(mode&16 ? 0xc0 : 0x0c000000) | mode;
     rpc_batch.reference=scalar;
     unsigned links=rpc_batch.chains;
+#if defined(RPC_HOT80) && defined(RPC_REQUIRE_NATIVE)
+    unsigned mark=rpc_trace80.hit;
+#endif
     for (unsigned j=0;j<128;++j) {
         unsigned long long before=steps;
         if (arm_exec()!=200 || steps!=before+200 || arm.mode!=mode || arm.event ||
@@ -123,8 +142,19 @@ static void adjacent_trial(unsigned mode, unsigned offset, unsigned scalar, unsi
         if (j==31) links=rpc_batch.chains;
         if (j==95 && scalar && rpc_batch.chains!=links) fatal("Scalar followed adjacent link\n");
 #if defined(__arm__) && defined(RPC_REQUIRE_NATIVE)
-        if (j==95 && !scalar && rpc_batch.chains-links<2500)
-            fatal("Deferred target did not rejoin chain mode=%x links=%u\n",mode,rpc_batch.chains-links);
+        // Only A -> B can fold. Both cross-grant edges still have
+        // to link. Count at most one folded transition per lap.
+        unsigned folded=0;
+#ifdef RPC_HOT80
+        if (j==31) mark=rpc_trace80.hit;
+        if (j==95) folded=rpc_trace80.hit-mark;
+#endif
+        if (j==95 && !scalar) {
+            unsigned crossed=rpc_batch.chains-links;
+            if (folded>1+64*200/(11+call) || crossed*3<2*2500 || crossed+folded<2500)
+                fatal("Deferred target did not rejoin chain mode=%x links=%u folded=%u\n",
+                      mode,crossed,folded);
+        }
 #endif
     }
     if (arm.reg[2]!=128*200/(11+call) || rpc_read32(target)!=arm.reg[9] ||
@@ -228,6 +258,9 @@ int main(void)
     prog32=debugger_hook_active=1;
     arm_reset(CPUModel_SA110);
     rpc_batch.trace=0;
+#ifdef RPC_HOT80
+    rpc_profile80=1;
+#endif
     cp_count=32;
     main_ram[START_A>>20]=0xc02;
     main_ram[START_B>>20]=main_ram[OTHER_B>>20]=(RAM+MIB)|0xc02;
@@ -249,7 +282,7 @@ int main(void)
     memcpy(image+0x200/4,forked,sizeof forked);
     // Same predicates with indirect returns. The direct variant can now
     // execute entire laps inside one trace. Require the original 24,000
-    // links in this second variant, which cannot fold either return.
+    // native transitions in this variant, including executed hot edges.
     memcpy(image+0x300/4,forked,sizeof forked);
     image[0x300/4+11]=image[0x300/4+16]=0xe1a0f00a; // MOV pc,r10
     memcpy(image+(MIB+0x300)/4,c,sizeof c);

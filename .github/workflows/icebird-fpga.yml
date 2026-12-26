@@ -87,6 +87,10 @@ jobs:
           grep -q '^JIT77 edges=1 chain=77$' dist/validation/control.log
           (cd cpu-control && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_BASE79 -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_edge77.c arm.o common.o -lm -o test_edge77)
           qemu-arm -cpu cortex-a9 cpu-control/test_edge77 > dist/validation/control-edge.log
+          # The control must clear the original link-only thresholds.
+          (cd cpu-control && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_BASE79 -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_chain.c arm.o common.o -lm -o test_chain)
+          qemu-arm -cpu cortex-a9 cpu-control/test_chain > dist/validation/control-chain.log
+          grep -q '^PASS: 16384 paired dispatch windows' dist/validation/control-chain.log
           arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Werror -static -mcpu=cortex-a9 firmware/auto71.c -o dist/SD/games/RiscPC/Compare80/auto80
           arm-linux-gnueabihf-gcc -std=c11 -O3 -Wall -Wextra -Werror -static -s -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard fpga/icebird-live.c -lm -o riscpc-live
           qemu-arm -cpu cortex-a9 cpu80/icebird --vga-test > build/frame.vga
