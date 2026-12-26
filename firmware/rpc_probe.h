@@ -231,8 +231,14 @@ static int probe_start(int mode)
 // stream. Never mix guest work before the chosen boundary into a rate.
 static struct { struct rpc_count79 mark; unsigned long long start; } rpc_span79[3];
 static struct rpc_trace_stats80 rpc_mark80[3];
+#ifdef RPC_V81
+#include "rpc_exits81.h"
+#endif
 static void rpc_count79_begin(unsigned i)
 {
+#ifdef RPC_V81
+    rpc_open81(i);
+#endif
     rpc_mark80[i]=rpc_trace80;
     if (!rpc_profile79) return;
     rpc_span79[i].mark=rpc_counts79;
@@ -249,6 +255,9 @@ static void rpc_count79_end(unsigned i,unsigned valid)
            DELTA80(untrusted),DELTA80(full),DELTA80(rebuild),DELTA80(direct),
            DELTA80(indirect),rpc_profile80,DELTA80(hit),DELTA80(miss));
 #undef DELTA80
+#endif
+#ifdef RPC_V81
+    rpc_close81(i,valid);
 #endif
     if (!rpc_profile79) return;
     const struct rpc_count79 a=rpc_counts79, b=rpc_span79[i].mark;

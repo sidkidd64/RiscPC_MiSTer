@@ -4,6 +4,19 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.81 — StrongARM indexed loops and return prediction
+
+[MiSTer test instructions (German)](firmware/STRONGARM-81.md)
+
+Start with RMA81. The A32 backend handles ascending byte and word scans
+within the current 1 KiB data grant, borrows a fifth register for selected
+ALU runs and caches validated return targets after both direct hints miss.
+Isolated stores to data beside code can preserve the physical watch during
+audio playback. Profile81 reports native chain exits and sampled guest PCs.
+Control81 uses the v80 CPU paths. All four profiles reuse the v76 bitstream.
+The workflow compares both pinned v79 and v80 builds. Desktop MIPS, visible
+image changes and audio continuity need a DE10-Nano run.
+
 ## v0.0.80 — StrongARM hot traces and VRAM transfers
 
 [MiSTer test instructions (German)](firmware/STRONGARM-80.md)

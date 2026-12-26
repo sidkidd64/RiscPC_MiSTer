@@ -9,12 +9,20 @@
 // The single guest thread snapshots these at completed slice boundaries.
 struct rpc_count79 {
     unsigned long long entries, laps, words, fall, targets, reads;
+    unsigned long long boundary, indexed_laps;
 };
 extern volatile struct rpc_count79 rpc_counts79;
 extern unsigned rpc_profile79;
 #if defined(__arm__) && !defined(RPC_DISABLE_NATIVE) && !defined(RPC_BASE79) && \
     !defined(RPC_BASE78) && !defined(RPC_CHAIN77) && !defined(RPC_CHAIN76)
 #define RPC_HOT80 1
+#if !defined(RPC_BASE80)
+#define RPC_V81 1
+extern unsigned rpc_indexed81,rpc_wide81,rpc_bad_length81;
+extern unsigned rpc_return81[6];
+extern unsigned rpc_exitmask81;
+void rpc_record81(unsigned ret, unsigned done, uint32_t next);
+#endif
 #endif
 struct rpc_trace_stats80 {
     unsigned samples,edges,untrusted,cross,full,candidates,rebuild,direct,indirect,hit,miss;

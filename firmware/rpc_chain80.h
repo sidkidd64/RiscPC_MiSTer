@@ -242,6 +242,31 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "beq 9b\n"
         // Search j_lookup's exact four-way set after two hint misses.
         "ldr r8,[sp,#72]\n"
+#if defined(RPC_V81) && !defined(RPC_NO_RAS81)
+        // Multiple callers share this return site. A previously observed
+        // BL/return pair predicts a *slot*, keyed by the actual retired
+        // address. Skip the four-way lookup AND hint rotation on a hit.
+        // Even a stale entry cannot bypass the full key and all checks
+        // at 9. On a miss retain r8 (table), r9 (origin), r7 (key).
+        "add r12,r8,#393216\n"
+        "eor r6,r7,r7,lsr #10\n"
+        "and r6,r6,#1020\n"
+        "ldr r6,[r12,r6]\n"
+        // An empty bucket underflows with C=0 and Z=0. Never even
+        // read a candidate in that case, including on a cold reset.
+        "subs r6,r6,#1\n"
+        "addhs r10,r8,r6,lsl #4\n"
+        "ldrhs r6,[r10]\n"
+        "cmphs r6,r7\n"
+#ifdef J_RECORD80
+        "ldr r12,[sp,#76]\n"
+        "mov r6,#1\n"
+        "moveq r6,#2\n"
+        "strb r6,[r12,#-5]\n"
+#endif
+        "ldmeq r10,{r6,r8,r12,lr}\n"
+        "beq 9b\n"
+#endif
         "mov r6,r7,lsr #2\n"
         "eor r6,r6,r7,lsr #13\n"
         "eor r6,r6,r7,lsr #21\n"

@@ -44,6 +44,9 @@ struct j_parts { uint32_t small,large; };
 static struct j_table {
     struct j_block hot[J_SLOTS];
     struct j_parts short_form[J_SLOTS];
+#ifdef RPC_V81
+    uint32_t return81[256]; // slot indexes only, collision-checked by the linker
+#endif
 } j_table __attribute__((aligned(64)));
 #define j_cache j_table.hot
 _Static_assert(offsetof(struct j_table,short_form)==262144 &&
@@ -1378,6 +1381,9 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
 #ifdef RPC_HOT80
 #include "rpc_trace80.h"
 #endif
+#if defined(RPC_V81) && !defined(RPC_NO_WIDE81)
+#include "rpc_register81.h"
+#endif
 
 static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
@@ -1458,6 +1464,12 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         unsigned alu=group==1 || (!group && (opcode&0x90)!=0x90);
         // PC reads and 26-bit carry into status must observe every step.
         unsigned product=!group && (opcode&0x90)==0x90 && j_multiply(opcode);
+#if defined(RPC_V81) && !defined(RPC_NO_WIDE81)
+        if (alu && !e.pending && !e.targets && !link && offset<254) {
+            unsigned run=j_register81(&e,part,cut,base+offset,n,offset,cursor);
+            if (run) { n+=run; cursor+=4*run; continue; }
+        }
+#endif
 #if !defined(RPC_CHAIN77) && !defined(RPC_BASE78)
         if (group==5 && (opcode>>28)<14 && !(opcode&(1u<<24)) &&
             !e.targets && !(block->other&J_TRACE) && rpc_edges77()) {
@@ -1984,6 +1996,10 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
                                 (uintptr_t)j_snapshot-6u*(uintptr_t)j_cache,mask|3,bias,j_cache);
         unsigned state=(unsigned)(result>>32), ret=state>>16;
         unsigned done=budget-(state&255), prefix=ret&63, hops=(state>>8)&255;
+#ifdef RPC_V81
+        if (__builtin_expect(rpc_exitmask81,0))
+            rpc_record81(ret,done,(arm.reg[15]-8)&mask);
+#endif
         if (hops) {
             rpc_batch.links+=hops;
             rpc_batch.chains+=hops;

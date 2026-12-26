@@ -57,6 +57,7 @@ struct j_plan78 {
     unsigned used, written, live, flags, needs_nzcv, force, alu;
     unsigned src[16], reg[16], words[J_MAX], check_at[2], checks;
     unsigned read, read_index, end_cc, fall;
+    unsigned stride; // positive natural-size writeback, or 0 for an invariant read
 };
 
 static inline void j_use78(struct j_plan78 *p,unsigned guest)
@@ -66,7 +67,7 @@ static inline void j_use78(struct j_plan78 *p,unsigned guest)
 }
 
 // Decode only ordinary data processing, AL register returns with an
-// invariant source, direct branches and at most one invariant word/byte
+// invariant source, direct branches and at most one guarded word/byte
 // read. No stores, CP15, PSR writes, bank switches or opaque callbacks.
 // Reject special encodings even if the first pass happened to accept them.
 static int j_plan_region78(struct j_plan78 *p,const struct j_emit *e,
@@ -141,7 +142,23 @@ static int j_plan_region78(struct j_plan78 *p,const struct j_emit *e,
         }
 #endif
         if (i+1==n || next!=here+4 || rd==15 || rn==15) return 0;
-        if ((op&0xff300000)==0xe5100000) { // AL LDR[B] Rd,[Rn,+/-imm12]
+        unsigned read=(op&0xff300000)==0xe5100000; // AL LDR[B] Rd,[Rn,+/-imm12]
+#if defined(RPC_V81) && !defined(RPC_NO_INDEX81)
+        // AL LDR Rd,[Rn],#4 or AL LDRB Rd,[Rn],#1 only. A single
+        // unit stride lets the back edge detect a new permission
+        // quarter by testing the low ten bits of the updated Rn.
+        // Keep its writeback out of p->written until we have ruled
+        // out all other writes to Rn, even inside a predicated join.
+        unsigned post=op&0xfff00fff;
+        if (post==0xe4900004 || post==0xe4d00001) {
+            if (rd==rn) return 0;
+            read=1;
+            p->stride=op&4095;
+            j_use78(p,rn);
+            p->src[rn]=15;
+        }
+#endif
+        if (read) {
             if (p->read || (p->written&(1u<<rn))) return 0;
             p->read=op;
             p->read_index=i;
@@ -203,11 +220,14 @@ static int j_plan_region78(struct j_plan78 *p,const struct j_emit *e,
         }
         ++p->alu;
     }
-    // Prove all entry predictions and any load base invariant on
-    // subsequent laps, including writes *after* an indirect branch.
+    // Prove there are no other writes to the load base, then test
+    // entry predictions against *all* writes, including writeback.
+    if (p->read && (p->written&(1u<<((p->read>>16)&15)))) return 0;
+#if defined(RPC_V81) && !defined(RPC_NO_INDEX81)
+    if (p->stride) p->written|=1u<<((p->read>>16)&15);
+#endif
     for (unsigned i=0;i<p->checks;++i)
         if (p->written&(1u<<(p->check_at[i]>>8))) return 0;
-    if (p->read && (p->written&(1u<<((p->read>>16)&15)))) return 0;
     // r9 can hold one checked live data pointer. r10 or r12 holds
     // the remaining budget. r4 and r5 are always guest PC and PSR.
     static const unsigned host[]={6,7,8,1,2,3,9};
@@ -264,7 +284,13 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
         je(&q,0xe3580000|(p.check_at[i]&255));
         j_guard(&q,1,0);
     }
-    if (p.read) j_invariant78(&q,p.read);
+    if (p.read) {
+        uint32_t first=p.read;
+#if defined(RPC_V81) && !defined(RPC_NO_INDEX81)
+        if (p.stride) first&=~4095u; // post-index reads at Rn itself
+#endif
+        j_invariant78(&q,first);
+    }
 #ifndef RPC_BASE78
     if (rpc_profile79) je(&q,0xe92d1800); // PUSH {r11,r12} after all guards
 #endif
@@ -298,6 +324,16 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
         if ((op&0x0f000000)==0x0a000000 || (op&0xfffffff0)==0xe1a0f000) continue;
         unsigned rd=p.reg[(op>>12)&15];
         if (p.read && i==p.read_index) {
+#if defined(RPC_V81) && !defined(RPC_NO_INDEX81)
+            if (p.stride) {
+                // Post-index the checked host pointer and independently
+                // advance the guest register with full 32-bit wrap.
+                unsigned rn=p.reg[(op>>16)&15];
+                je(&q,0xe4990000 | (op&0x00400000) | (rd<<12) | p.stride);
+                je(&q,0xe2800000 | (rn<<16) | (rn<<12) | p.stride);
+                continue;
+            }
+#endif
             je(&q,0xe5990000 | (op&0x00400000) | (rd<<12));
             continue;
         }
@@ -334,6 +370,20 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
     }
     // Debit all but the last lap. The normal link result charges
     // that lap exactly once and publishes the original last guest op.
+#if defined(RPC_V81) && !defined(RPC_NO_INDEX81)
+    if (p.stride) {
+        // The aligned entry and unit stride cannot jump over a 1 KiB
+        // boundary. At offset zero MOVS leaves the temporary budget at
+        // zero and UXTBNE is skipped. The normal link retires this lap
+        // and revalidates the next read, without charging an extra step.
+        // Guest flags have already been saved or remain in r4/r5.
+        unsigned tmp=p.flags ? 10 : 12;
+        unsigned rn=p.reg[(p.read>>16)&15];
+        je(&q,0xe1b00b00 | (tmp<<12) | rn); // MOVS tmp,Rn,LSL #22
+        if (rpc_profile79) je(&q,0x038bb202); // ORREQ r11,r11,#1<<29
+        je(&q,0x16ef007b | (tmp<<12));      // UXTBNE tmp,r11
+    } else
+#endif
     je(&q,p.flags ? 0xe6efa07b : 0xe6efc07b);
     je(&q,(p.flags ? 0xe35a0000 : 0xe35c0000)|(2*n));
     je(&q,0x224bb000|n);
@@ -346,7 +396,7 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
     for (unsigned g=0;g<15;++g) if (p.written&(1u<<g)) j_store(&q,g,p.reg[g]);
     if (save) je(&q,0xe8bd040e);
 #ifndef RPC_BASE78
-    if (rpc_profile79) j_meter79(&q,n,p.end_cc!=14);
+    if (rpc_profile79) j_meter79(&q,n,p.end_cc!=14,p.stride);
 #endif
     j_link_return(&q,n);
     // Relative offsets within the fallback survive moving it as a unit.
@@ -369,6 +419,9 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
 #ifndef RPC_BASE78
     rpc_products79+=p.products;
     rpc_calls79+=p.calls;
+#endif
+#if defined(RPC_V81) && !defined(RPC_NO_INDEX81)
+    if (p.stride) ++rpc_indexed81;
 #endif
     ++rpc_loops78;
     if (p.read) ++rpc_loads78;

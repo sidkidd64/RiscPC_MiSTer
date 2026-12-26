@@ -60,7 +60,7 @@ static void j_inc79(struct j_emit *q,unsigned offset,unsigned one)
     je(q,0xe1c960f0|off);                   // STRD r6,r7,[r9,#off]
 }
 #define J_COUNT79(q,field,one) j_inc79(q,offsetof(struct rpc_count79,field),one)
-static void j_meter79(struct j_emit *q,unsigned n,unsigned conditional)
+static void j_meter79(struct j_emit *q,unsigned n,unsigned conditional,unsigned indexed)
 {
     je(q,0xe8bd0300); // POP {r8,r9}: initial budget and padding
     j_li(q,9,(uintptr_t)&rpc_counts79);
@@ -69,8 +69,13 @@ static void j_meter79(struct j_emit *q,unsigned n,unsigned conditional)
         je(q,0xe1a0cf2b); // MOV r12,r11,LSR #30
         J_COUNT79(q,fall,0);
     }
+    if (indexed) {
+        je(q,0xe7e0cedb); // UBFX r12,r11,#29,#1: recheck data grant
+        J_COUNT79(q,boundary,0);
+    }
     je(q,0xe7e7c85b); // UBFX r12,r11,#16,#8
     J_COUNT79(q,laps,0);
+    if (indexed) J_COUNT79(q,indexed_laps,0);
     je(q,0xe6ffb07b); // UXTH r11,r11: original chain ABI
     je(q,0xe048c00b); // SUB r12,r8,r11: debits minus all refunds
     je(q,0xe28cc000|n); // ADD r12,r12,#n: include last lap

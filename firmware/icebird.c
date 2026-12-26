@@ -44,6 +44,10 @@ volatile struct rpc_count79 rpc_counts79 __attribute__((aligned(8)));
 unsigned rpc_profile79;
 #define RPC_PATH80 1
 struct rpc_trace_stats80 rpc_trace80;
+#ifdef RPC_V81
+unsigned rpc_indexed81,rpc_wide81,rpc_bad_length81;
+unsigned rpc_return81[6];
+#endif
 unsigned rpc_profile80;
 unsigned rpc_joins79, rpc_products79, rpc_calls79;
 uint32_t rpc_loops78, rpc_loads78, rpc_branches78;
@@ -605,7 +609,14 @@ static inline void track_store(uint32_t a, uint32_t value, unsigned width)
             uint32_t now=(uint32_t)rpc_batch.completed;
             uint32_t debt=head->burst-now;
             if (debt>7*200) debt=0;
+#if defined(RPC_V81) && !defined(RPC_NO_WATCH81)
+            // While playing, allow just two outstanding disjoint stores.
+            // A ring writer gets its direct path back on the third burst
+            // store. Neither a real code write nor a table takes this path.
+            if (debt<=(rpc_stream_active ? 200u : 6*200u)) {
+#else
             if (!rpc_stream_active && debt<=6*200) {
+#endif
                 head->burst=now+debt+200;
                 ++rpc_batch.watch_kept;
                 return;
@@ -3313,7 +3324,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.80 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.81 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3344,7 +3355,7 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.80 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.81 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76
@@ -3371,6 +3382,11 @@ int main(int argc, char **argv)
     rpc_profile80=trace80 && !strcmp(trace80,"1");
 #else
     puts("JIT80 active=0");
+#endif
+#ifdef RPC_V81
+    puts("JIT81 active=1");
+#else
+    puts("JIT81 active=0");
 #endif
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no

@@ -9,6 +9,9 @@ struct j_edge80 {
 };
 _Static_assert(sizeof(struct j_edge80)==16,"A32 recording stride");
 static struct j_edge80 j_edges80[200];
+#if defined(RPC_V81) && !defined(RPC_NO_RAS81)
+#include "rpc_return81.h"
+#endif
 struct j_vote80 {
     uint32_t key, site, target, opcode;
     unsigned votes, ready;
@@ -49,11 +52,23 @@ static __attribute__((noinline)) void j_learn80(unsigned hops,uint32_t mask)
 {
     ++rpc_trace80.samples;
     rpc_trace80.edges+=hops;
+#if defined(RPC_V81) && !defined(RPC_NO_RAS81)
+    struct j_ras81 ras={.depth=0};
+#endif
     for (unsigned i=0;i<hops;++i) {
+#if defined(RPC_V81) && !defined(RPC_NO_RAS81)
+        j_return81(&ras,i,hops,mask);
+#endif
         const struct j_edge80 *ev=j_edges80+i;
         struct j_block *b=ev->source;
         unsigned n=ev->result+256, slot=b-j_cache;
-        if (!n || n>b->count || !b->trusted) { ++rpc_trace80.untrusted; continue; }
+        if (!n || n>b->count || !b->trusted) {
+#ifdef RPC_V81
+            rpc_bad_length81+=!n || n>b->count;
+#endif
+            ++rpc_trace80.untrusted;
+            continue;
+        }
         uint32_t start=b->key&~3u, dest=(ev->r15-8)&mask;
         if ((dest^start)>=1024) { ++rpc_trace80.cross; continue; }
         if (n>=J_MAX) { ++rpc_trace80.full; continue; }
