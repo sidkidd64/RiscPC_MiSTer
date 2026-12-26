@@ -73,7 +73,7 @@ static inline __attribute__((section("rpc_build"))) void j_handoff81(
 }
 
 static __attribute__((noinline,cold,section("rpc_build"))) unsigned j_register81(
-        struct j_emit *e,struct j_emit part[2],unsigned cut[2],
+        struct j_emit *e,struct j_emit part[J_CUTS82],unsigned cut[J_CUTS82],
         const uint32_t *src,unsigned n,unsigned offset,unsigned cursor)
 {
     if (e->dirty || e->flags || n+5>J_MAX || offset+5>254) return 0;
@@ -108,15 +108,13 @@ static __attribute__((noinline,cold,section("rpc_build"))) unsigned j_register81
         unsigned k=n+i;
         // Materialise the fifth operand only in the short copy. j_prefix
         // ends that copy with j_commit, which may then reuse r12 safely.
-        if (i && k>=4 && k<=11 && e->at<=64) {
-            unsigned index=k>=8;
-            if (!cut[index] && (!index || k>=cut[0]+3)) {
-                unsigned saved=e->at;
-                j_handoff81(e,&wide);
-                j_prefix(&part[index],e,k);
-                cut[index]=k;
-                e->at=saved;
-            }
+        unsigned index=i ? j_cut82(cut,k,e->at) : J_CUTS82;
+        if (index<J_CUTS82) {
+            unsigned saved=e->at;
+            j_handoff81(e,&wide);
+            j_prefix(&part[index],e,k);
+            cut[index]=k;
+            e->at=saved;
         }
         e->path[k]=cursor+4*i;
         e->starts[k]=e->at;

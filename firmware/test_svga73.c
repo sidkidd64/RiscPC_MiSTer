@@ -148,6 +148,16 @@ static void pointer73(unsigned code)
 static void check_profile(void)
 {
     assert(hdmi_caps(status73,255)==0xc000);
+    assert(!setenv("RISCPC_TEST82","1",1));
+    assert(!hdmi_caps(status73,255));
+    status73[2]=0xc0ff;
+    status73[3]=0x52504352;
+    assert(hdmi_caps(status73,255)==0xc080);
+    assert(!hdmi_caps(status73,0));
+    assert(!unsetenv("RISCPC_TEST82"));
+    assert(!hdmi_caps(status73,255));
+    status73[2]=0xc000;
+    status73[3]=SVGA_PROFILE_ID;
     assert(!hdmi_caps(status73,0));
     status73[3]=0;
     assert(!hdmi_caps(status73,255));

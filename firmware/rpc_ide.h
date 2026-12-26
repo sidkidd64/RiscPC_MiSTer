@@ -119,6 +119,47 @@ static int ide_block_io(int fd, uint8_t *block, uint32_t index, int writing)
     return 0;
 }
 
+#include "rpc_overlay82.h"
+
+// Keep the initial UniBoot fixups and all subsequent IDE writes in the
+// same bounded map. Seeding it does not count as guest disk activity.
+static struct ide_shadow *ide_shadow_slot(uint32_t lba)
+{
+    unsigned mask=2*IDE_TEMP_MAX-1, i=(lba*2654435761u)&mask;
+    while (ide_shadow[i].data && ide_shadow[i].lba != lba)
+        i=(i+1)&mask;
+    return &ide_shadow[i];
+}
+
+static int ide_shadow_put(struct ide_shadow *slot, uint32_t lba, const uint8_t *data)
+{
+    if (!slot->data) {
+        if (ide_dirty >= IDE_TEMP_MAX || !(slot->data=malloc(512))) return -1;
+        slot->lba=lba;
+        ++ide_dirty;
+    }
+    memcpy(slot->data,data,512);
+    return 0;
+}
+
+static int ide_seed82(const struct ide_device *d, int svga)
+{
+    struct vga_fix fixes[2];
+    if (!ide_shadow || d->skip || d->sectors!=VGA_SECTORS ||
+        (fcntl(d->fd,F_GETFL)&O_ACCMODE)!=O_RDONLY ||
+        rpc_overlay_rma82(d->fd,&fixes[0])) return -1;
+    if (svga && (rpc_overlay_svga82(d->fd,&fixes[1]) ||
+                 fixes[0].sector==fixes[1].sector)) return -1;
+    for (int i=0;i<=svga;i++) {
+        uint32_t lba=fixes[i].sector;
+        uint8_t actual[512];
+        if (lba>=d->sectors || ide_block_io(d->fd,actual,lba,0) ||
+            memcmp(actual,fixes[i].before,512) ||
+            ide_shadow_put(ide_shadow_slot(lba),lba,fixes[i].after)) return -1;
+    }
+    return 0;
+}
+
 // FileCore PRM, Boot blocks. Try the normal record at 0xdc0 and the
 // historical RPCEmu variant with an extra 512 bytes before sector zero.
 static int ide_geometry(struct ide_device *d, uint64_t bytes)
@@ -153,6 +194,13 @@ static int ide_geometry(struct ide_device *d, uint64_t bytes)
 static int rpc_ide_open(const char *boot, const char *demos)
 {
     static int registered;
+    const char *overlay=getenv("RISCPC_OVERLAY82");
+    // An explicit overlay request must never degrade to a writable disk.
+    if (overlay && (!boot || (strcmp(overlay,"1") && strcmp(overlay,"vga") &&
+                              strcmp(overlay,"rma")))) {
+        fputs("IDE: invalid RISCPC_OVERLAY82 or missing :4\n",stderr);
+        return -1;
+    }
     if (rpc_ide.drives || (!boot && demos)) {
         fprintf(stderr, "IDE: use one writable :4 and optionally a read-only :5\n");
         return -1;
@@ -163,7 +211,7 @@ static int rpc_ide_open(const char *boot, const char *demos)
     }
     memset(&rpc_ide, 0, sizeof rpc_ide);
     const char *paths[2] = {boot,demos};
-    if (boot && ide_trial_mode()) {
+    if (boot && (overlay || ide_trial_mode())) {
         ide_shadow=calloc(2*IDE_TEMP_MAX,sizeof *ide_shadow);
         if (!ide_shadow) { perror("Temporary disc"); return -1; }
     }
@@ -191,6 +239,13 @@ failed:
         fprintf(stderr, "IDE :%u %s: %s\n", i+4, paths[i], strerror(errno));
         goto cleanup;
     }
+    if (overlay && strcmp(overlay,"1") &&
+        ide_seed82(&rpc_ide.dev[0],!strcmp(overlay,"rma"))) {
+        fputs("IDE: cannot prepare temporary UniBoot 0.26 RMA/display sectors\n",stderr);
+        goto cleanup;
+    }
+    if (overlay) printf("IDE :4 overlay82=%s seeded=%u limit=%u sectors\n",
+                        overlay,ide_dirty,IDE_TEMP_MAX);
     ide_reset();
     return 0;
 cleanup:
@@ -281,23 +336,13 @@ static int ide_sector(struct ide_device *d, int writing)
         return -1;
     }
     struct ide_shadow *slot=NULL;
-    if (ide_shadow && !rpc_ide.unit) {
-        unsigned mask=2*IDE_TEMP_MAX-1, i=(rpc_ide.lba*2654435761u)&mask;
-        while (ide_shadow[i].data && ide_shadow[i].lba != rpc_ide.lba)
-            i=(i+1)&mask;
-        slot=&ide_shadow[i];
-    }
+    if (ide_shadow && !rpc_ide.unit) slot=ide_shadow_slot(rpc_ide.lba);
     if (slot && writing) {
-        if (!slot->data) {
-            if (ide_dirty >= IDE_TEMP_MAX || !(slot->data=malloc(512))) {
-                fprintf(stderr,"Trial disc overlay full. Restart the trial.\n");
-                ide_error(d, IDE_ABORT);
-                return -1;
-            }
-            slot->lba=rpc_ide.lba;
-            ++ide_dirty;
+        if (ide_shadow_put(slot,rpc_ide.lba,rpc_ide.block)) {
+            fprintf(stderr,"Trial disc overlay full. Restart the trial.\n");
+            ide_error(d, IDE_ABORT);
+            return -1;
         }
-        memcpy(slot->data,rpc_ide.block,512);
     } else if (slot && slot->data) {
         memcpy(rpc_ide.block,slot->data,512);
     } else if (ide_block_io(d->fd, rpc_ide.block, d->skip+rpc_ide.lba, writing)) {

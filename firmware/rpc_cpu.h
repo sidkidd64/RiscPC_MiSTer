@@ -18,6 +18,9 @@ extern unsigned rpc_profile79;
 #define RPC_HOT80 1
 #if !defined(RPC_BASE80)
 #define RPC_V81 1
+#if !defined(RPC_BASE81)
+#define RPC_V82 1
+#endif
 extern unsigned rpc_indexed81,rpc_wide81,rpc_bad_length81;
 extern unsigned rpc_return81[6];
 extern unsigned rpc_exitmask81;
@@ -26,6 +29,9 @@ void rpc_record81(unsigned ret, unsigned done, uint32_t next);
 #endif
 struct rpc_trace_stats80 {
     unsigned samples,edges,untrusted,cross,full,candidates,rebuild,direct,indirect,hit,miss;
+#ifdef RPC_V82
+    unsigned observed82,tried82,armed82,remap82,rejected82,spent82;
+#endif
 };
 extern struct rpc_trace_stats80 rpc_trace80;
 extern unsigned rpc_profile80;
@@ -187,11 +193,11 @@ static inline void rpc_confirm_linear(struct rpc_watch *w,const uint32_t *base,
 // their physical code watch after startup. They may never enter the
 // ordinary C retry path. A sample is only a hint, never a permission.
 // The caller supplies the current backing from a valid RAM fetch grant.
-static inline int rpc_retry_snapshot(struct rpc_watch *w,const uint32_t **trusted,
+static inline int rpc_rearm_snapshot(struct rpc_watch *w,const uint32_t **trusted,
                                     const uint32_t *base,const uint32_t *copy,
                                     unsigned offset,unsigned n,int enable)
 {
-    if (rpc_stream_active || *trusted || !base || w->prev ||
+    if (*trusted || !base || w->prev ||
         w->trusted!=trusted || w->revoked!=base || !n || n>256 || offset>256-n ||
         memcmp(base+offset,copy,n*sizeof(*copy))) return 0;
     if (!enable) return 1;
@@ -205,6 +211,15 @@ static inline int rpc_retry_snapshot(struct rpc_watch *w,const uint32_t **truste
     rpc_watch_regions(w,regions);
     w->retry=0; // the next overlap returns to snapshots, with no new retry
     return 1;
+}
+// Keep playback out of the desktop profiler. The sampled stream recorder
+// checks its own live mapping only after an entire A32 chain has returned.
+static inline int rpc_retry_snapshot(struct rpc_watch *w,const uint32_t **trusted,
+                                    const uint32_t *base,const uint32_t *copy,
+                                    unsigned offset,unsigned n,int enable)
+{
+    return !rpc_stream_active &&
+        rpc_rearm_snapshot(w,trusted,base,copy,offset,n,enable);
 }
 extern int rpc_rewatch_destination(uint32_t pc,const uint32_t *base,int enable);
 extern const uint32_t *rpc_rom_base;

@@ -20,9 +20,69 @@ static struct j_vote80 j_votes80[J_SLOTS];
 static uint16_t j_queue80[32];
 static unsigned j_wait80,j_countdown80=53,j_seed80=0x5eed1234;
 
+#if defined(RPC_V82) && !defined(RPC_NO_REARM82)
+// A stream often populates writable code/data pages once, then enters
+// their blocks only via native links. Those hits never reach j_valid's
+// ordinary C retry. Charge one vote per *different* sampled slice and
+// one attempt per slot until the next complete translation reset.
+// No per-edge work in the normal A32 linker. A slot collision or a
+// wrapped timestamp can only change when we check, never what we trust.
+enum { J_REARM82=4 };
+static struct j_heat82 {
+    uint16_t last;
+    uint8_t votes;
+} j_retry82[J_SLOTS];
+
+static void j_sample82(unsigned slot,unsigned *candidate)
+{
+    ++rpc_trace80.observed82;
+    struct j_heat82 *h=j_retry82+slot;
+    if (h->votes==J_REARM82) { ++rpc_trace80.spent82; return; }
+    // completed is a multiple of 200 outside the interpreter's counters.
+    uint16_t slice=(uint16_t)(rpc_batch.completed>>3);
+    if (h->votes && h->last==slice) return;
+    h->last=slice;
+    if (h->votes<J_REARM82-1) { ++h->votes; return; }
+    if (*candidate==J_SLOTS) {
+        *candidate=slot;
+        h->votes=J_REARM82;
+    }
+}
+
+// At most one scan of both write banks per sampled chain. Do this after
+// learning so no event can retroactively qualify for trace training.
+// Nothing here walks a guest page table or accesses a device.
+static void j_rearm82(unsigned slot)
+{
+    struct j_block *b=j_cache+slot;
+    uint32_t pc=b->key&~3u;
+    struct rpc_watch *w=j_watch+slot;
+    const struct mapping *m=rpc_entry(pc,0);
+    ++rpc_trace80.tried82;
+    if (b->trusted || (b->other&J_TRACE) || !b->count || b->count>J_MAX ||
+        w->prev || w->trusted!=&b->trusted || !w->revoked) {
+        ++rpc_trace80.rejected82;
+        return;
+    }
+    if (m->tag!=rpc_tag(pc) || m->base!=w->revoked) {
+        ++rpc_trace80.remap82;
+        return;
+    }
+    // Compare the entire linear body, even if a shorter prefix ran.
+    // rpc_watch_code refuses page tables and revokes direct write grants
+    // (including aliases and secondary ways) before publishing trust.
+    if (rpc_rearm_snapshot(w,&b->trusted,m->base,j_snapshot[slot],
+                           (pc>>2)&255,b->count,1)) ++rpc_trace80.armed82;
+    else ++rpc_trace80.rejected82;
+}
+#endif
+
 static void j_clear80(void)
 {
     memset(j_votes80,0,sizeof j_votes80);
+#if defined(RPC_V82) && !defined(RPC_NO_REARM82)
+    memset(j_retry82,0,sizeof j_retry82);
+#endif
     j_wait80=0;
     j_countdown80=53;
 }
@@ -52,6 +112,9 @@ static __attribute__((noinline)) void j_learn80(unsigned hops,uint32_t mask)
 {
     ++rpc_trace80.samples;
     rpc_trace80.edges+=hops;
+#if defined(RPC_V82) && !defined(RPC_NO_REARM82)
+    unsigned candidate=J_SLOTS;
+#endif
 #if defined(RPC_V81) && !defined(RPC_NO_RAS81)
     struct j_ras81 ras={.depth=0};
 #endif
@@ -65,6 +128,10 @@ static __attribute__((noinline)) void j_learn80(unsigned hops,uint32_t mask)
         if (!n || n>b->count || !b->trusted) {
 #ifdef RPC_V81
             rpc_bad_length81+=!n || n>b->count;
+#endif
+#if defined(RPC_V82) && !defined(RPC_NO_REARM82)
+            if (rpc_stream_active && n && n<=b->count && !(b->other&J_TRACE))
+                j_sample82(slot,&candidate);
 #endif
             ++rpc_trace80.untrusted;
             continue;
@@ -99,6 +166,9 @@ static __attribute__((noinline)) void j_learn80(unsigned hops,uint32_t mask)
             j_queue80[j_wait80++]=slot;
         }
     }
+#if defined(RPC_V82) && !defined(RPC_NO_REARM82)
+    if (candidate!=J_SLOTS) j_rearm82(candidate);
+#endif
 }
 
 // Instrument only Profile80. PUSH/POP preserves even a dirty register

@@ -3324,7 +3324,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.81 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.82 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3355,7 +3355,7 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.81 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.82 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76
@@ -3382,6 +3382,11 @@ int main(int argc, char **argv)
     rpc_profile80=trace80 && !strcmp(trace80,"1");
 #else
     puts("JIT80 active=0");
+#endif
+#ifdef RPC_V82
+    puts("JIT82 active=1");
+#else
+    puts("JIT82 active=0");
 #endif
 #ifdef RPC_V81
     puts("JIT81 active=1");

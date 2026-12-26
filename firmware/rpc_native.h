@@ -1377,6 +1377,7 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
     j_finish(p,1024|n);
 }
 
+#include "rpc_short82.h"
 #include "rpc_region78.h"
 #ifdef RPC_HOT80
 #include "rpc_trace80.h"
@@ -1393,8 +1394,8 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     // Each body stays within one page. Successor keys include the ISA
     // width and the chain rejects a count of zero before using the cell.
     if (cpsr==15 && pc>=0x03fffc00u) { block->heat=128; return; }
-    struct j_emit e,part[2];
-    unsigned cut[2]={0,0};
+    struct j_emit e,part[J_CUTS82];
+    unsigned cut[J_CUTS82]={0};
     memset(&e,0,offsetof(struct j_emit,code));
     e.psr=cpsr==15 ? 4 : 5;
     const uint32_t *base=src-((pc>>2)&255);
@@ -1408,15 +1409,11 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     // At most 64 words per operation (including a 16-register transfer).
     // Stay entirely within the current subpage or return to the decoder.
     while (n<J_MAX && (pc^cursor)<1024 && e.at<=J_BODY-80) {
-        // Two independent entry points suit the frequent 4..15 step
-        // ends. Limit copied code on large memory-heavy bodies. The
-        // common full-length path gets no new checks or spills.
-        if (n>=4 && n<=11 && e.at<=64) {
-            unsigned k=n>=8;
-            if (!cut[k] && (!k || n>=cut[0]+3)) {
-                j_prefix(&part[k],&e,n);
-                cut[k]=n;
-            }
+        // A cut is never inside a fused group, writeback or PC commit.
+        unsigned which=j_cut82(cut,n,e.at);
+        if (which<J_CUTS82) {
+            j_prefix(&part[which],&e,n);
+            cut[which]=n;
         }
         unsigned offset=(cursor>>2)&255;
         uint32_t opcode=base[offset];
@@ -1712,6 +1709,9 @@ follow78: ;
         unsigned extra=(part[k].at*4+J_UNIT-1)/J_UNIT;
         // Bound extra storage per owner and keep all forms together.
         if (units+extra>J_PER_PAGE || units+extra>full+7) continue;
+#if defined(RPC_V82) && !defined(RPC_NO_SHORT82)
+        if (k==1 && cut[2] && cut[2]<n) extra=j_pack82(part,cut,n,J_PER_PAGE-units);
+#endif
         start[k]=units;
         units+=extra;
     }

@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Isolated foreground attach test. Simulate DDR, MiSTer main and the guest."""
+import mmap
+import os
+from pathlib import Path
+import struct
+import subprocess as sp
+import tempfile
+import threading
+import time
+from test_menu import STUB, menu_unlocked, wait_for
+
+
+HERE = Path(__file__).resolve().parent
+OLD, NEW = 0x52504350, 0x52504352
+IDLE, REPLY = 0x5c000000, 17*4
+ATTACH = '--menu-attach82'
+
+
+def build(root):
+    # Reuse the same argument recorder as the old launcher, with a record
+    # of guest options. The executable never opens a real hardware device.
+    stub = STUB.replace('    puts("Watching");', '''
+    const char *names[]={"OVERLAY82","SVGA73","MONITOR","PROFILE78","PROFILE79",
+                         "PROFILE80","TRACE_NAME","TEST82","STREAM_LOAD","STREAM_STM",NULL};
+    for (unsigned i=0;names[i];i++) {
+        char var[64];
+        snprintf(var,sizeof var,"RISCPC_%s",names[i]);
+        const char *v=getenv(var);
+        printf("%s=%s\\n",var,v?v:"");
+    }
+    puts("Watching");''')
+    for leaf in ('stub.c','rpc_menu.h','rpc_osd.h'):
+        s = stub if leaf=='stub.c' else (HERE/leaf).read_text()
+        # Rewrite the real device paths after /tmp so absolute paths in
+        # a system temporary directory need no special handling.
+        for src, dst in (('/tmp/',str(root/'tmp')+'/'), ('/media/fat',root/'media/fat'),
+                         ('/dev/mem',root/'tmp/ddr'), ('/proc/iomem',root/'tmp/iomem'),
+                         ('/dev/MiSTer_cmd',root/'dev/MiSTer_cmd')):
+            s = s.replace(src,str(dst))
+        (root/leaf).write_text(s)
+    exe = root/'mock'
+    sp.run(['gcc','-std=gnu11','-Wall','-Werror','-O2','stub.c','-o',exe],check=True,cwd=root)
+    return exe
+
+
+def exercise(root):
+    tmp, media = root/'tmp', root/'media/fat/games/RiscPC'
+    core, fifo = tmp/'CORENAME', root/'dev/MiSTer_cmd'
+    live, log = media/'Icebird', media/'RiscPC.log'
+    for path in (tmp,live,media/'Bench81',fifo.parent):
+        path.mkdir(parents=True)
+    (tmp/'iomem').touch()
+    core.write_text('MENU')
+    log.write_text('Previous session\n')
+    os.mkfifo(fifo)
+    fd = os.open(fifo,os.O_RDONLY|os.O_NONBLOCK)
+    with (tmp/'ddr').open('w+b') as f:
+        f.truncate(4096)
+        ddr=mmap.mmap(f.fileno(),4096)
+    exe = build(root)
+    env={k:v for k,v in os.environ.items() if not k.startswith('RISCPC_')}
+    cmd = [NEW,0xc080,253,0]
+    done = threading.Event()
+    launches = []
+
+    def beat():
+        tick = 0
+        while not done.is_set():
+            version, caps, seq, choice = cmd[:]
+            tick = (tick+1) & 255
+            # Upper selection bits represent the live controls. Deliberately
+            # make them disagree with the immutable Start snapshot below.
+            live_choice=(~choice & 0x3f)<<8
+            struct.pack_into('<4I',ddr,0,tick<<24,0x52504346,
+                             tick<<24 | seq<<16 | caps | live_choice | choice,version)
+            done.wait(.013)
+
+    def press(cpu=0,boot=0,data=0,profile=False):
+        cmd[2:] = [(cmd[2]+1)&255, cpu | boot<<2 | data<<4 | int(profile)<<6]
+        wait_for(lambda: ddr[10]==cmd[2])
+
+    def no_load():
+        try:
+            request = os.read(fd,4096)
+        except BlockingIOError:
+            return
+        assert request==b'',request
+
+    def attach():
+        p=sp.Popen([exe,ATTACH],env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+        launches.append(p)
+        return p
+
+    def command(flag):
+        sp.run([exe,'--menu-'+flag],env=env,timeout=10,check=True,capture_output=True)
+
+    def reply():
+        return struct.unpack_from('<I',ddr,REPLY)[0]
+
+    def status(code):
+        old = reply()
+        expected = IDLE | cmd[2]<<8 | code
+        try:
+            wait_for(lambda: reply()!=old and reply() & 0xff00ffff == expected)
+        except AssertionError:
+            raise AssertionError((cmd,hex(expected),hex(reply()),log.read_text()[-500:]))
+        no_load()
+
+    def guest(cpu=0,boot=0,data=0,profile=False,rom='RISCOS.ROM'):
+        press(cpu,boot,data,profile)
+        def watching():
+            try:
+                text=log.read_text()
+            except FileNotFoundError:
+                return False
+            return 'Watching' in text and 'HPS exit=' not in text
+        wait_for(watching)
+        text=log.read_text()
+        disk=('HD4-46.hdf','Bench81/HD4-Plus.hdf','HD4.hdf','Editors.hdf')[boot]
+        extra=('', 'Demos.hdf','Pouet.hdf','HD5.hdf')[data]
+        args='[--hd4]['+str(media/disk)+']'
+        if data:
+            args+='[--hd5]['+str(media/extra)+']'
+        assert args+'['+str(media/rom)+']' in text,text
+        machine=('SA110/128','ARM610/128','ARM710/128','SA110/256')[cpu]
+        assert 'Machine '+machine in text,text
+        opts=dict(line.split('=',1) for line in text.splitlines() if line.startswith('RISCPC_'))
+        rma=not cpu and boot<2
+        assert opts['RISCPC_OVERLAY82']==('rma' if rma else '1'),opts
+        for flag in ('SVGA73','TEST82','STREAM_LOAD','STREAM_STM'):
+            assert opts['RISCPC_'+flag]=='1',opts
+        assert opts['RISCPC_MONITOR']==('1' if rma else ''),opts
+        for flag in ('PROFILE78','PROFILE79','PROFILE80'):
+            assert opts['RISCPC_'+flag]==('1' if profile else ''),opts
+        expected='Profile82' if profile else 'OSD82' if not rma else 'Games82' if boot else 'RMA82'
+        assert opts['RISCPC_TRACE_NAME']==expected,opts
+
+    def shutdown(snapshot=None):
+        (tmp/'guest-stop').touch()
+        wait_for(lambda: 'HPS exit=0' in log.read_text())
+        status(0)
+        assert 'Disk flushed' in log.read_text()
+        if snapshot:
+            assert (live/snapshot).read_bytes()==log.read_bytes(),snapshot
+
+    worker=threading.Thread(target=beat)
+    worker.start()
+    try:
+        # The attach command must never become a loader, even if the core
+        # changes while the watcher hands it off. No local RBF is present.
+        attach().wait(timeout=1)
+        no_load()
+        core.write_text('RiscPC')
+        # A v76 beacon can advertise every display capability. Only the
+        # profile ID distinguishes it from the new disk selector ABI.
+        cmd[:2]=[OLD,0xc080]
+        wait_for(lambda: struct.unpack_from('<I',ddr,12)[0]==OLD)
+        p=attach()
+        time.sleep(.16)
+        assert not reply()
+        core.write_text('MENU')
+        p.wait(timeout=1)
+        assert not reply()
+        no_load()
+        core.write_text('RiscPC')
+        cmd[:2]=[NEW,0xc080]
+        p=attach()
+        status(0)
+        assert p.poll() is None
+        attach().wait(timeout=1)
+        assert p.poll() is None
+        # Going straight back to the menu must exit the supervisor.
+        core.write_text('MENU')
+        p.wait(timeout=1)
+        assert menu_unlocked(tmp)
+        no_load()
+        print('PASS: attach82 requires a live v82 beacon, exits on menu and never sends load_core')
+
+        core.write_text('RiscPC')
+        p=attach()
+        status(0)
+        press()
+        status(1)    # missing ROM
+        (media/'RISCOS.ROM').write_bytes(b'Not a ROM')
+        (media/'HD4.hdf').write_bytes(b'Legacy')
+        press()
+        status(2)    # missing HD4-46 must not fall back to HD4
+        (media/'HD4-46.hdf').write_bytes(b'Normal')
+        press(boot=1)
+        status(2)    # missing optional Plus
+        press(data=2)
+        status(3)    # missing optional Pouet. Request has wrapped.
+        (media/'Pouet.hdf').write_bytes(b'Data')
+        status(3)    # adding the file cannot replay the previous edge
+        press(cpu=3)
+        status(1)
+        assert log.read_text()=='Previous session\n'
+        (media/'Bench81/HD4-Plus.hdf').write_bytes(b'Plus')
+        (media/'Editors.hdf').write_bytes(bytes(3542)+b'Editors   ')
+        for leaf in ('HD5.hdf','Demos.hdf','RISCOS256.ROM','RISCOS700.ROM'):
+            (media/leaf).write_bytes(b'Optional')
+        print('PASS: missing ROM, explicit boot and data selections, sequence wrap and no fallback')
+
+        guest()
+        press(cpu=1,boot=3)  # a second Start edge during the guest is ignored
+        shutdown('RMA82.log')
+        normal=(live/'RMA82.log').read_bytes()
+        guest(profile=True)
+        shutdown('Profile82.log')
+        guest(boot=1,data=2)
+        shutdown('Games82.log')
+        assert (live/'RMA82.log').read_bytes()==normal
+        guest(cpu=1,boot=0,data=1)
+        shutdown()
+        guest(cpu=2,boot=3,data=3,rom='RISCOS700.ROM')
+        shutdown()
+        guest(cpu=3,rom='RISCOS256.ROM')
+        shutdown()
+        guest(boot=2)
+        shutdown()
+        assert not list(media.rglob('Work.hdf'))
+        print('PASS: all CPU/disk slots, temporary overlay, diagnostic reset, independent snapshots')
+
+        (tmp/'guest-fail').touch()
+        press()
+        status(4)
+        (tmp/'guest-fail').unlink()
+        guest()
+        core.write_text('MENU')
+        p.wait(timeout=2)
+        assert menu_unlocked(tmp) and 'Disk flushed' in log.read_text()
+        no_load()
+        core.write_text('RiscPC')
+        p=attach()
+        status(0)
+        guest()
+        command('stop')
+        p.wait(timeout=2)
+        assert menu_unlocked(tmp) and 'Disk flushed' in log.read_text()
+        no_load()
+        print('PASS: retry, change of core during guest, foreground --menu-stop and lock release')
+
+        # A detached watcher owns its own FIFO. Running it twice must not
+        # create two supervisors. Stopping a session on the same core must
+        # leave it stopped until a subsequent core transition.
+        core.write_text('MENU')
+        try:
+            command('watch82')
+            command('watch82')
+            time.sleep(.31)
+            assert menu_unlocked(tmp)
+            core.write_text('RiscPC')
+            status(0)
+            guest()
+            command('stop')
+            assert menu_unlocked(tmp) and 'Disk flushed' in log.read_text()
+            previous=log.read_bytes()
+            time.sleep(.66)
+            assert menu_unlocked(tmp) and log.read_bytes()==previous
+            no_load()
+            core.write_text('MENU')
+            time.sleep(.45)
+            core.write_text('RiscPC')
+            status(0)
+            guest(boot=1)
+            core.write_text('MENU')
+            wait_for(lambda: menu_unlocked(tmp))
+            assert 'Disk flushed' in log.read_text()
+            no_load()
+        finally:
+            core.write_text('MENU')
+            command('unwatch82')
+        core.write_text('RiscPC')
+        time.sleep(.55)
+        assert menu_unlocked(tmp)
+        no_load()
+        print('PASS: background watch, duplicate enable, stop without relaunch, next entry and disable')
+    finally:
+        core.write_text('MENU')
+        done.set()
+        worker.join()
+        for p in launches:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(timeout=2)
+        os.close(fd)
+        ddr.close()
+
+
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory() as work:
+        exercise(Path(work).resolve())

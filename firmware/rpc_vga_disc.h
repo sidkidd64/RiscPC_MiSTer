@@ -2,6 +2,8 @@
 // Read-only, deliberately narrow FileCore lookup for the 128 MiB discs
 // made by adfs.py. A used disc may have shared fragments and an older
 // backup map. Never search for strings in unallocated space or user files.
+#ifndef RPC_VGA_DISC_H
+#define RPC_VGA_DISC_H
 struct vga_fix {
     uint32_t sector;
     uint8_t before[512], after[512];
@@ -162,3 +164,4 @@ static int rpc_vga_plan(int fd, struct vga_fix fixes[4])
     }
     return count;
 }
+#endif

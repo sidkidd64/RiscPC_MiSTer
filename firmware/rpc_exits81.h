@@ -6,11 +6,18 @@ enum rpc_reason81 { EXIT_SHORT81, EXIT_BUDGET81, EXIT_COLD81, EXIT_HANDOFF81, EX
                     EXIT_SWI81, EXIT_RESTORE81, EXIT_GUARD81, EXIT_LINK81, EXIT_REASONS81 };
 static struct rpc_totals81 {
     unsigned long long count[EXIT_REASONS81], tiny, empty;
+#ifdef RPC_V82
+    unsigned long long short_words, cuts12, cuts16, extended;
+#endif
 } rpc_exits81;
 static struct rpc_span81 {
     struct rpc_totals81 base;
     unsigned wide,indexed,kept,busy,revoked,returns[6],samples,bad_length;
     struct rpc_slot81 { uint32_t pc; unsigned n; } slot[512];
+#ifdef RPC_V82
+    struct rpc_slot81 planned;
+    unsigned planned_samples;
+#endif
 } rpc_spans81[3];
 unsigned rpc_exitmask81;
 static unsigned rpc_rng81=0x143d529bu;
@@ -21,6 +28,19 @@ void rpc_record81(unsigned ret,unsigned done,uint32_t next)
                   ret&2048 ? EXIT_LOAD81 : ret&4096 ? EXIT_SWI81 : ret&8192 ? EXIT_RESTORE81 :
                   ret&128 ? EXIT_GUARD81 : EXIT_LINK81;
     ++rpc_exits81.count[kind];
+#ifdef RPC_V82
+    // Only completed copies carry the short marker. A branch or fault
+    // inside one is an ordinary link/guard and cannot inflate the count.
+    if (kind==EXIT_SHORT81) {
+        unsigned n=ret&63;
+        rpc_exits81.short_words+=n;
+        if (n>=12) {
+            if (n<16) ++rpc_exits81.cuts12;
+            else ++rpc_exits81.cuts16;
+            rpc_exits81.extended+=n;
+        }
+    }
+#endif
     rpc_exits81.tiny+=done<=4;
     rpc_exits81.empty+=!done;
     // Pseudorandom thinning avoids phase lock with short loops. Cancel
@@ -34,6 +54,17 @@ void rpc_record81(unsigned ret,unsigned done,uint32_t next)
         struct rpc_span81 *s=&rpc_spans81[__builtin_ctz(bits)];
         struct rpc_slot81 *v=&s->slot[((next>>2)*2654435761u)>>23];
         ++s->samples;
+#ifdef RPC_V82
+        // Track the majority candidate among planned handoffs alone.
+        // Unlike the all-reasons table this is a single cancellation
+        // counter. Report the surviving minimum, not a frequency estimate.
+        if (kind==EXIT_HANDOFF81) {
+            ++s->planned_samples;
+            if (!s->planned.n) s->planned.pc=next;
+            if (s->planned.pc==next) ++s->planned.n;
+            else --s->planned.n;
+        }
+#endif
         if (!v->n) v->pc=next;
         if (next==v->pc) ++v->n;
         else --v->n;
@@ -59,6 +90,13 @@ static void rpc_close81(unsigned i,unsigned valid)
     const char *name=i==0 ? "desktop" : i==1 ? "scene" : "stream";
     unsigned invalid=rpc_bad_length81-s->bad_length;
     unsigned unwatched=rpc_trace80.untrusted-rpc_mark80[i].untrusted-invalid;
+#ifdef RPC_V82
+#define WATCH_DELTA82(field) (rpc_trace80.field##82-rpc_mark80[i].field##82)
+    printf("Watch82 scope=%s valid=%u observed=%u tried=%u armed=%u remap=%u rejected=%u spent=%u\n",
+           name,!!valid,WATCH_DELTA82(observed),WATCH_DELTA82(tried),WATCH_DELTA82(armed),
+           WATCH_DELTA82(remap),WATCH_DELTA82(rejected),WATCH_DELTA82(spent));
+#undef WATCH_DELTA82
+#endif
     printf("JIT81 scope=%s valid=%u wide_builds=%u indexed_builds=%u kept=%u busy=%u revoked=%u bad_length=%u unwatched=%u\n",
            name,!!valid,rpc_wide81-s->wide,rpc_indexed81-s->indexed,
            rpc_batch.watch_kept-s->kept,rpc_batch.watch_busy-s->busy,rpc_batch.unwatch-s->revoked,invalid,unwatched);
@@ -76,6 +114,14 @@ static void rpc_close81(unsigned i,unsigned valid)
     }
     if (!(rpc_exitmask81&(1u<<i))) return;
     rpc_exitmask81&=~(1u<<i);
+#ifdef RPC_V82
+    printf("Short82 scope=%s valid=%u words=%llu cuts12=%llu cuts16=%llu extended_words=%llu "
+           "planned_samples=%u planned_pc=%08x planned_min_hits=%u\n",
+           name,!!valid,rpc_exits81.short_words-s->base.short_words,
+           rpc_exits81.cuts12-s->base.cuts12,rpc_exits81.cuts16-s->base.cuts16,
+           rpc_exits81.extended-s->base.extended,s->planned_samples,
+           s->planned.n ? s->planned.pc : 0,s->planned.n);
+#endif
     struct rpc_slot81 best={0};
     for (unsigned k=0;k<512;k++) if (s->slot[k].n>best.n) best=s->slot[k];
     unsigned long long total=0,d[EXIT_REASONS81];

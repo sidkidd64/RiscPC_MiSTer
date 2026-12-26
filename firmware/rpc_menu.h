@@ -88,9 +88,12 @@ static int rpc_test_core73(void)
 
 #define RPC_MENU_CTL "/tmp/riscpc48-menu.fifo"
 
+// Local to the attach process. The guest receives only the resulting profile.
+static int rpc_session82;
+
 static unsigned rpc_log_kib(void)
 {
-    return (rpc_test_core81() || rpc_test_core80() || rpc_test_core79() || rpc_test_core78() || rpc_test_core77() ||
+    return (rpc_session82 || rpc_test_core81() || rpc_test_core80() || rpc_test_core79() || rpc_test_core78() || rpc_test_core77() ||
             rpc_test_core76() || rpc_test_core75() || rpc_test_core74()) ? 960u : 512u;
 }
 
@@ -165,12 +168,16 @@ static unsigned rpc_read_mask77(void)
 
 static void rpc_guest_affinity77(int bench)
 {
-    int unpinned=!bench && (rpc_test_core81() || rpc_test_core80() || rpc_test_core79() || rpc_test_core78());
+    int unpinned=!bench && (rpc_session82 || rpc_test_core81() || rpc_test_core80() || rpc_test_core79() || rpc_test_core78());
     int test=unpinned || (!bench && rpc_test_core77());
     const char *trace=test ? getenv("RISCPC_TRACE_NAME") : NULL;
     // Keep all comparisons since v78 on the same scheduling policy.
     const char *pin=test && !unpinned ? getenv("RISCPC_PIN77") : NULL;
     const char *profile=!trace ? "unknown" :
+                        !strcmp(trace,"RMA82") ? "RMA82" :
+                        !strcmp(trace,"Profile82") ? "Profile82" :
+                        !strcmp(trace,"Games82") ? "Games82" :
+                        !strcmp(trace,"OSD82") ? "OSD82" :
                         !strcmp(trace,"IceBench81") ? "IceBench81" :
                         !strcmp(trace,"IceControl80") ? "IceControl80" :
                         !strcmp(trace,"Profile81") ? "Profile81" :
@@ -307,6 +314,10 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
+            !strcmp(test,"RMA82")       ? RPC_MENU_DIR "Icebird/RMA82.log" :
+            !strcmp(test,"Profile82")   ? RPC_MENU_DIR "Icebird/Profile82.log" :
+            !strcmp(test,"Games82")     ? RPC_MENU_DIR "Icebird/Games82.log" :
+            !strcmp(test,"OSD82")       ? RPC_MENU_DIR "Icebird/OSD82.log" :
             !strcmp(test,"RMA81")       ? RPC_MENU_DIR "Compare81/RMA81.log" :
             !strcmp(test,"RMA80")       ? RPC_MENU_DIR "Compare80/RMA80.log" :
             !strcmp(test,"VGA81")       ? RPC_MENU_DIR "Compare81/VGA81.log" :
@@ -351,7 +362,8 @@ static void rpc_menu_snapshot(int logfd, const char *data)
             !strcmp(test,"RMA70")      ? RPC_MENU_DIR "Compare70/RMA70.log" : NULL;
         if (path) {
             struct stat st;
-            const char *dir=strstr(path,"/Compare81/") ? RPC_MENU_DIR "Compare81" :
+            const char *dir=strstr(path,"/Icebird/") ? RPC_MENU_DIR "Icebird" :
+                            strstr(path,"/Compare81/") ? RPC_MENU_DIR "Compare81" :
                             strstr(path,"/Compare80/") ? RPC_MENU_DIR "Compare80" :
                             strstr(path,"/Compare79/") ? RPC_MENU_DIR "Compare79" :
                             strstr(path,"/Compare78/") ? RPC_MENU_DIR "Compare78" :
@@ -385,11 +397,82 @@ static void rpc_menu_snapshot(int logfd, const char *data)
 
 #include "rpc_osd.h"
 
+// The watcher only observes Main. It does not own the active guest's FIFO,
+// the HPS lock or the DDR window. Each rising edge gets ONE attach attempt.
+// Losing the race to an older script, a stale bitstream, or a stop request
+// cannot reload the core. Entering a different core rearms the watcher.
+#define RPC_WATCH_FIFO82 "/tmp/riscpc82-watch.fifo"
+static int rpc_menu(int argc, char **argv);
+static int rpc_watch82(int stop)
+{
+    if (mkfifo(RPC_WATCH_FIFO82,0600) && errno!=EEXIST) return 1;
+    int ctl=open(RPC_WATCH_FIFO82,(stop?O_WRONLY:O_RDWR)|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if (ctl<0 && stop && errno==ENXIO) return 0;
+    struct stat st;
+    if (ctl<0 || fstat(ctl,&st) || !S_ISFIFO(st.st_mode) || st.st_uid!=geteuid() ||
+        st.st_nlink!=1 || (st.st_mode&0077)) return 1;
+    if (stop) {
+        signal(SIGPIPE,SIG_IGN);
+        if (write(ctl,"Q",1)!=1) return 1;
+        struct pollfd end={ctl,0,0};
+        return !(poll(&end,1,3000)>0 && (end.revents&POLLERR));
+    }
+    if (flock(ctl,LOCK_EX|LOCK_NB)) {
+        if (errno!=EWOULDBLOCK) return 1;
+        puts("RiscPC 82 bereits bereit.");
+        return 0;
+    }
+    // Before closing the terminal ensure the watch file isn't 0, 1 or 2.
+    if (ctl<3) {
+        int fd=fcntl(ctl,F_DUPFD_CLOEXEC,3);
+        if (fd<0) return 1;
+        close(ctl);
+        ctl=fd;
+    }
+    int nullfd=open("/dev/null",O_RDWR);
+    if (nullfd<0 || chdir("/")) return 1;
+    fflush(NULL);
+    pid_t daemon=fork();
+    if (daemon<0) return 1;
+    if (daemon) return 0;
+    if (setsid()<0) _exit(1);
+    signal(SIGHUP,SIG_IGN);
+    signal(SIGCHLD,SIG_DFL);
+    for (int i=0;i<3;i++) if (dup2(nullfd,i)<0) _exit(1);
+    if (nullfd>2) close(nullfd);
+    struct pollfd wake={ctl,POLLIN,0};
+    int armed=1;
+    pid_t supervisor=0;
+    for (;;) {
+        int n=poll(&wake,1,200);
+        if (n<0 && errno==EINTR) continue;
+        if (n) _exit(n<0);
+        if (supervisor) {
+            pid_t done=waitpid(supervisor,NULL,WNOHANG);
+            if (done==supervisor || (done<0 && errno==ECHILD)) supervisor=0;
+        }
+        if (!hdmi_core()) { armed=1; continue; }
+        if (!armed || supervisor) continue;
+        armed=0;
+        pid_t child=fork();
+        if (!child) {
+            close(ctl);
+            char *args[]={"riscpc","--menu-attach82",NULL};
+            _exit(rpc_menu(2,args));
+        }
+        if (child>0) supervisor=child;
+    }
+}
+
 static int rpc_menu(int argc, char **argv)
 {
     int bench = !strcmp(argv[1],"--menu-benchmark");
     int stop = !strcmp(argv[1],"--menu-stop");
-    int osd = !strcmp(argv[1],"--menu-osd");
+    if (argc==2 && !strcmp(argv[1],"--menu-watch82")) return rpc_watch82(0);
+    if (argc==2 && !strcmp(argv[1],"--menu-unwatch82")) return rpc_watch82(1);
+    rpc_session82 = !strcmp(argv[1],"--menu-attach82");
+    if (rpc_session82 && !hdmi_core()) return 1;
+    int osd = rpc_session82 || !strcmp(argv[1],"--menu-osd");
     int burst_cpu = !strcmp(argv[1],"--menu-burst");
     int manual = !strcmp(argv[1],"--menu-wait");
     if ((bench || stop || osd) ? argc != 2 :
@@ -428,6 +511,15 @@ static int rpc_menu(int argc, char **argv)
     if (lock < 0 || flock(lock,LOCK_EX|LOCK_NB)) {
         puts("HPS schon aktiv. Erst stoppen.");
         return 1;
+    }
+    if (rpc_session82) {
+        // Foreground, strictly attach-only. There is deliberately no command
+        // FIFO, RBF lookup, delayed start or retry on this path.
+        if (!hdmi_core()) return 1;
+        signal(SIGCHLD,SIG_DFL);
+        int fd=rpc_open_log(RPC_MENU_DIR "Icebird/Menu.log",0);
+        if (fd<0) return 1;
+        return rpc_osd_loop(ctl,lock,fd);
     }
     // Keep the last desktop log until a valid new start request arrives.
     int logfd = osd ? rpc_open_log(RPC_MENU_DIR "OSD.log",0) : rpc_menu_log(bench);
