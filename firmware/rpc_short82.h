@@ -4,9 +4,14 @@
 // selector reads only the remaining budget in r11's low byte. Never alter
 // a running body, borrow a live guest operand, or spend a speculative hop.
 #if defined(RPC_V82) && !defined(RPC_NO_SHORT82)
-enum { J_CUTS82=4 };
+enum { J_NORMAL82=4 };
 #else
-enum { J_CUTS82=2 };
+enum { J_NORMAL82=2 };
+#endif
+#if defined(RPC_V83) && !defined(RPC_NO_FOUR83)
+enum { J_CUTS82=J_NORMAL82+3 };
+#else
+enum { J_CUTS82=J_NORMAL82 };
 #endif
 
 // Called only before a complete guest instruction or fused sequence.
@@ -14,7 +19,13 @@ enum { J_CUTS82=2 };
 // copy unless the 8..11 form can act as its fallback.
 static inline unsigned j_cut82(const unsigned *cut,unsigned n,unsigned at)
 {
-    if (n<4 || n>=4*(J_CUTS82+1) || at>64) return J_CUTS82;
+    if (n<4 || n>=4*(J_NORMAL82+1) || at>64) return J_CUTS82;
+#if defined(RPC_V83) && !defined(RPC_NO_FOUR83)
+    // Keep the original small form intact. Capture additional complete
+    // boundaries only on the desktop, never inside a fused operation.
+    if (n<8 && cut[0] && n>cut[0] && !rpc_stream_active && at<=48)
+        return J_NORMAL82+n-5;
+#endif
     unsigned k=(n>>2)-1;
     if (cut[k] || (k && n<cut[k-1]+3) || (k>=2 && !cut[1])) return J_CUTS82;
     return k;
@@ -34,7 +45,7 @@ static __attribute__((noinline,cold,section("rpc_build"))) unsigned j_pack82(
     // the same publication page. Neither existing form can be displaced.
     unsigned limit=(base+5<cells ? base+5 : cells)*words;
     unsigned total=dst->at, top=1;
-    for (unsigned k=2;k<J_CUTS82;++k) {
+    for (unsigned k=2;k<J_NORMAL82;++k) {
         if (!cut[k] || cut[k]>=n) break;
         unsigned next=total+part[k].at+(k==2 ? 3 : 2);
         if (next>limit || next>J_WORDS) break;

@@ -59,21 +59,47 @@ static void j_rearm82(unsigned slot)
     struct rpc_watch *w=j_watch+slot;
     const struct mapping *m=rpc_entry(pc,0);
     ++rpc_trace80.tried82;
+#ifdef RPC_V83
+    int video83=m->tag==rpc_tag(pc) && rpc_video_backing83(m->base);
+    rpc_trace80.vram83+=video83;
+#endif
     if (b->trusted || (b->other&J_TRACE) || !b->count || b->count>J_MAX ||
         w->prev || w->trusted!=&b->trusted || !w->revoked) {
+#ifdef RPC_V83
+        ++rpc_trace80.detached83;
+#endif
         ++rpc_trace80.rejected82;
         return;
     }
     if (m->tag!=rpc_tag(pc) || m->base!=w->revoked) {
+#ifdef RPC_V83
+        if (m->tag!=rpc_tag(pc)) ++rpc_trace80.missing83;
+        else ++rpc_trace80.moved83;
+#endif
         ++rpc_trace80.remap82;
         return;
     }
     // Compare the entire linear body, even if a shorter prefix ran.
     // rpc_watch_code refuses page tables and revokes direct write grants
     // (including aliases and secondary ways) before publishing trust.
-    if (rpc_rearm_snapshot(w,&b->trusted,m->base,j_snapshot[slot],
-                           (pc>>2)&255,b->count,1)) ++rpc_trace80.armed82;
-    else ++rpc_trace80.rejected82;
+    int ok;
+#ifdef RPC_WATCH83
+    if (video83) {
+        ok=rpc_arm_video83(w,&b->trusted,m->base,j_snapshot[slot],pc,b->count);
+        rpc_trace80.armed83+=ok;
+    } else
+#endif
+    ok=rpc_rearm_snapshot(w,&b->trusted,m->base,j_snapshot[slot],
+                          (pc>>2)&255,b->count,1);
+    if (ok) ++rpc_trace80.armed82;
+    else {
+#ifdef RPC_V83
+        if (rpc_rearm_snapshot(w,&b->trusted,m->base,j_snapshot[slot],
+                               (pc>>2)&255,b->count,0)) ++rpc_trace80.blocked83;
+        else ++rpc_trace80.stale83;
+#endif
+        ++rpc_trace80.rejected82;
+    }
 }
 #endif
 

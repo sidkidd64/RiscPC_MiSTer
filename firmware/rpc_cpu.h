@@ -20,6 +20,13 @@ extern unsigned rpc_profile79;
 #define RPC_V81 1
 #if !defined(RPC_BASE81)
 #define RPC_V82 1
+#if !defined(RPC_BASE82)
+#define RPC_V83 1
+#if !defined(RPC_NO_WATCH83) && !defined(RPC_NO_REARM82)
+#define RPC_WATCH83 1
+#endif
+void rpc_record83(unsigned ret, unsigned done, uint32_t next, unsigned left);
+#endif
 #endif
 extern unsigned rpc_indexed81,rpc_wide81,rpc_bad_length81;
 extern unsigned rpc_return81[6];
@@ -31,6 +38,9 @@ struct rpc_trace_stats80 {
     unsigned samples,edges,untrusted,cross,full,candidates,rebuild,direct,indirect,hit,miss;
 #ifdef RPC_V82
     unsigned observed82,tried82,armed82,remap82,rejected82,spent82;
+#ifdef RPC_V83
+    unsigned vram83,armed83,writes83,detached83,stale83,blocked83,missing83,moved83;
+#endif
 #endif
 };
 extern struct rpc_trace_stats80 rpc_trace80;
@@ -122,6 +132,7 @@ struct rpc_batch {
     unsigned watch_kept; // disjoint stores that kept the page's code watched
     unsigned watch_busy; // disjoint writes retiring a busy mixed-use page
     unsigned fast_vram, fast_alias, native_vram, native_stm;
+    unsigned vector83, resume83, status83; // retired without decoder re-entry
 };
 extern struct rpc_batch rpc_batch;
 #ifndef RPC_BASE79
@@ -165,6 +176,13 @@ static inline void rpc_unlink(struct rpc_watch *w)
     w->prev=NULL;
 }
 extern void rpc_watch_code(struct rpc_watch *,const uint32_t *,const uint32_t **);
+#ifdef RPC_V83
+extern int rpc_video_backing83(const uint32_t *);
+#ifdef RPC_WATCH83
+extern int rpc_arm_video83(struct rpc_watch *,const uint32_t **,const uint32_t *,
+                           const uint32_t *,unsigned,unsigned);
+#endif
+#endif
 // Only a freshly compiled linear block gets one retry. A second store
 // after rearming leaves it on snapshots until the next compilation.
 enum { RPC_REARM_HITS=32 };

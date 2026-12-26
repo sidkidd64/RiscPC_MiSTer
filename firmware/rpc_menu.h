@@ -174,10 +174,12 @@ static void rpc_guest_affinity77(int bench)
     // Keep all comparisons since v78 on the same scheduling policy.
     const char *pin=test && !unpinned ? getenv("RISCPC_PIN77") : NULL;
     const char *profile=!trace ? "unknown" :
-                        !strcmp(trace,"RMA82") ? "RMA82" :
-                        !strcmp(trace,"Profile82") ? "Profile82" :
-                        !strcmp(trace,"Games82") ? "Games82" :
-                        !strcmp(trace,"OSD82") ? "OSD82" :
+                        !strcmp(trace,"RMA83") ? "RMA83" :
+                        !strcmp(trace,"NoWatch83") ? "NoWatch83" :
+                        !strcmp(trace,"NoWatchP83") ? "NoWatchP83" :
+                        !strcmp(trace,"Profile83") ? "Profile83" :
+                        !strcmp(trace,"Games83") ? "Games83" :
+                        !strcmp(trace,"OSD83") ? "OSD83" :
                         !strcmp(trace,"IceBench81") ? "IceBench81" :
                         !strcmp(trace,"IceControl80") ? "IceControl80" :
                         !strcmp(trace,"Profile81") ? "Profile81" :
@@ -314,10 +316,12 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
-            !strcmp(test,"RMA82")       ? RPC_MENU_DIR "Icebird/RMA82.log" :
-            !strcmp(test,"Profile82")   ? RPC_MENU_DIR "Icebird/Profile82.log" :
-            !strcmp(test,"Games82")     ? RPC_MENU_DIR "Icebird/Games82.log" :
-            !strcmp(test,"OSD82")       ? RPC_MENU_DIR "Icebird/OSD82.log" :
+            !strcmp(test,"RMA83")       ? RPC_MENU_DIR "Icebird/RMA83.log" :
+            !strcmp(test,"NoWatch83")       ? RPC_MENU_DIR "Icebird/NoWatch83.log" :
+            !strcmp(test,"NoWatchP83")       ? RPC_MENU_DIR "Icebird/NoWatchP83.log" :
+            !strcmp(test,"Profile83")   ? RPC_MENU_DIR "Icebird/Profile83.log" :
+            !strcmp(test,"Games83")     ? RPC_MENU_DIR "Icebird/Games83.log" :
+            !strcmp(test,"OSD83")       ? RPC_MENU_DIR "Icebird/OSD83.log" :
             !strcmp(test,"RMA81")       ? RPC_MENU_DIR "Compare81/RMA81.log" :
             !strcmp(test,"RMA80")       ? RPC_MENU_DIR "Compare80/RMA80.log" :
             !strcmp(test,"VGA81")       ? RPC_MENU_DIR "Compare81/VGA81.log" :
@@ -419,7 +423,7 @@ static int rpc_watch82(int stop)
     }
     if (flock(ctl,LOCK_EX|LOCK_NB)) {
         if (errno!=EWOULDBLOCK) return 1;
-        puts("RiscPC 82 bereits bereit.");
+        puts("RiscPC-Helfer bereits bereit.");
         return 0;
     }
     // Before closing the terminal ensure the watch file isn't 0, 1 or 2.

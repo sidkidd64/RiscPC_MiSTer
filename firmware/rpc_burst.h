@@ -78,6 +78,10 @@ dispatch:
         if (next != cycle) {
             cycle = next;
             r15 = arm.reg[15];
+#ifdef RPC_VECTOR83
+            // A completed native bridge may have changed address width.
+            mask=arm.r15_mask;
+#endif
             // Native dispatch validates AL or a taken SWI/return predicate.
             // Other words use the ordinary predicate and decoder path.
             // The direct handlers retire exactly

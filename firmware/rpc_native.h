@@ -1378,6 +1378,7 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
 }
 
 #include "rpc_short82.h"
+#include "rpc_four83.h"
 #include "rpc_region78.h"
 #ifdef RPC_HOT80
 #include "rpc_trace80.h"
@@ -1715,6 +1716,15 @@ follow78: ;
         start[k]=units;
         units+=extra;
     }
+#if defined(RPC_V83) && !defined(RPC_NO_FOUR83)
+    if (start[0] && !rpc_stream_active && cut[0]<7) {
+        // Give every existing form priority, including 8..19. Insert
+        // any extra cells immediately before the optional large entry.
+        unsigned extra=j_pack83(part,cut,n,J_PER_PAGE-units);
+        if (start[1]) start[1]+=extra;
+        units+=extra;
+    }
+#endif
     if (!j_pool) {
         if (sysconf(_SC_PAGESIZE)!=4096) goto unavailable;
         j_pool=mmap(NULL,J_PAGES*4096u,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
@@ -1926,9 +1936,13 @@ static inline int j_valid(struct j_block *b,unsigned slot,const uint32_t *base,
 // read to arm_exec. No AL instruction can equal the scalar sentinel.
 // Full slices and pending interrupts always publish the last native PC.
 enum { J_SCALAR_READ = 1 };
+#include "rpc_vector83.h"
 static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_native(unsigned cycle)
 {
     unsigned native_base=cycle, lastpc=0, last=0;
+#ifdef RPC_VECTOR83
+restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
+#endif
     unsigned psr_bit=cpsr==15, suffix=rpc_tag(0);
     // RPCEmu permits MRC into R15 to change its low bits without a
     // bank change. Keep that unusual 26-bit state in the interpreter.
@@ -1998,7 +2012,35 @@ static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_n
         unsigned done=budget-(state&255), prefix=ret&63, hops=(state>>8)&255;
 #ifdef RPC_V81
         if (__builtin_expect(rpc_exitmask81,0))
+#ifdef RPC_V83
+            rpc_record83(ret,done,(arm.reg[15]-8)&mask,state&255u);
+#else
             rpc_record81(ret,done,(arm.reg[15]-8)&mask);
+#endif
+#endif
+#if defined(RPC_V83) && !defined(RPC_NO_FOUR83)
+        // A completed short copy always retires at least four words.
+        // The returned descriptor is its exact owner even on zero hops.
+        // Skip the generic rollback and all guard/handler classification.
+        if (ret&1024) {
+            const struct j_block *owner=(const struct j_block *)(uintptr_t)(unsigned)result;
+            unsigned index=prefix-1;
+            uint32_t site=owner->other&J_TRACE ? j_snapshot[owner-j_cache][index]
+                                               : (owner->key&~3u)+index*4;
+            const struct mapping *fetch=mappings[0]+owner->fetch;
+            if (pccache!=(site>>10) && fetch->tag==rpc_tag(site)) {
+                pccache2=fetch->base;
+                pccache=site>>10;
+            }
+            rpc_batch.links+=hops;
+            rpc_batch.chains+=hops;
+            ++rpc_batch.partial;
+            rpc_batch.partial_steps+=prefix;
+            cycle+=done;
+            rpc_instruction(site,fetch->base[(site>>2)&255],cycle-1);
+            rpc_batch.translated+=cycle-native_base;
+            return cycle;
+        }
 #endif
         if (hops) {
             rpc_batch.links+=hops;
@@ -2117,6 +2159,21 @@ direct:
                         if (ret&512) ++rpc_batch.direct_deferred;
                         cycle+=done;
                         rpc_batch.translated+=cycle-native_base;
+#ifdef RPC_VECTOR83
+                        if (!rpc_stream_active && done) {
+                            unsigned advanced=rpc_bridge83(opcode,cycle);
+                            if (advanced) {
+                                cycle+=advanced;
+                                // Same explicit scalar exit as a failed load.
+                                // A new trace must see the very next fetch.
+                                if (!rpc_batch.boundary || rpc_batch.trace || arm.event)
+                                    return cycle | ((uint64_t)J_SCALAR_READ<<32);
+                                if (rpc_batch.boundary-cycle<2) return cycle;
+                                native_base=cycle;
+                                goto restart83;
+                            }
+                        }
+#endif
                         return cycle | ((uint64_t)opcode<<32);
                     }
                 }
@@ -2136,6 +2193,7 @@ ordinary:
             rpc_batch.empty_guards+=!done;
             break;
         }
+#if !defined(RPC_V83) || defined(RPC_NO_FOUR83)
         if (ret&1024) {
             // This prefix replaces the final scalar fetches. Hand off
             // their actual page and live backing together, even on an
@@ -2153,6 +2211,7 @@ ordinary:
             rpc_batch.partial_steps+=prefix;
             break;
         }
+#endif
         // Bits 8 and 9 avoid repeating the same successor lookup in C.
         if (ret&512) break;
         if (ret&256) {

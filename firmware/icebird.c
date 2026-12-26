@@ -401,8 +401,24 @@ struct mapping (*mappings)[RPC_GRANTS] = grants[0];
 // interpreter entry to a tag and a pointer (8 bytes on Cortex-A9).
 static uint32_t mapped_pa[2][RPC_ROWS][RPC_GRANTS];
 static uint8_t table_used[(RPC_RAM_MAX + 2*MIB) / 1024];
+#ifdef RPC_WATCH83
+// Bit 0 marks a translation table. Bit 1 makes a 1 KiB physical VRAM
+// quarter ineligible for every existing fast pixel/STM store. Each of
+// the eight mirrors maps to the same entry. No extra per-pixel check.
+enum { RPC_VIDEO_WATCH83=2 };
+static struct rpc_watch *watched[(RPC_RAM_MAX + 2*MIB) / 1024];
+#else
 static struct rpc_watch *watched[RPC_RAM_MAX / 1024];
+#endif
 static int watch_ram;
+
+#ifdef RPC_V83
+int rpc_video_backing83(const uint32_t *base)
+{
+    uintptr_t offset=(uintptr_t)base-(uintptr_t)video;
+    return video && offset<2*MIB && !(offset&1023);
+}
+#endif
 
 static void revoke_writes(uint32_t pa)
 {
@@ -420,11 +436,27 @@ static void revoke_writes(uint32_t pa)
 void rpc_watch_code(struct rpc_watch *w,const uint32_t *base,const uint32_t **trusted)
 {
     uintptr_t offset=(uintptr_t)base-(uintptr_t)main_ram;
-    if (!watch_ram || offset>=rpc_ram_bytes || (offset&1023)) return;
-    unsigned page=offset>>10;
-    if (table_used[page]) return;
+    if (!watch_ram) return;
+    unsigned page;
+#ifdef RPC_WATCH83
+    if (offset>=rpc_ram_bytes && rpc_stream_active && rpc_video_backing83(base)) {
+        page=(RPC_RAM_MAX+((uintptr_t)base-(uintptr_t)video))>>10;
+        if (table_used[page]!=RPC_VIDEO_WATCH83) {
+            // Remember the compiled backing only. Keep comparing every
+            // instruction until a *sampled* retry qualifies the page.
+            w->trusted=trusted;
+            w->revoked=base;
+            return;
+        }
+    } else
+#endif
+    {
+        if (offset>=rpc_ram_bytes || (offset&1023)) return;
+        page=offset>>10;
+        if (table_used[page]) return;
+        if (!watched[page]) revoke_writes(RAM+offset);
+    }
     struct rpc_watch **head=watched+page;
-    if (!*head) revoke_writes(RAM+offset);
     w->trusted=trusted;
     w->prev=head;
     w->next=*head;
@@ -435,6 +467,26 @@ void rpc_watch_code(struct rpc_watch *w,const uint32_t *base,const uint32_t **tr
     *trusted=base;
     ++rpc_batch.watches;
 }
+
+#ifdef RPC_WATCH83
+// Between native chains only. No page walk, no new permission. All VRAM
+// write grants are already tracked. Live DMA reads VRAM but cannot alter
+// guest bytes. A scanout page can lose this protection on its first store.
+int rpc_arm_video83(struct rpc_watch *w,const uint32_t **trusted,const uint32_t *base,
+                    const uint32_t *copy,unsigned pc,unsigned n)
+{
+    const struct mapping *m=rpc_entry(pc,0);
+    if (!rpc_stream_active || !watch_ram || !rpc_video_backing83(base) ||
+        m->tag!=rpc_tag(pc) || m->base!=base ||
+        !rpc_rearm_snapshot(w,trusted,base,copy,(pc>>2)&255,n,0)) return 0;
+    unsigned page=(RPC_RAM_MAX+((uintptr_t)base-(uintptr_t)video))>>10;
+    if (table_used[page]&1u) return 0;
+    table_used[page]=RPC_VIDEO_WATCH83;
+    rpc_watch_code(w,base,trusted);
+    w->retry=0;
+    return *trusted!=NULL;
+}
+#endif
 
 static void invalidate_mappings(void)
 {
@@ -451,6 +503,10 @@ void rpc_stream_mode(unsigned on)
     // At an arm_exec boundary. No stale code, watches or read grants
     // can survive a policy change. Keep all guest and device state.
     rpc_reset_translations();
+#ifdef RPC_WATCH83
+    // Drop even pages whose last block was evicted. Keep table markers.
+    for (unsigned i=RPC_RAM_MAX>>10;i<sizeof table_used;i++) table_used[i]&=1u;
+#endif
     invalidate_mappings();
     const char *opt=on ? getenv("RISCPC_STREAM_STM") : NULL;
     rpc_stream_stm=on && (!opt || strcmp(opt,"0"));
@@ -591,6 +647,22 @@ unsigned rpc_stm_page80(uint32_t list,uint32_t va,uint32_t pc,uint32_t *page)
 #endif
 
 
+// Unlink every alias before the next fetch. RAM blocks may have one
+// matching linear retry left. Non-linear traces can never rearm.
+static inline void rpc_drop_watches(unsigned page)
+{
+    do {
+        struct rpc_watch *w=watched[page];
+        const uint32_t *base=*w->trusted;
+        unsigned retry=w->retry;
+        *w->trusted=NULL;
+        rpc_unlink(w);
+        w->revoked=base;
+        w->retry=retry;
+    } while (watched[page]);
+    ++rpc_batch.unwatch;
+}
+
 static inline void track_store(uint32_t a, uint32_t value, unsigned width)
 {
     // Both byte and word stores (including STM) reach this point. A stale
@@ -623,22 +695,18 @@ static inline void track_store(uint32_t a, uint32_t value, unsigned width)
             }
             ++rpc_batch.watch_busy;
         }
-        // Revoke every VA on an overlap or a write to a translation table.
-        // Keep the exact backing for a single possible retry after a
-        // run of matching linear snapshots. Traces have no retry.
-        do {
-            struct rpc_watch *w=watched[page];
-            const uint32_t *base=*w->trusted;
-            unsigned retry=w->retry;
-            *w->trusted=NULL;
-            rpc_unlink(w);
-            w->revoked=base;
-            w->retry=retry;
-        } while (watched[page]);
-        ++rpc_batch.unwatch;
+        rpc_drop_watches(page);
     }
     if (table_used[page]) {
-        invalidate_mappings();
+#ifdef RPC_WATCH83
+        // A VRAM watch protects the entire quarter. Even a disjoint
+        // byte store takes down all aliases before the next fetch.
+        if (table_used[page]&RPC_VIDEO_WATCH83) {
+            if (watched[page]) rpc_drop_watches(page);
+            ++rpc_trace80.writes83;
+        }
+#endif
+        if (table_used[page]&1u) invalidate_mappings();
         table_used[page] = 0;
     }
     if (a < RAM) track_vram(a, value, width);
@@ -2070,8 +2138,8 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
 #ifdef ICEBIRD_HDMI
     if (kind != PEEK && (pa - RAM < rpc_ram_bytes || pa - VRAM < 16*MIB)) {
         unsigned page = backing_page(pa);
-        if (!table_used[page]) {
-            table_used[page] = 1;
+        if (!(table_used[page]&1u)) {
+            table_used[page] |= 1u;
             // A previously writable page just became a translation table.
             // Revoke direct stores through *all* existing RAM aliases.
             // VRAM always uses the tracked path, including its mirrors.
@@ -3324,7 +3392,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.82 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.83 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3355,7 +3423,7 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.82 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.83 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76
@@ -3382,6 +3450,15 @@ int main(int argc, char **argv)
     rpc_profile80=trace80 && !strcmp(trace80,"1");
 #else
     puts("JIT80 active=0");
+#endif
+#ifdef RPC_V83
+#ifdef RPC_WATCH83
+    puts("JIT83 active=1 video_watch=1");
+#else
+    puts("JIT83 active=1 video_watch=0");
+#endif
+#else
+    puts("JIT83 active=0 video_watch=0");
 #endif
 #ifdef RPC_V82
     puts("JIT82 active=1");

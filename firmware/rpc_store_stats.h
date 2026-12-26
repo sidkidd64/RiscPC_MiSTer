@@ -22,7 +22,10 @@ static unsigned store_cause(uint32_t pc,uint32_t opcode)
     unsigned tag=rpc_tag(va), hit=(m->tag&~RPC_TRACKED)==tag;
     uint32_t pa=hit ? mapped_pa[memmode][2][m-mappings[2]] : physical(va,PEEK);
     if (pa==UINT32_MAX) return RPC_ST_UNKNOWN;
-    if (pa-VRAM<16*MIB) return table_used[backing_page(pa)] ? RPC_ST_TABLE : RPC_ST_VRAM;
+    if (pa-VRAM<16*MIB) {
+        unsigned flags=table_used[backing_page(pa)];
+        return (flags&1u) ? RPC_ST_TABLE : flags ? RPC_ST_WATCH : RPC_ST_VRAM;
+    }
     if (pa-RAM>=rpc_ram_bytes) return RPC_ST_OTHER;
     if (table_used[backing_page(pa)]) return RPC_ST_TABLE;
     if (watched[backing_page(pa)]) return RPC_ST_WATCH;
