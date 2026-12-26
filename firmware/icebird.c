@@ -42,6 +42,9 @@ uint32_t rpc_rom_bytes;
 #define RPC_PATH79 1
 volatile struct rpc_count79 rpc_counts79 __attribute__((aligned(8)));
 unsigned rpc_profile79;
+#define RPC_PATH80 1
+struct rpc_trace_stats80 rpc_trace80;
+unsigned rpc_profile80;
 unsigned rpc_joins79, rpc_products79, rpc_calls79;
 uint32_t rpc_loops78, rpc_loads78, rpc_branches78;
 // Fixed for this process. Query only when compiling a block, never
@@ -522,13 +525,14 @@ unsigned rpc_pixel_write(uint32_t *page,uint32_t va,uint32_t value,uint32_t site
     return 1;
 }
 static unsigned vram_batches;
-int rpc_vram_stm(uint32_t opcode, uint32_t addr, uint32_t pc)
+// A single aligned VRAM quarter is already granted. Both the
+// scalar path and the in-chain helper keep identical pitch, dirty,
+// coverage and 64-bit write accounting, even on mirrored pages.
+static inline __attribute__((always_inline))
+void rpc_stm_words(unsigned off,unsigned mask,unsigned bytes,uint32_t pc)
 {
-    uint32_t pa=rpc_vram_grant(addr);
-    if (!pa) return 0;
-    unsigned off=pa&(2*MIB-4), bytes=arm_ldm_stm_offset(opcode);
     uint32_t *dst=video+(off>>2);
-    unsigned zeros=0, mask=opcode&0x7fff;
+    unsigned zeros=0;
     while (mask) {
         uint32_t word=arm.reg[__builtin_ctz(mask)];
         *dst++=word;
@@ -550,8 +554,38 @@ int rpc_vram_stm(uint32_t opcode, uint32_t addr, uint32_t pc)
     zero_stores+=zeros;
     last_store_pc=pc;
     ++vram_batches;
+}
+int rpc_vram_stm(uint32_t opcode, uint32_t addr, uint32_t pc)
+{
+    uint32_t pa=rpc_vram_grant(addr);
+    if (!pa) return 0;
+    unsigned off=pa&(2*MIB-4), bytes=arm_ldm_stm_offset(opcode);
+    rpc_stm_words(off,opcode&0x7fff,bytes,pc);
     return 1;
 }
+
+#ifndef RPC_BASE79
+// Only the native stream stub can call here. Like rpc_pixel_write it
+// receives a fresh tracked write grant with matching VA and privilege,
+// excluding the current fetch backing. Never look up a second row or
+// keep a backing across calls. Reject the entire transfer on a span,
+// descriptor alias, tracked RAM or non-VRAM page before any store.
+__attribute__((noipa,used))
+unsigned rpc_stm_page80(uint32_t list,uint32_t va,uint32_t pc,uint32_t *page)
+{
+    uintptr_t offset=(uintptr_t)page-(uintptr_t)video;
+    uintptr_t index=(offset>>10)|(offset<<(8*sizeof(offset)-10));
+    unsigned pos=va&1020;
+    unsigned bytes=arm_ldm_stm_offset(list);
+    if (!list || list>0x7fff || !arm.stm_writeback_at_end || (arm.event&0x40) ||
+        rpc_batch.reference || pos+bytes>1024 || index>=(2*MIB>>10) ||
+        table_used[(RPC_RAM_MAX>>10)+index]) return 0;
+    rpc_stm_words((unsigned)offset+pos,list,bytes,pc);
+    ++rpc_batch.native_stm;
+    return 1;
+}
+#endif
+
 
 static inline void track_store(uint32_t a, uint32_t value, unsigned width)
 {
@@ -3279,7 +3313,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.79 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.80 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3310,7 +3344,7 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.79 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.80 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76
@@ -3330,6 +3364,13 @@ int main(int argc, char **argv)
     const char *meter79=getenv("RISCPC_PROFILE79");
     rpc_profile79=meter79 && !strcmp(meter79,"1");
     printf("Meter79 enabled=%u\n",rpc_profile79);
+#endif
+#ifdef RPC_HOT80
+    puts("JIT80 active=1");
+    const char *trace80=getenv("RISCPC_PROFILE80");
+    rpc_profile80=trace80 && !strcmp(trace80,"1");
+#else
+    puts("JIT80 active=0");
 #endif
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no

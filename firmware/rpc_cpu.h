@@ -12,6 +12,15 @@ struct rpc_count79 {
 };
 extern volatile struct rpc_count79 rpc_counts79;
 extern unsigned rpc_profile79;
+#if defined(__arm__) && !defined(RPC_DISABLE_NATIVE) && !defined(RPC_BASE79) && \
+    !defined(RPC_BASE78) && !defined(RPC_CHAIN77) && !defined(RPC_CHAIN76)
+#define RPC_HOT80 1
+#endif
+struct rpc_trace_stats80 {
+    unsigned samples,edges,untrusted,cross,full,candidates,rebuild,direct,indirect,hit,miss;
+};
+extern struct rpc_trace_stats80 rpc_trace80;
+extern unsigned rpc_profile80;
 
 #define RPC_STATUS_HANDOFF 1
 #define RPC_PARTIAL_JIT 1
@@ -101,6 +110,10 @@ struct rpc_batch {
     unsigned fast_vram, fast_alias, native_vram, native_stm;
 };
 extern struct rpc_batch rpc_batch;
+#ifndef RPC_BASE79
+#define RPC_STM80 1
+extern unsigned rpc_stm_page80(uint32_t list,uint32_t va,uint32_t pc,uint32_t *page);
+#endif
 extern unsigned rpc_pixel_write(uint32_t *page,uint32_t va,uint32_t value,uint32_t site);
 extern unsigned rpc_boot_repeat(unsigned cycle,const uint32_t *page);
 // Only the guest CPU writes live main RAM. One reverse link per native

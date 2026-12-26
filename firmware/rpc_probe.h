@@ -230,14 +230,26 @@ static int probe_start(int mode)
 // Separate baselines let the 20 s scene sample overlap the full
 // stream. Never mix guest work before the chosen boundary into a rate.
 static struct { struct rpc_count79 mark; unsigned long long start; } rpc_span79[3];
+static struct rpc_trace_stats80 rpc_mark80[3];
 static void rpc_count79_begin(unsigned i)
 {
+    rpc_mark80[i]=rpc_trace80;
     if (!rpc_profile79) return;
     rpc_span79[i].mark=rpc_counts79;
     rpc_span79[i].start=steps;
 }
 static void rpc_count79_end(unsigned i,unsigned valid)
 {
+#ifdef RPC_HOT80
+#define DELTA80(field) (rpc_trace80.field-rpc_mark80[i].field)
+    printf("Trace80 scope=%s valid=%u samples=%u edges=%u candidates=%u cross=%u "
+           "untrusted=%u full=%u rebuild=%u direct=%u indirect=%u profile=%u hit=%u miss=%u\n",
+           i==0 ? "desktop" : i==1 ? "scene" : "stream",!!valid,
+           DELTA80(samples),DELTA80(edges),DELTA80(candidates),DELTA80(cross),
+           DELTA80(untrusted),DELTA80(full),DELTA80(rebuild),DELTA80(direct),
+           DELTA80(indirect),rpc_profile80,DELTA80(hit),DELTA80(miss));
+#undef DELTA80
+#endif
     if (!rpc_profile79) return;
     const struct rpc_count79 a=rpc_counts79, b=rpc_span79[i].mark;
     unsigned long long guest=steps-rpc_span79[i].start;
