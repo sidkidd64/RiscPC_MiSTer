@@ -38,10 +38,24 @@ jobs:
           cp .github/workflows/icebird-osd82.yml core/source/
           printf '%s\n' "$GITHUB_SHA" "$TEMPLATE" "$QUARTUS" "$RPCEMU" > core/source/REVISIONS
           echo "FITTER_SEED=$FITTER_SEED" >> core/source/REVISIONS
+      - uses: actions/checkout@v4
+        with:
+          repository: andrewtimmins/rpcemu-extended
+          ref: ${{ env.RPCEMU }}
+          path: upstream
+          persist-credentials: false
       - name: Simulate the captured profile, launch handshake, VGA and sound
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends iverilog
+          sudo apt-get install -y --no-install-recommends iverilog gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+          mkdir -p cpu/src
+          cp firmware/{*.c,*.h,build.sh} cpu/
+          cp upstream/src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} cpu/src/
+          (cd cpu && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
+          arm-linux-gnueabihf-gcc -std=c11 -O3 -Wall -Wextra -Werror -static -s -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard fpga/icebird-live.c -lm -o riscpc-live
+          qemu-arm -cpu cortex-a9 ./riscpc-live --preview > build/frame.rgb565
+          qemu-arm -cpu cortex-a9 cpu/icebird --frame-test > build/frame.idx
+          qemu-arm -cpu cortex-a9 cpu/icebird --vga-test > build/frame.vga
           cd build
           for unit in link audio vga; do
             iverilog -g2012 -Wall -s "test_$unit" -o "../sim_$unit" rtl/icebird_link.sv "../fpga/test_$unit.sv"
