@@ -5,6 +5,14 @@
 #define RPC_CPU_H
 #include "cp15.h"
 #define RPC_TAIL_HANDOFF 1
+// Updated by emitted code only in an explicitly instrumented process.
+// The single guest thread snapshots these at completed slice boundaries.
+struct rpc_count79 {
+    unsigned long long entries, laps, words, fall, targets, reads;
+};
+extern volatile struct rpc_count79 rpc_counts79;
+extern unsigned rpc_profile79;
+
 #define RPC_STATUS_HANDOFF 1
 #define RPC_PARTIAL_JIT 1
 #define RPC_BOOT_POLL 1

@@ -1081,6 +1081,12 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
 
 #include "rpc_probe.h"
 
+#ifndef RPC_BASE78
+static struct {
+    unsigned enabled,scene_polls,scene_skipped,catchup_start;
+} cadence79;
+#endif
+
 // Live SA-110 only. The caller never enters this mode in the bootstrap,
 // chart, reference or FPGA simulation paths. One slice is 200 instructions.
 static void rpc_cadence_start(uint64_t now)
@@ -1092,6 +1098,10 @@ static void rpc_cadence_start(uint64_t now)
     cadence.idle_pcm=cadence.enabled && !cadence.legacy && (!opt || strcmp(opt,"5"));
     const char *base=getenv("RISCPC_BASE74");
     cadence.quiet75=cadence.idle_pcm && (!base || strcmp(base,"1"));
+#ifndef RPC_BASE78
+    // RISCPC_CADENCE=7 keeps the original seven-slice desktop policy.
+    cadence79.enabled=cadence.quiet75 && (!opt || strcmp(opt,"7"));
+#endif
     cadence.remaining=cadence.skipped=cadence.io=0;
     cadence.last=now;
     printf("Host cadence slice=200 max_slices=%u idle_pcm=%u\n",
@@ -1166,6 +1176,26 @@ static inline int rpc_cadence_room(uint64_t until_io,unsigned margin)
            until_io>margin;
 }
 
+#ifndef RPC_BASE78
+// Only the known 60 Hz 320x480/16 timing and a fully primed stream.
+// During a 10 ms SD0 hold the next action is a RAM probe or snapshot.
+// Stay two service periods clear of both, and keep the normal PCM clock
+// even while the FPGA drains an already populated output queue.
+static inline int rpc_stream_hold79(const struct rpc_audio *a)
+{
+    if (!cadence79.enabled || !rpc_stream_active || !rpc_realtime ||
+        !a->playing || a->queued<2*PCM_FADE || a->fade_in || a->debt || a->delay ||
+        !a->serial || a->remaining!=440 || a->hold!=PCM_RATE/100 ||
+        !sd0.initialized || !(sd0.control&0x20) || sd0.programming ||
+        (sd0.status&IOMD_DMA_STATUS_INTERRUPT) || a->generation!=sd0.generation ||
+        sd0.hz!=41666 || a->hz!=sd0.hz) return 0;
+    unsigned limit=a->probed ? a->hold : a->hold*3/4;
+    return a->credit+12<limit &&
+           (display.raw[0x84]&0x3ffe)-(display.raw[0x83]&0x3ffe)==320 &&
+           rpc_flyback_hz()==60;
+}
+#endif
+
 // All limits are in 500 ns ticks. An estimated duration only selects
 // the next poll. The host can still be descheduled. Charge such a span
 // in full and do not group again immediately after a slow interval.
@@ -1182,10 +1212,38 @@ static inline void rpc_cadence_next(uint64_t tick,uint64_t next_io,const struct 
         if (n>1 && dt>s->group_peak) s->group_peak=dt;
         if (dt>56*n) ++s->slow;
     }
-    if (!cadence.enabled || dt>56*n || io || arm.event || pcm->playing || pcm->queued ||
+#ifndef RPC_BASE78
+    if (probe_running==PROBE_SCENE78) {
+        ++cadence79.scene_polls;
+        cadence79.scene_skipped+=n-1;
+    }
+#endif
+    if (!cadence.enabled || dt>56*n || io || arm.event ||
         pcm->fade_out || pcm->retry || tick>=next_io) return;
     unsigned fast=dt<=40*n;
     uint64_t age=tick-pcm->tick, until_io=next_io-tick;
+    if (pcm->playing || pcm->queued) {
+#ifndef RPC_BASE78
+        // Budget one 45 us slice and 21 us for each other slice. The
+        // final poll may be due for PCM but must precede every other
+        // deadline. Never pay an active bank early.
+        if (fast && age<160 && rpc_stream_hold79(pcm)) {
+            unsigned skip=1+(age<118)+(age<76)+(age<34);
+            if (rpc_cadence_room(until_io,90+42*skip)) cadence.remaining=skip;
+            else if (skip>1 && rpc_cadence_room(until_io,132)) cadence.remaining=1;
+        }
+#endif
+        return;
+    }
+#ifndef RPC_BASE78
+    // A held silent desktop bank has spare room even at 20..28 us per
+    // slice. Three deferred checks at 35 us still fit before PCM is due.
+    if (!fast && !age && cadence79.enabled && rpc_quiet_screen75() &&
+        rpc_idle_hold(pcm,tick) && rpc_cadence_room(until_io,4*70)) {
+        cadence.remaining=3;
+        return;
+    }
+#endif
     if (fast && !cadence.legacy && !rpc_stream_active) {
         // A fresh PCM service is mandatory for a seven-slice group.
         // Six skipped boundaries of up to 40 ticks each still precede
@@ -1204,7 +1262,18 @@ static inline void rpc_cadence_next(uint64_t tick,uint64_t next_io,const struct 
         if (age>=250-90) return;
         unsigned skip=1+(age<250-132)+(age<250-174)+(age<250-216);
         if (rpc_cadence_room(until_io,48*(skip+1))) cadence.remaining=skip;
-        else if (skip>1 && rpc_cadence_room(until_io,96)) cadence.remaining=1;
+        else if (skip>1 && rpc_cadence_room(until_io,96)) {
+            cadence.remaining=1;
+#ifndef RPC_BASE78
+            // Use the available part of the interval near a desktop
+            // timer, flyback or link edge. Never reduce the margins.
+            if (skip>2 && cadence79.enabled && rpc_quiet_screen75() &&
+                rpc_idle_hold(pcm,tick)) {
+                if (skip>3 && rpc_cadence_room(until_io,192)) cadence.remaining=3;
+                else if (rpc_cadence_room(until_io,144)) cadence.remaining=2;
+            }
+#endif
+        }
         return;
     }
     // Preserve the v65 policy for slower slices and the explicit
@@ -1247,6 +1316,9 @@ static int rpc_jit78_report(unsigned periodic)
     loops=rpc_loops78;
     loads=rpc_loads78;
     branches=rpc_branches78;
+#if defined(RPC_PATH79) && !defined(RPC_BASE78)
+    printf("Paths79 joins=%u products=%u calls=%u\n",rpc_joins79,rpc_products79,rpc_calls79);
+#endif
     printf("JIT78 loops=%u loads=%u branches=%u\n",loops,loads,branches);
     return 1;
 #else
@@ -1381,6 +1453,7 @@ static void rpc_scene78_finish(struct rpc_scene78 *sample,const struct hdmi_port
     int failed=probe_stop(count,&total);
     sample->state=SCENE78_OFF;
     unsigned usable=complete && !failed && total>=100 && p->acknowledgements!=sample->ack;
+    rpc_count79_end(1,usable);
     printf("Scene78 profile ms=%llu samples=%u complete=%u usable=%u gaps=%u\n",
            (unsigned long long)(now-sample->start),total,complete,usable,gaps-sample->gaps);
     if (!usable) return;
@@ -1390,6 +1463,12 @@ static void rpc_scene78_finish(struct rpc_scene78 *sample,const struct hdmi_port
     printf("\nScene78 host");
     for (unsigned i=P_CLOCK;i<P_COUNT;++i) printf(" %s=%u",probe_names[i],count[i]);
     printf(" rest=%u\n",count[P_HOST]);
+#ifndef RPC_BASE78
+    unsigned skipped=cadence79.scene_skipped, polls=cadence79.scene_polls;
+    unsigned extra=cadence.stats.catchups-cadence79.catchup_start;
+    if (polls) printf("Cadence79 scene slices=%u polls=%u skipped=%u catchups=%u saved=%.1f%%\n",
+        polls+skipped,polls,skipped,extra,100.0*((double)skipped-extra)/(polls+skipped));
+#endif
 }
 
 static void rpc_scene78_update(struct rpc_scene78 *sample,const struct hdmi_port *p,
@@ -1408,6 +1487,11 @@ static void rpc_scene78_update(struct rpc_scene78 *sample,const struct hdmi_port
             return;
         }
         *sample=(struct rpc_scene78){SCENE78_SAMPLING,gaps,now,p->acknowledgements};
+#ifndef RPC_BASE78
+        cadence79.scene_polls=cadence79.scene_skipped=0;
+        cadence79.catchup_start=cadence.stats.catchups;
+#endif
+        rpc_count79_begin(1);
         puts("Scene78 sampling started");
     }
 }
@@ -1576,6 +1660,8 @@ static int hdmi_run(int simulate, int chart)
                 rpc_scene75_update(&port,&scene,now,pcm.audible,next);
                 if (next!=rpc_stream_active) {
                     cadence.remaining=0;
+                    if (next) rpc_count79_begin(2);
+                    else rpc_count79_end(2,1);
                     rpc_stream_mode(next);
                     rpc_rma_sample(next ? "stream_on":"stream_off",1);
                     printf("CPU stream active=%u hz=%u ms=%llu gaps=%u steps=%llu\n",

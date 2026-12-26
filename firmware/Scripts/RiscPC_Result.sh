@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RiscPC v0.0.78. Read the current log without launching a core.
+# RiscPC v0.0.79. Read the current log without launching a core.
 log=/media/fat/games/RiscPC/RiscPC.log
 if [ -f "$log" ] && [ -r "$log" ]; then
     awk '
@@ -18,14 +18,15 @@ if [ -f "$log" ] && [ -r "$log" ]; then
     /^Affinity77 / {
         pending = ""
         if (NF==5 && $2~/^requested=(0|0,1)$/ && $3~/^effective=(0|1|0,1|unknown)$/ &&
-            $4~/^fallback=[01]$/ && $5~/^profile=((Pin|RMA|VGA|Control)77|(Profile|RMA|VGA|Control)78)$/) {
+            $4~/^fallback=[01]$/ && $5~/^profile=((Pin|RMA|VGA|Control)77|(Profile|RMA|VGA|Control)7[89])$/) {
             pending=substr($5,9) "  CPU " substr($3,11) ($4=="fallback=1" ? " (Fallback)" : "")
             version="v0.0." substr($5,length($5)-1)
         }
     }
     /^RiscPC v[0-9.]+[a-z]? .*RPCEmu / {
         target20 = ($2=="v0.0.74" || $2=="v0.0.75" || $2=="v0.0.76" || $2=="v0.0.77")
-        target40 = ($2=="v0.0.78")
+        latest = ($2=="v0.0.79")
+        target40 = ($2=="v0.0.78" || latest)
         affinity = $2==version ? pending : ""
         pending = ""
         ticks = tickets = peak = checks = 0
@@ -39,9 +40,16 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         motion_ms = changes = repeats = spans = lead = span = 0
         stream = sessions = gaps = before = invalid = 0
         for (j=0; j<3; j++) instructions[j] = duration[j] = 0
-        profile = boot = transport = scene = ""
-        if (affinity ~ /^Profile78 /) scene="Demo-Profil ausstehend oder nicht verfuegbar."
+        profile = boot = transport = scene = engine = ""
+        if (affinity ~ /^Profile7[89] /) scene="Demo-Profil ausstehend oder nicht verfuegbar."
         samples = 0
+    }
+    /^JIT79 active=/ && latest && affinity {
+        engine = "JIT-Profil unklar."
+        if (NF==2 && $2=="active=1" && affinity !~ /^Control79 /)
+            engine = "JIT79 aktiv."
+        if (NF==2 && $2=="active=0" && affinity ~ /^Control79 /)
+            engine = "78er-Kontrolle aktiv."
     }
     /^Scene78 profile / && target40 {
         scene="Demo-Profil unvollstaendig."
@@ -195,9 +203,11 @@ if [ -f "$log" ] && [ -r "$log" ]; then
         } else ended=1
     }
     END {
-        print "RiscPC " (raster=="800x600/8" ? "800x600" : "640x480") " 256 Farben"
+        if (latest && !raster) print "RiscPC  Desktop nicht gemessen"
+        else print "RiscPC " (raster=="800x600/8" ? "800x600" : "640x480") " 256 Farben"
         if (model) print model
         if (affinity) print affinity
+        if (engine) print engine
         if (transport) print "320x480/16  " transport
         if (boot) print boot
         if (mean) {
@@ -220,7 +230,7 @@ if [ -f "$log" ] && [ -r "$log" ]; then
                 if (target40) print "40 MIPS in allen Fenstern  " (reached40==found ? "Ja" : "Nein")
             } else print "Dauertest ab 10 Fenstern"
         } else print "Noch keine 3 ruhigen Fenster in Folge."
-        if (ended && !mean) print "Zum Messen neu starten und 3 min warten."
+        if (ended && !mean && affinity !~ /^Profile79 /) print "Zum Messen neu starten und 3 min warten."
         if (invalid || stream) print "Stream-Messung unvollstaendig."
         else if (sessions) print "Stream-Phasen  " sessions "   PCM-Luecken  " gaps
         if (sessions && !invalid && !stream && spans==sessions) {

@@ -39,6 +39,10 @@ static unsigned long long gap_reads;
 const uint32_t *rpc_rom_base;
 uint32_t rpc_rom_bytes;
 #define RPC_LOOPS78 1
+#define RPC_PATH79 1
+volatile struct rpc_count79 rpc_counts79 __attribute__((aligned(8)));
+unsigned rpc_profile79;
+unsigned rpc_joins79, rpc_products79, rpc_calls79;
 uint32_t rpc_loops78, rpc_loads78, rpc_branches78;
 // Fixed for this process. Query only when compiling a block, never
 // while following a link. The control image retains the old chain too.
@@ -3275,7 +3279,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.78 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.79 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3306,7 +3310,7 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.78 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.79 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76
@@ -3318,6 +3322,14 @@ int main(int argc, char **argv)
     puts("JIT78 tier=0");
 #else
     puts("JIT78 tier=1");
+#endif
+#ifdef RPC_BASE78
+    puts("JIT79 active=0");
+#else
+    puts("JIT79 active=1");
+    const char *meter79=getenv("RISCPC_PROFILE79");
+    rpc_profile79=meter79 && !strcmp(meter79,"1");
+    printf("Meter79 enabled=%u\n",rpc_profile79);
 #endif
     if (!self) {
         // ROM has been fully loaded and mirrored. Physical ROM has no

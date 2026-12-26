@@ -47,7 +47,13 @@ static unsigned j_branch78(struct j_emit *e,uint32_t op,unsigned n,uint32_t pc)
     return 2;
 }
 
+#ifndef RPC_BASE78
+#include "rpc_path79.h"
+#endif
 struct j_plan78 {
+#ifndef RPC_BASE78
+    unsigned calls, link, products;
+#endif
     unsigned used, written, live, flags, needs_nzcv, force, alu;
     unsigned src[16], reg[16], words[J_MAX], check_at[2], checks;
     unsigned read, read_index, end_cc, fall;
@@ -67,17 +73,32 @@ static int j_plan_region78(struct j_plan78 *p,const struct j_emit *e,
                            const uint32_t *base,unsigned n)
 {
     unsigned pc=e->path[0];
+#ifndef RPC_BASE78
+    unsigned until=0, inverse=0;
+#endif
     for (unsigned g=0;g<16;++g) p->src[g]=g;
     for (unsigned i=0;i<n;++i) {
         uint32_t here=e->path[i], next=i+1<n ? e->path[i+1] : pc;
         unsigned offset=(here>>2)&255;
         if ((pc^here)>=1024 || offset>=254) return 0;
         uint32_t op=p->words[i]=base[offset];
+#ifndef RPC_BASE78
+        if (i<until) op=p->words[i]=(op&0x0fffffff)|inverse;
+#endif
         unsigned cond=op>>28, kind=(op>>25)&7, rn=(op>>16)&15;
         unsigned rd=(op>>12)&15, rm=op&15, s=(op>>20)&1;
         if (cond==15) return 0;
         if ((op&0x0f000000u)==0x0a000000u) {
             uint32_t target=here+8+((int32_t)(op<<8)>>6);
+#ifndef RPC_BASE78
+            if (e->folds79&(1u<<i)) {
+                until=i+2+(op&0xffffff);
+                if (until>=n || e->path[until]!=target || next!=here+4) return 0;
+                inverse=(cond^1)<<28;
+                if (!p->force) p->needs_nzcv=1;
+                continue;
+            }
+#endif
             if (next!=target || (cond!=14 && i+1!=n)) return 0;
             if (i+1==n) {
                 p->end_cc=cond;
@@ -92,12 +113,33 @@ static int j_plan_region78(struct j_plan78 *p,const struct j_emit *e,
             // Trace through AL register copies too. An invariant source
             // must still match at runtime, even for an immutable ROM.
             unsigned from=p->src[rm];
+#ifndef RPC_BASE78
+            if (from==16) {
+                if (p->link!=next) return 0;
+                if (i+1==n) p->end_cc=14;
+                continue;
+            }
+#endif
             if (from==15 || p->checks==2 ||
                 (i+1==n && (arm.reg[from]&arm.r15_mask)!=pc)) return 0;
             p->check_at[p->checks++]=(from<<8)|((next>>2)&255);
             if (i+1==n) p->end_cc=14;
             continue;
         }
+#ifndef RPC_BASE78
+        // At most one local call. Keep its LR value distinct from every
+        // entry register so a copied return cannot authorise another call.
+        if ((op>>24)==0xeb) {
+            if (p->calls || i+1==n || next!=here+8+((int32_t)(op<<8)>>6)) return 0;
+            ++p->calls;
+            p->link=here+4;
+            p->src[14]=16;
+            p->used|=1u<<14;
+            p->written|=1u<<14;
+            if (e->psr==4 && !p->force) p->needs_nzcv=1;
+            continue;
+        }
+#endif
         if (i+1==n || next!=here+4 || rd==15 || rn==15) return 0;
         if ((op&0xff300000)==0xe5100000) { // AL LDR[B] Rd,[Rn,+/-imm12]
             if (p->read || (p->written&(1u<<rn))) return 0;
@@ -108,11 +150,36 @@ static int j_plan_region78(struct j_plan78 *p,const struct j_emit *e,
             p->src[rd]=15;
             continue;
         }
-        if (kind>1 || (!kind && ((op&0x90)==0x90 || rm==15))) return 0;
+#ifndef RPC_BASE78
+        if (!kind && (op&0x90)==0x90 && j_multiply(op)) {
+            unsigned wide=(op>>23)&1, acc=(op>>21)&1, pred=cond!=14;
+            j_use78(p,rm);
+            j_use78(p,(op>>8)&15);
+            if (pred || (wide && acc)) j_use78(p,rn);
+            if (acc || (wide && pred)) j_use78(p,rd);
+            unsigned dest=(1u<<rn)|(wide ? 1u<<rd : 0);
+            p->used|=dest;
+            p->written|=dest;
+            p->src[rn]=15;
+            if (wide) p->src[rd]=15;
+            if (!p->force && (pred || s)) p->needs_nzcv=1;
+            p->flags|=s;
+            ++p->products;
+            ++p->alu;
+            continue;
+        }
+        if (!kind && rm==15) {
+            if (op&16) return 0;
+            if (e->psr==4 && !p->force) p->needs_nzcv=1;
+        }
+#else
+        if (!kind && rm==15) return 0;
+#endif
+        if (kind>1 || (!kind && (op&0x90)==0x90)) return 0;
         unsigned fn=(op>>21)&15, unary=fn==13 || fn==15, test=fn>=8 && fn<=11;
         if ((test && (!s || rd)) || (unary && rn)) return 0;
         if (!unary) j_use78(p,rn);
-        if (!kind) {
+        if (!kind && rm!=15) {
             j_use78(p,rm);
             if (op&16) {
                 unsigned rs=(op>>8)&15;
@@ -198,14 +265,36 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
         j_guard(&q,1,0);
     }
     if (p.read) j_invariant78(&q,p.read);
+#ifndef RPC_BASE78
+    if (rpc_profile79) je(&q,0xe92d1800); // PUSH {r11,r12} after all guards
+#endif
     unsigned save=p.flags || __builtin_popcount(p.used)>3;
     if (save) je(&q,0xe92d040e); // borrow r1-r3 and r10, 16 aligned bytes
     for (unsigned g=0;g<15;++g) if (p.live&(1u<<g)) j_load(&q,p.reg[g],g);
     if (p.needs_nzcv && p.flags) je(&q,0xe1a0c000|e->psr);
     unsigned top=q.at;
+#ifndef RPC_BASE78
+    // At most 200 laps. The chain uses only the low halfword here.
+    if (rpc_profile79) je(&q,0xe28bb801); // ADD r11,r11,#65536
+#endif
     if (p.needs_nzcv) je(&q,0xe128f000|(p.flags ? 12:e->psr));
     for (unsigned i=0;i<n;++i) {
         uint32_t op=p.words[i];
+#ifndef RPC_BASE78
+        if (e->folds79&(1u<<i)) {
+            je(&q,(op&0xf0000000)|0x028bb000|((op&0xffffff)+1));
+            continue;
+        }
+        if ((op>>24)==0xeb) {
+            j_value79(&q,p.reg[14],(int32_t)(e->path[i]-e->path[0])-4,e->psr==4 && p.flags);
+            continue;
+        }
+        if (!(op&0x0e000000) && (op&0x90)==0x90) {
+            unsigned hi=p.reg[(op>>16)&15], lo=(op&0x00a00000) ? p.reg[(op>>12)&15] : 0;
+            je(&q,(op&0xf0f00000u)|(hi<<16)|(lo<<12)|(p.reg[(op>>8)&15]<<8)|0x90|p.reg[op&15]);
+            continue;
+        }
+#endif
         if ((op&0x0f000000)==0x0a000000 || (op&0xfffffff0)==0xe1a0f000) continue;
         unsigned rd=p.reg[(op>>12)&15];
         if (p.read && i==p.read_index) {
@@ -217,6 +306,12 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
         if (fn>=8 && fn<=11) rd=0;
         unsigned arg;
         if (op&(1u<<25)) arg=op&4095;
+#ifndef RPC_BASE78
+        else if ((op&15)==15) {
+            j_value79(&q,12,(int32_t)(e->path[i]-e->path[0]),e->psr==4 && p.flags);
+            arg=12|(op&0xff0);
+        }
+#endif
         else {
             arg=p.reg[op&15] | (op&0xff0);
             if (op&16) arg=(arg&255)|(p.reg[(op>>8)&15]<<8);
@@ -231,6 +326,9 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
         unsigned words=(unsigned)(d<0 ? -d:d)>>2;
         if (words>=256) return;
         je(&q,inv|(d<0 ? 0x02444f00 : 0x02844f00)|words);
+#ifndef RPC_BASE78
+        if (rpc_profile79) je(&q,inv|0x038bb101); // ORRcc r11,r11,#1<<30
+#endif
         exit=q.at;
         je(&q,inv|0x0a000000);
     }
@@ -247,12 +345,19 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
     }
     for (unsigned g=0;g<15;++g) if (p.written&(1u<<g)) j_store(&q,g,p.reg[g]);
     if (save) je(&q,0xe8bd040e);
+#ifndef RPC_BASE78
+    if (rpc_profile79) j_meter79(&q,n,p.end_cc!=14);
+#endif
     j_link_return(&q,n);
     // Relative offsets within the fallback survive moving it as a unit.
     // Keep PC sampling metadata aligned with the copied grant checks.
     if (q.guards) {
+#ifndef RPC_BASE78
+        if (rpc_profile79) j_misses79(&q,p.checks);
+        else
+#endif
+            for (unsigned i=0;i<q.guards;++i) j_patch(&q,q.guard[i]&65535);
         if (q.at+e->at>J_WORDS) return;
-        for (unsigned i=0;i<q.guards;++i) j_patch(&q,q.guard[i]&65535);
         for (unsigned i=0;i<e->at;++i) {
             if (e->check[i>>4]&(1u<<(i&15))) q.check[q.at>>4]|=1u<<(q.at&15);
             je(&q,e->code[i]);
@@ -261,6 +366,10 @@ static void j_region78(struct j_emit *e,const uint32_t *base,unsigned n)
     memcpy(e->check,q.check,sizeof q.check);
     memcpy(e->code,q.code,q.at*sizeof(uint32_t));
     e->at=q.at;
+#ifndef RPC_BASE78
+    rpc_products79+=p.products;
+    rpc_calls79+=p.calls;
+#endif
     ++rpc_loops78;
     if (p.read) ++rpc_loads78;
 }

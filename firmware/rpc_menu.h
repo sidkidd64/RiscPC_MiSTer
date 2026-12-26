@@ -18,12 +18,19 @@
 
 #define RPC_MENU_DIR "/media/fat/games/RiscPC/"
 #define RPC_MENU_RBF "/media/fat/_Computer/RiscPC.rbf"
+#define RPC_MENU_TEST79 RPC_MENU_DIR "Compare79/RiscPC.rbf"
 #define RPC_MENU_TEST78 RPC_MENU_DIR "Compare78/RiscPC.rbf"
 #define RPC_MENU_TEST77 RPC_MENU_DIR "Compare77/RiscPC.rbf"
 #define RPC_MENU_TEST76 RPC_MENU_DIR "Compare76/RiscPC.rbf"
 #define RPC_MENU_TEST75 RPC_MENU_DIR "Compare75/RiscPC.rbf"
 #define RPC_MENU_TEST74 RPC_MENU_DIR "Compare74/RiscPC.rbf"
 #define RPC_MENU_TEST73 RPC_MENU_DIR "Compare73/RiscPC.rbf"
+
+static int rpc_test_core79(void)
+{
+    const char *opt=getenv("RISCPC_TEST79");
+    return opt && !strcmp(opt,"1");
+}
 
 static int rpc_test_core78(void)
 {
@@ -69,8 +76,8 @@ static int rpc_test_core73(void)
 
 static unsigned rpc_log_kib(void)
 {
-    return (rpc_test_core78() || rpc_test_core77() || rpc_test_core76() ||
-            rpc_test_core75() || rpc_test_core74()) ? 960u : 512u;
+    return (rpc_test_core79() || rpc_test_core78() || rpc_test_core77() ||
+            rpc_test_core76() || rpc_test_core75() || rpc_test_core74()) ? 960u : 512u;
 }
 
 static int rpc_open_log(const char *path, int rotate)
@@ -144,12 +151,16 @@ static unsigned rpc_read_mask77(void)
 
 static void rpc_guest_affinity77(int bench)
 {
-    int current78=!bench && rpc_test_core78();
-    int test=current78 || (!bench && rpc_test_core77());
+    int unpinned=!bench && (rpc_test_core79() || rpc_test_core78());
+    int test=unpinned || (!bench && rpc_test_core77());
     const char *trace=test ? getenv("RISCPC_TRACE_NAME") : NULL;
-    // Keep every v78 comparison on the same scheduling policy.
-    const char *pin=test && !current78 ? getenv("RISCPC_PIN77") : NULL;
+    // Keep every v78 and v79 comparison on the same scheduling policy.
+    const char *pin=test && !unpinned ? getenv("RISCPC_PIN77") : NULL;
     const char *profile=!trace ? "unknown" :
+                        !strcmp(trace,"Profile79") ? "Profile79" :
+                        !strcmp(trace,"Control79") ? "Control79" :
+                        !strcmp(trace,"VGA79") ? "VGA79" :
+                        !strcmp(trace,"RMA79") ? "RMA79" :
                         !strcmp(trace,"Profile78") ? "Profile78" :
                         !strcmp(trace,"Control78") ? "Control78" :
                         !strcmp(trace,"VGA78") ? "VGA78" :
@@ -247,7 +258,8 @@ static int rpc_menu_load(void)
     int fd = open("/dev/MiSTer_cmd",O_WRONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
-    const char *cmd=rpc_test_core78() ? "load_core " RPC_MENU_TEST78 "\n" :
+    const char *cmd=rpc_test_core79() ? "load_core " RPC_MENU_TEST79 "\n" :
+                    rpc_test_core78() ? "load_core " RPC_MENU_TEST78 "\n" :
                     rpc_test_core77() ? "load_core " RPC_MENU_TEST77 "\n" :
                     rpc_test_core76() ? "load_core " RPC_MENU_TEST76 "\n" :
                     rpc_test_core75() ? "load_core " RPC_MENU_TEST75 "\n" :
@@ -269,6 +281,10 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
+            !strcmp(test,"RMA79")       ? RPC_MENU_DIR "Compare79/RMA79.log" :
+            !strcmp(test,"VGA79")       ? RPC_MENU_DIR "Compare79/VGA79.log" :
+            !strcmp(test,"Profile79")   ? RPC_MENU_DIR "Compare79/Profile79.log" :
+            !strcmp(test,"Control79")   ? RPC_MENU_DIR "Compare79/Control79.log" :
             !strcmp(test,"RMA78")       ? RPC_MENU_DIR "Compare78/RMA78.log" :
             !strcmp(test,"VGA78")       ? RPC_MENU_DIR "Compare78/VGA78.log" :
             !strcmp(test,"Profile78")   ? RPC_MENU_DIR "Compare78/Profile78.log" :
@@ -301,7 +317,8 @@ static void rpc_menu_snapshot(int logfd, const char *data)
             !strcmp(test,"RMA70")      ? RPC_MENU_DIR "Compare70/RMA70.log" : NULL;
         if (path) {
             struct stat st;
-            const char *dir=strstr(path,"/Compare78/") ? RPC_MENU_DIR "Compare78" :
+            const char *dir=strstr(path,"/Compare79/") ? RPC_MENU_DIR "Compare79" :
+                            strstr(path,"/Compare78/") ? RPC_MENU_DIR "Compare78" :
                             strstr(path,"/Compare77/") ? RPC_MENU_DIR "Compare77" :
                             strstr(path,"/Compare76/") ? RPC_MENU_DIR "Compare76" :
                             strstr(path,"/Compare75/") ? RPC_MENU_DIR "Compare75" :
@@ -390,7 +407,8 @@ static int rpc_menu(int argc, char **argv)
         fflush(stdout);
         return rpc_menu_child(ctl,&logfd,burst,1);
     }
-    const char *rbf=rpc_test_core78() ? RPC_MENU_TEST78 :
+    const char *rbf=rpc_test_core79() ? RPC_MENU_TEST79 :
+                    rpc_test_core78() ? RPC_MENU_TEST78 :
                     rpc_test_core77() ? RPC_MENU_TEST77 :
                     rpc_test_core76() ? RPC_MENU_TEST76 :
                     rpc_test_core75() ? RPC_MENU_TEST75 :

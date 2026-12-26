@@ -90,6 +90,9 @@ struct j_emit {
     unsigned at, psr, apsr, forwarded;
     unsigned pending, flags, dirty, owner[10];
     unsigned guards, guarded, targets, skips[J_MAX];
+#ifndef RPC_BASE78
+    unsigned folds79;
+#endif
     unsigned control;     // AL MSR CPSR_c, direct handoff on mode change
     unsigned restore;     // taken 26-bit MOVS or LDM^, before any side effects
     unsigned taken_swi;   // predicated SWI whose taken path exits before retirement
@@ -1398,6 +1401,18 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         unsigned alu=group==1 || (!group && (opcode&0x90)!=0x90);
         // PC reads and 26-bit carry into status must observe every step.
         unsigned product=!group && (opcode&0x90)==0x90 && j_multiply(opcode);
+#if !defined(RPC_CHAIN77) && !defined(RPC_BASE78)
+        if (group==5 && (opcode>>28)<14 && !(opcode&(1u<<24)) &&
+            !e.targets && !(block->other&J_TRACE) && rpc_edges77()) {
+            unsigned count=j_join79(&e,base+offset,n,offset,cursor);
+            if (count) {
+                n+=count;
+                cursor+=4*count;
+                link=0;
+                continue;
+            }
+        }
+#endif
 #ifndef RPC_CHAIN77
         if (e.pending && e.dirty && offset<253 && !e.targets && n+1<J_MAX &&
             !(block->other&J_TRACE) && (group==5 || (alu && RD==15))) {
@@ -1718,8 +1733,14 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         // a previous block before the first successful link.
         "ldrd r10,r11,[sp,#48]\n"
         "ldr r8,[sp,#56]\n"
+#ifdef RPC_BASE78
         "ldr r4,[r0,#60]\n"
         "ldr r5,[r0,#64]\n"
+#else
+        // R15 and CPSR are adjacent words in arm.reg. A32 LDRD
+        // and STRD on ARMv7-A require only word alignment here.
+        "ldrd r4,r5,[r0,#60]\n"
+#endif
         "mov r12,r11,lsr #16\n"     // C-selected initial cell
         "uxth r11,r11\n"
         "b 1f\n"
@@ -1730,6 +1751,12 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "and r6,r12,#63\n"          // guard 128+n or known decoder tail 192+n
         "sub r11,r11,r6\n"
         "b 15f\n"
+#if !defined(RPC_BASE78) && !defined(RPC_CHAIN76)
+        // Unshifted TEQ at 22 preserves C. Only a short budget
+        // branches away. A cross-page hit falls through to the grant.
+        "19:\n"
+        "blo 20f\n"
+#endif
         "2:\n"
         // Cross-page edge. The fetch table starts 2048 bytes before
         // the read table. Load tag and base independently, so a valid
@@ -1740,10 +1767,19 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "add r7,r2,r9,lsl #3\n"
         "ldr r3,[r7,#-2048]\n"
         "ldr r1,[r7,#-2044]\n"
+#if defined(RPC_BASE78) || defined(RPC_CHAIN76)
         "cmp r3,r6\n"
         "bne 8f\n"
         "cmp r8,r1\n"
         "bne 18f\n"
+#else
+        // Never accept a matching backing if the grant differs.
+        // On either mismatch recheck the full tag at 28 before
+        // permitting the independent snapshot validation.
+        "cmp r3,r6\n"
+        "cmpeq r8,r1\n"
+        "bne 28f\n"
+#endif
         "4:\n"
         "ldr r8,[sp,#56]\n"         // shared pool load after all successful checks
         "mov r12,r12,lsr #16\n"
@@ -1802,7 +1838,11 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "rsbs r7,r7,r11,lsl #24\n"
         "22:\n"
         "teqhs r3,r6\n"
+#ifdef RPC_BASE78
         "bne 19f\n"
+#else
+        "bne 19b\n"
+#endif
         "cmp r8,r1\n"
         "beq 4b\n"
 #endif
@@ -1934,7 +1974,7 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "strd r6,r7,[r9,#8]\n"
         "ldmia r10,{r6,r8,r12,lr}\n"
         "b 9b\n"
-#ifndef RPC_CHAIN76
+#if !defined(RPC_CHAIN76) && defined(RPC_BASE78)
         "19:\n"
         "bhs 2b\n"  // page mismatch, otherwise try a short form
 #endif
@@ -1987,6 +2027,11 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "sub r11,r11,#256\n"
         "add r12,r12,#768\n"       // n-256 -> n|512: cold target
         "b 15f\n"
+#if !defined(RPC_BASE78) && !defined(RPC_CHAIN76)
+        "28:\n"
+        "cmp r3,r6\n"
+        "beq 18b\n"
+#endif
         "8:\n"
         "ldmia sp,{r10,r11,r12}\n"
         "sub r11,r11,#256\n"
@@ -2005,8 +2050,12 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "ldreq r12,[sp,#8]\n"
         "addeq r12,r12,#384\n"     // completed link, n-256 -> n|128
         "15:\n"
+#ifdef RPC_BASE78
         "str r4,[r0,#60]\n"
         "str r5,[r0,#64]\n"
+#else
+        "strd r4,r5,[r0,#60]\n"
+#endif
         // Return the same bounded host pointer instead of taking a
         // difference and re-indexing in C. The other word holds the
         // exit code (16 bits), hop count (8) and budget (8).

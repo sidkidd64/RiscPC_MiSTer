@@ -227,6 +227,29 @@ static int probe_start(int mode)
     return 1;
 }
 
+// Separate baselines let the 20 s scene sample overlap the full
+// stream. Never mix guest work before the chosen boundary into a rate.
+static struct { struct rpc_count79 mark; unsigned long long start; } rpc_span79[3];
+static void rpc_count79_begin(unsigned i)
+{
+    if (!rpc_profile79) return;
+    rpc_span79[i].mark=rpc_counts79;
+    rpc_span79[i].start=steps;
+}
+static void rpc_count79_end(unsigned i,unsigned valid)
+{
+    if (!rpc_profile79) return;
+    const struct rpc_count79 a=rpc_counts79, b=rpc_span79[i].mark;
+    unsigned long long guest=steps-rpc_span79[i].start;
+    unsigned long long entries=a.entries-b.entries, fall=a.fall-b.fall;
+    unsigned long long laps=a.laps-b.laps, words=a.words-b.words;
+    printf("Meter79 scope=%s valid=%u guest=%llu entries=%llu laps=%llu words=%llu "
+           "budget=%llu fall=%llu target_miss=%llu read_miss=%llu\n",
+           i==0 ? "desktop" : i==1 ? "scene" : "stream",
+           !!valid && guest && words<=guest && laps<=words && entries<=laps && fall<=entries,
+           guest,entries,laps,words,entries-fall,fall,a.targets-b.targets,a.reads-b.reads);
+}
+
 // Only the desktop pass enables CPU-side exit accounting and rewatch.
 // The optional scene pass uses the interrupted host PC and phase alone.
 static int probe_begin(void)
@@ -243,6 +266,7 @@ static int probe_begin(void)
     rpc_probe.control_start=rpc_batch.direct_control;
     rpc_probe.partial_start=rpc_batch.partial;
     rpc_probe.partial_steps_start=rpc_batch.partial_steps;
+    rpc_count79_begin(0);
     rpc_probe.active=1;
     return 1;
 }
@@ -293,6 +317,7 @@ static void probe_finish(unsigned long long ms,unsigned polls,unsigned input,int
     unsigned count[P_COUNT],total;
     int failed=probe_stop(count,&total);
     rpc_probe.active=0;
+    rpc_count79_end(0,complete && !polls && !input && total>=100 && !failed);
     printf("CPU profile ms=%llu samples=%u polls=%u input=%u complete=%u quiet=%u\n",
            ms,total,polls,input,!!complete,complete && !polls && !input && total>=100 && !failed);
     if (failed || total<100) { puts("CPU profile insufficient samples"); return; }
