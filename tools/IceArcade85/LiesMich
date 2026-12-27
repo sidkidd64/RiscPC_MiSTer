@@ -1,0 +1,41 @@
+ICEBIRD   /   ICE ARCADE 85                        SIDKidd & AIce
+===================================================================
+
+Ein kleines Spielpaket fuer RISC OS 3.70 auf dem RiscPC MiSTer.
+Doppelklick auf !IceArcade. Im Menue mit 1, 2, 3 oder 4 waehlen.
+Das Programm benutzt BBC BASIC, Modus 27, 640 x 480 mit 16 Farben.
+
+Q     Im Spiel zurueck zum Menue. Im Menue zurueck zum Desktop.
+Esc   Programm direkt beenden. Im Labor bricht Esc die Messung ab.
+
+01   SKYRUN
+     Mit der Leertaste starten. A und D wechseln die Spur, 1 bis 5
+     springen direkt in eine Spur. P pausiert. Sammle die tuerkisen
+     Rauten fuer je 5 Punkte. Jede umflogene Mine bringt einen Punkt.
+     Bei einem Treffer verlierst du ein Leben. Nach 45 Objekten ist
+     das Ziel erreicht. Das Tempo steigt nach jeweils neun Objekten.
+     Der Highscore bleibt innerhalb der Sitzung erhalten.
+
+02   PULS
+     In acht Schaltplaenen muessen alle Felder leuchten. W A S D
+     bewegt den Rahmen. Die Leertaste schaltet das aktuelle Feld
+     und die direkten Nachbarn um. H setzt den Rahmen auf einen
+     passenden Schalter. R startet nur den aktuellen Plan neu.
+
+03   DRIFT
+     Sammle je Sektor drei Rauten, dann fliege ins geoeffnete Tor.
+     W A S D setzt dich in Bewegung. Erst eine Wand bremst dich.
+     Die angegebene Mindestzahl der Zuege gilt ab der Startposition.
+     R startet den aktuellen Sektor neu. H zeigt die Loesung ab Start.
+
+04   LABOR
+     Stoppuhr fuer 60000 ganzzahlige Rechenschritte und 2400
+     Rechtecke. Kleine Zeiten sind gut. 100 cs ergeben eine Sekunde.
+     Der CPU-Test erwartet die Pruefsumme 2112. Fuer Vergleiche
+     dieselbe ROM, denselben Rechner und Diagnostics Off verwenden.
+     Am besten dreimal starten und den mittleren Wert notieren.
+     Die Ergebnisse sind Laufzeiten von BASIC-Programmen, keine MIPS.
+     Der Bildschirm bleibt stehen, bis du eine Taste drueckst.
+
+Die Programme speichern nichts und benoetigen keine Installation.
+Source.Arcade enthaelt die vollstaendige BASIC-Quelle als Text.

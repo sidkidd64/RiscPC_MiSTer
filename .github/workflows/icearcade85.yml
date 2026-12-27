@@ -1,0 +1,46 @@
+name: Ice Arcade 85 · BBC BASIC and FileCore
+on:
+  push:
+    paths:
+      - 'tools/IceArcade85/**'
+      - '.github/workflows/icearcade85.yml'
+      - 'firmware/adfs.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arcade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: andrewtimmins/rpcemu-extended
+          ref: 94f7c9aed4af04a4b26bcb47e181da1e5480ef57
+          persist-credentials: false
+          path: upstream
+      - name: Build and verify both hard discs
+        run: |
+          python3 -B tools/IceArcade85/build85.py images
+          python3 -B tools/IceArcade85/smoke85.py --static
+      - name: Set up BBC BASIC, ARM and X11
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends brandy xvfb xauth gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+      - name: Test scripted games in source and tokenized form
+        run: SDL_AUDIODRIVER=dummy xvfb-run -a python3 -B tools/IceArcade85/smoke85.py
+      - name: Check dual IDE on the ARM build and verify disc hashes
+        if: always()
+        run: |
+          mkdir -p cpu/src
+          cp firmware/{*.c,*.h,build.sh} cpu/
+          cp upstream/src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} cpu/src/
+          (cd cpu && CPUFLAGS="-mcpu=cortex-a9 -marm -O3 -flto -DICEBIRD_HDMI" sh build.sh)
+          sha256sum images/*.hdf > before.sha
+          qemu-arm -cpu cortex-a9 cpu/icebird --check-ide images/HD4.hdf images/HD5.hdf
+          sha256sum -c before.sha
