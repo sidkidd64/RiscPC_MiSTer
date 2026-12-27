@@ -87,6 +87,28 @@ def drive():
     keys(1,' 15PADADPx'+'.'*12+'Q')
     keys(0,'1')
     keys(1,' '+'.'*55+'Q')
+    # Fly one full course at every speed. Predict collision frames
+    # independently, then consult the actual generated lane just before
+    # steering. No need to seed or replace the interpreter's RND.
+    keys(0,'1')
+    keys(1,' ')
+    heights=[284,189,94]
+    crossed=0
+    frames=0
+    while crossed<45:
+        heights=[y+5+crossed//9 for y in heights]
+        hits=[i for i,y in enumerate(heights) if y>=344]
+        assert len(hits)<=1
+        if hits:
+            i=hits[0]
+            keys(1,chr(60+i))
+            heights[i]=102
+            crossed+=1
+        else:
+            keys(1,'.')
+        frames+=1
+    assert frames==550
+    keys(5,'v')
     keys(0,'2')
     keys(2,'WsADr')
     for board in game.PULSE:
@@ -104,7 +126,7 @@ def drive():
     script=['ON ERROR zf%=OPENOUT("failed"):BPUT#zf%,ERR:BPUT#zf%,ERL DIV 256:BPUT#zf%,ERL MOD 256:BPUT#zf%,step% DIV 256:BPUT#zf%,step% MOD 256:CLOSE#zf%:END',
             f'DIM inputs$({len(chunks)-1})']
     script.extend(f'inputs$({i})="{chunk}"' for i,chunk in enumerate(chunks))
-    script.extend(('step%=0','checked%=0'))
+    script.extend(('step%=0','checked%=0','expected%=0'))
     found=[]
     entries={'DEF PROCmenu':0,'DEF PROCsky':1,'DEF PROCpulse':2,
              'DEF PROCdrift':3,'DEF PROCbench':4,'DEF PROCfinish(t$,s$,ink%)':5}
@@ -118,7 +140,9 @@ def drive():
         elif line.startswith('IF wait%<0 THEN ch%=GET'):
             script.extend(('letter$=MID$(inputs$(step% DIV 48),1+2*(step% MOD 48),2)',
                            'IF ASC(letter$)-48<>stage% THEN ERROR 100,"wrong stage"',
-                           'ch%=ASC(MID$(letter$,2,1))','step%=step%+1'))
+                           'ch%=ASC(MID$(letter$,2,1))','step%=step%+1',
+                           'IF ch%>=60 AND ch%<=62 THEN expected%=expected%+1+4*kind%(ch%-60):ch%=49+((track%(ch%-60)+1-kind%(ch%-60)) MOD 5)',
+                           'IF ch%=118 THEN IF t$<>"ZIEL" OR lives%<>3 OR passed%<>45 OR score%<>expected% OR record%<>score% THEN ERROR 102,"bad flight"'))
         elif line.startswith('UNTIL wait%>=5') or line.startswith('UNTIL TIME-t%>=3'):
             script.append('UNTIL 1')
         elif line.startswith('IF test%=2112 THEN'):
@@ -158,7 +182,7 @@ def brandy():
                 print('Directory',list(work.iterdir()))
                 print(r.stdout,r.stderr)
                 raise RuntimeError(f'Brandy {tag} failed (exit {r.returncode})')
-            print('PASS: Brandy',tag,'menu, pause, controls, 16 boards, benchmark, return')
+            print('PASS: Brandy',tag,'menu, pause, controls, all 45 flight targets, 16 boards, benchmark, return')
 
 if __name__=='__main__':
     args=argparse.ArgumentParser(description=__doc__)
