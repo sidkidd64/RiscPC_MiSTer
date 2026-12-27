@@ -64,8 +64,12 @@ def matches(state,at):
         return marks((100,245),(540,245),(320,383),(45,334),(577,334))
     if state=='flight':
         return marks((100,245),(540,245),(496,383)) and not lit(320,383)
-    if state=='puls':
-        return marks((36,98),(102,98),(169,98),(37,164),(103,166),(35,362)) and not lit(96,135)
+    if state=='pause':
+        return marks((100,245),(540,245),(496,383)) and not lit(320,383) and text(184,432,40)
+    if state in ('puls','puls2'):
+        second=at(194,250)!=at(182,250)
+        return (marks((36,98),(102,98),(169,98),(37,164),(103,166),(35,362))
+                and not lit(96,135) and second==(state=='puls2'))
     if state=='drift':
         return marks((33,118),(34,125),(64,121),(420,119),(268,350),(140,324)) and not lit(520,225)
     if state=='lab':
@@ -74,7 +78,7 @@ def matches(state,at):
                 and text(456,168,12) and not text(480,168,28))
     raise ValueError(state)
 
-def exercise(work,output,escape=False):
+def exercise(work,output,escape=''):
     with subprocess.Popen(['brandy','-quit','game.bas'],cwd=work,
                           env={**os.environ,'SDL_VIDEODRIVER':'x11','SDL_AUDIODRIVER':'dummy'}) as process:
         def key(name):
@@ -111,8 +115,13 @@ def exercise(work,output,escape=False):
         try:
             expect('menu',None if escape else '01-Menue')
             if escape:
-                key('3')
-                expect('drift')
+                if escape!='menu':
+                    key({'skyrun':'1','puls':'2','drift':'3','lab':'4'}[escape])
+                    expect(escape)
+                if escape=='skyrun':
+                    key('space')
+                    key('5')
+                    expect('flight')
                 key('Escape')
             else:
                 key('1')
@@ -120,12 +129,15 @@ def exercise(work,output,escape=False):
                 key('space')
                 key('5')
                 expect('flight','02-Skyrun')
+                key('p')
+                expect('pause')
+                key('space')
                 key('q')
                 expect('menu')
                 key('2')
                 expect('puls')
                 key('space')
-                expect('puls','03-Puls')
+                expect('puls2','03-Puls')
                 key('q')
                 expect('menu')
                 key('3')
@@ -139,7 +151,7 @@ def exercise(work,output,escape=False):
                 key('q')
             if process.wait(timeout=6)!=0:
                 raise RuntimeError('Brandy exit status '+str(process.returncode))
-            print('PASS: exited via', 'Escape from Drift' if escape else 'Q from menu',flush=True)
+            print('PASS: exited via', 'Escape from '+escape if escape else 'Q from menu',flush=True)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -154,7 +166,8 @@ def main(image,output):
     with tempfile.TemporaryDirectory() as work:
         (Path(work)/'game.bas').write_bytes(raw)
         exercise(work,output)
-        exercise(work,output,True)
+        for state in ('menu','skyrun','puls','drift','lab'):
+            exercise(work,output,state)
 
 if __name__=='__main__':
     args=argparse.ArgumentParser(description=__doc__)
