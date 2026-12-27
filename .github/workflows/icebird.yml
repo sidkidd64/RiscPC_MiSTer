@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - firmware/icebird.c
+      - firmware/rpc_fdc87.h
       - firmware/build.sh
       - firmware/test_desktop.py
       - .github/workflows/icebird.yml
@@ -29,7 +30,7 @@ jobs:
         run: |
           mkdir -p dist/source/src
           (cd upstream && cp --parents src/arm.c src/arm.h src/arm_common.h src/rpcemu.h src/cp15.h src/mem.h src/iomd.h src/superio.h COPYING src/peripheral_snapshot.h src/serial.h src/arm_common.c ../dist/source/)
-          cp firmware/{icebird.c,build.sh,test_desktop.py} dist/source/
+          cp firmware/{icebird.c,rpc_fdc87.h,build.sh,test_desktop.py} dist/source/
           cp .github/workflows/icebird.yml dist/source/
           echo 'https://github.com/andrewtimmins/rpcemu-extended/tree/94f7c9aed4af04a4b26bcb47e181da1e5480ef57' > dist/source/UPSTREAM
           (cd dist/source && sh build.sh)
