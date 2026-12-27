@@ -238,6 +238,14 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "rpc_snapshot_end:\n"
 #endif
         "5:\n"
+#ifdef RPC_DISPATCH86
+        // The usual hot edge pays no exact-fit tax. With a matching
+        // primary key, a zero budget already fails the full length
+        // check at 9. On a primary miss, do not rotate a hint, warm a
+        // new target or touch its mapping if the slice has ended.
+        "tst r11,#255\n"
+        "beq 23f\n"
+#endif
         // Fetch the second candidate once just like the first.
         // Only a full set hit needs to rotate the old trace bit.
         "ldr r9,[sp]\n"
@@ -362,8 +370,16 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         // the C loop and return to the decoder. Do it here. Let C compile
         // at heat==1 and keep the last retired PC intact on a short tail.
         "21:\n"
+#ifdef RPC_DISPATCH86
+        // r7 is the low budget byte. A matched, unpublished target
+        // with zero left is still an exact exit of the previous body.
+        "cmp r7,#1\n"
+        "blo 23b\n"
+        "beq 8f\n"
+#else
         "cmp r7,#2\n"
         "blo 8f\n"
+#endif
         "ubfx r7,lr,#16,#8\n"
         "cmp r7,#1\n"
         "bls 8f\n"

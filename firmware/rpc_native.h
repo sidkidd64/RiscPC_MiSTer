@@ -1401,6 +1401,9 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
 
 #include "rpc_short82.h"
 #include "rpc_four83.h"
+#ifdef J_COMPACT86
+#include "rpc_length86.h"
+#endif
 #include "rpc_region78.h"
 #ifdef RPC_HOT80
 #include "rpc_trace80.h"
@@ -1425,6 +1428,9 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     if (cpsr==15 && pc>=0x03fffc00u) { block->heat=128; return; }
     struct j_emit e,part[J_CUTS82];
     unsigned cut[J_CUTS82]={0};
+#ifdef J_COMPACT86
+    struct j_split86 split[2]={{0}};
+#endif
     memset(&e,0,offsetof(struct j_emit,code));
     e.psr=cpsr==15 ? 4 : 5;
     const uint32_t *base=src-((pc>>2)&255);
@@ -1440,6 +1446,10 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
     while (n<J_MAX && (pc^cursor)<1024 && e.at<=J_BODY-80) {
         // A cut is never inside a fused group, writeback or PC commit.
         unsigned which=j_cut82(cut,n,e.at);
+#ifdef J_COMPACT86
+        if (which<2) split[which]=j_split86(&e);
+        else if (which==J_CUTS82) which=j_extra86(split,n,e.at);
+#endif
         if (which<J_CUTS82) {
             j_prefix(&part[which],&e,n);
             cut[which]=n;
@@ -1778,16 +1788,28 @@ follow78: ;
         if (units+extra>J_PER_PAGE || units+extra>full+7) continue;
 #endif
 #if defined(RPC_V82) && !defined(RPC_NO_SHORT82)
+#ifdef J_COMPACT86
+        unsigned packed=k==1 ? j_pack86(part,cut,n,J_PER_PAGE-units,k,split[k]) : 0;
+        if (packed) extra=packed;
+        else
+#endif
         if (k==1 && cut[2] && cut[2]<n) extra=j_pack82(part,cut,n,J_PER_PAGE-units);
 #endif
         start[k]=units;
         units+=extra;
     }
 #if defined(RPC_V83) && !defined(RPC_NO_FOUR83)
-    if (start[0] && !rpc_stream_active && cut[0]<7) {
+    if (start[0] && cut[0]<7) {
         // Give every existing form priority, including 8..19. Insert
         // any extra cells immediately before the optional large entry.
-        unsigned extra=j_pack83(part,cut,n,J_PER_PAGE-units);
+        unsigned extra=0;
+#ifdef J_COMPACT86
+        unsigned old=(part[0].at*4+J_UNIT-1)/J_UNIT;
+        unsigned packed=j_pack86(part,cut,n,J_PER_PAGE-units+old,0,split[0]);
+        if (packed) extra=packed-old;
+        else
+#endif
+        if (!rpc_stream_active) extra=j_pack83(part,cut,n,J_PER_PAGE-units);
         if (start[1]) start[1]+=extra;
         units+=extra;
     }
@@ -2115,6 +2137,12 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
         uint64_t result;
 #ifdef RPC_HOT80
         if (__builtin_expect(j_countdown80==1 && budget<=200,0)) {
+#ifdef RPC_DISPATCH86
+            // The same sparse sample as trace training. Only a
+            // validated start is included, never a speculative key.
+            ++rpc_batch.sample86;
+            rpc_batch.first86+=!(slot&(J_WAYS-1));
+#endif
             result=j_record80(arm.reg,m->base,mappings[1],m->tag,
                              b,(entry<<16)|budget,j_pool,
                              (uintptr_t)j_snapshot-6u*(uintptr_t)j_cache,mask|3,bias,j_cache,j_edges80);
@@ -2190,11 +2218,18 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
             return cycle;
         }
 #endif
-#ifdef RPC_DISPATCH85
+#if defined(RPC_DISPATCH86) || defined(RPC_DISPATCH85)
         // Every ordinary link whose final word exhausted the slice has
         // already removed the speculative hop. Even a zero-hop result
         // identifies the owner. Never commit the target PC as last_pc.
+#ifdef RPC_DISPATCH86
+        // The rollback at 23 also holds the exact owner and prefix
+        // when there IS time left but neither short form fits. Treat
+        // both budget exits alike without first classifying other tails.
+        if (ret&256) {
+#else
         if ((ret&256) && done==budget) {
+#endif
             const struct j_block *owner=(const struct j_block *)(uintptr_t)(unsigned)result;
             unsigned index=prefix-1;
             uint32_t site=owner->other&J_TRACE ? j_snapshot[owner-j_cache][index]
@@ -2202,8 +2237,16 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
             rpc_batch.links+=hops;
             rpc_batch.chains+=hops;
             ++rpc_batch.tails;
+#ifdef RPC_DISPATCH86
+            if (__builtin_expect(rpc_probe.active,0)) {
+                unsigned left=state&255;
+                ++rpc_probe.remaining[left<2 ? left : 2];
+                rpc_probe.chain_sum+=left;
+            }
+#else
             if (__builtin_expect(rpc_exitmask81!=0,0)) ++rpc_batch.exact85;
             if (__builtin_expect(rpc_probe.active,0)) ++rpc_probe.remaining[0];
+#endif
             rpc_instruction(site,mappings[0][owner->fetch].base[(site>>2)&255],cycle+done-1);
             rpc_batch.translated+=cycle+done-native_base;
             return cycle+done;

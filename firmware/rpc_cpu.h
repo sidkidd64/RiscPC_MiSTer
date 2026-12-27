@@ -5,6 +5,10 @@
 #define RPC_CPU_H
 #include "cp15.h"
 #define RPC_TAIL_HANDOFF 1
+#ifndef RPC_BASE85
+#define RPC_V86 1
+#define RPC_MOTION86 1
+#endif
 // Updated by emitted code only in an explicitly instrumented process.
 // The single guest thread snapshots these at completed slice boundaries.
 struct rpc_count79 {
@@ -29,8 +33,13 @@ extern unsigned rpc_profile79;
 #ifndef RPC_NO_CACHE85
 #define RPC_CACHE85 1
 #endif
-#ifndef RPC_NO_DISPATCH85
+#if defined(RPC_V86) && !defined(RPC_ALT86)
+#define RPC_DISPATCH86 1
+#elif !defined(RPC_NO_DISPATCH85)
 #define RPC_DISPATCH85 1
+#endif
+#if defined(RPC_V86) && !defined(RPC_NO_LENGTH86) && !defined(RPC_NO_SHORT82)
+#define RPC_LENGTH86 1
 #endif
 #ifndef RPC_NO_CARRY85
 #define RPC_CARRY85 1
@@ -154,6 +163,8 @@ struct rpc_batch {
     unsigned watch_busy; // disjoint writes retiring a busy mixed-use page
     unsigned fast_vram, fast_alias, native_vram, native_stm;
     struct rpc_tail84 tail84;
+    unsigned compact86,extra86;
+    unsigned sample86,first86; // sampled C starts of validated native chains
     unsigned carry85,flags85,reuse85,avoid85,pool85,rebuilt85;
     unsigned probes85,hits85,exact85; // entry predictors, completed budgets
     unsigned call84, join84, flags84; // build events, not dynamic hit counts

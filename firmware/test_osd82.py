@@ -14,9 +14,10 @@ from test_menu import STUB, menu_unlocked, wait_for
 
 HERE = Path(__file__).resolve().parent
 CONTROL = os.getenv('ICEBIRD_CONTROL83') == '1'
-BASE85 = os.getenv('ICEBIRD_BASE84') == '1'
-RMA = 'Control85' if BASE85 else 'NoWatch85' if CONTROL else 'RMA85'
-PROFILE = 'ControlP85' if BASE85 else 'NoWatchP85' if CONTROL else 'Profile85'
+ALT = os.getenv('ICEBIRD_ALT86') == '1'
+BASE86 = os.getenv('ICEBIRD_BASE85') == '1'
+RMA = 'Control86' if BASE86 else 'NoWatch86' if CONTROL else 'Alt86' if ALT else 'RMA86'
+PROFILE = 'ControlP86' if BASE86 else 'NoWatchP86' if CONTROL else 'AltP86' if ALT else 'Profile86'
 OLD, NEW = 0x52504350, 0x52504352
 IDLE, REPLY = 0x5c000000, 17*4
 ATTACH = '--menu-attach82'
@@ -45,7 +46,7 @@ def build(root):
             s = s.replace(src,str(dst))
         (root/leaf).write_text(s)
     exe = root/'mock'
-    sp.run(['gcc',*(['-DRPC_BASE84'] if BASE85 else ['-DRPC_NO_WATCH83'] if CONTROL else []),'-std=gnu11','-Wall','-Werror','-O2','stub.c','-o',exe],check=True,cwd=root)
+    sp.run(['gcc',*(['-DRPC_BASE85'] if BASE86 else ['-DRPC_NO_WATCH83'] if CONTROL else ['-DRPC_ALT86'] if ALT else []),'-std=gnu11','-Wall','-Werror','-O2','stub.c','-o',exe],check=True,cwd=root)
     return exe
 
 
@@ -138,9 +139,9 @@ def exercise(root):
         assert opts['RISCPC_MONITOR']==('1' if rma else ''),opts
         for flag in ('PROFILE78','PROFILE79','PROFILE80'):
             assert opts['RISCPC_'+flag]==('1' if profile else ''),opts
-        expected=PROFILE if profile else 'OSD85' if not rma else 'Games85' if boot else RMA
+        expected=PROFILE if profile else 'OSD86' if not rma else 'Games86' if boot else RMA
         if data==3:
-            expected='ArcadeP85' if profile else 'Arcade85'
+            expected='ArcadeP86' if profile else 'Arcade86'
         assert opts['RISCPC_TRACE_NAME']==expected,opts
 
     def shutdown(snapshot=None):
@@ -217,12 +218,12 @@ def exercise(root):
         shutdown((PROFILE+'.log'))
         profile_saved=(live/(PROFILE+'.log')).read_bytes()
         guest(data=3)
-        shutdown('Arcade85.log')
+        shutdown('Arcade86.log')
         guest(data=3,profile=True)
-        shutdown('ArcadeP85.log')
+        shutdown('ArcadeP86.log')
         assert (live/(PROFILE+'.log')).read_bytes()==profile_saved
         guest(boot=1,data=2)
-        shutdown('Games85.log')
+        shutdown('Games86.log')
         assert (live/(RMA+'.log')).read_bytes()==normal
         guest(cpu=1,boot=0,data=1)
         shutdown()

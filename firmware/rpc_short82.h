@@ -9,7 +9,13 @@ enum { J_NORMAL82=4 };
 enum { J_NORMAL82=2 };
 #endif
 #if defined(RPC_V83) && !defined(RPC_NO_FOUR83)
-enum { J_CUTS82=J_NORMAL82+3 };
+enum { J_FOUR_END83=J_NORMAL82+3 };
+#ifdef RPC_LENGTH86
+enum { J_CUTS82=J_FOUR_END83+3 };
+#define J_COMPACT86 1
+#else
+enum { J_CUTS82=J_FOUR_END83 };
+#endif
 #else
 enum { J_CUTS82=J_NORMAL82 };
 #endif

@@ -11,6 +11,9 @@ static struct rpc_totals81 {
     unsigned long long count[EXIT_REASONS81], tiny, empty;
 #ifdef RPC_V83
     struct rpc_budget83 budget;
+#ifdef RPC_V86
+    unsigned long long exact86,cuts5to7,cuts9to11;
+#endif
 #endif
 #ifdef RPC_V82
     unsigned long long short_words, cuts12, cuts16, extended;
@@ -20,6 +23,9 @@ static struct rpc_span81 {
     struct rpc_totals81 base;
 #ifdef RPC_V84
     unsigned calls84,joins84,flags84;
+#ifdef RPC_V86
+    unsigned sample86,first86,compact86,extra86;
+#endif
 #ifdef RPC_V85
     unsigned carry85,flags85,reuse85,avoid85,pool85,rebuilt85,probes85,hits85,exact85;
 #endif
@@ -57,6 +63,14 @@ void rpc_record81(unsigned ret,unsigned done,uint32_t next)
     ++rpc_exits81.count[kind];
 #ifdef RPC_V83
     rpc_budget_count83(&rpc_exits81.budget,kind,ret&63,left);
+#ifdef RPC_V86
+    if (kind==EXIT_BUDGET81 && !left) ++rpc_exits81.exact86;
+    if (kind==EXIT_SHORT81 && left<=200) {
+        unsigned n=ret&63;
+        rpc_exits81.cuts5to7+=n>=5 && n<=7;
+        rpc_exits81.cuts9to11+=n>=9 && n<=11;
+    }
+#endif
 #endif
 #ifdef RPC_V82
     // Only completed copies carry the short marker. A branch or fault
@@ -114,6 +128,12 @@ static void rpc_open81(unsigned i)
     s->base=rpc_exits81;
 #ifdef RPC_V84
 #ifdef RPC_V85
+#ifdef RPC_V86
+    s->sample86=rpc_batch.sample86;
+    s->first86=rpc_batch.first86;
+    s->compact86=rpc_batch.compact86;
+    s->extra86=rpc_batch.extra86;
+#endif
     s->carry85=rpc_batch.carry85;
     s->flags85=rpc_batch.flags85;
     s->reuse85=rpc_batch.reuse85;
@@ -154,9 +174,20 @@ static void rpc_close81(unsigned i,unsigned valid)
            rpc_batch.pool85-s->pool85,rpc_batch.rebuilt85-s->rebuilt85);
     printf("Carry85 scope=%s valid=%u paths=%u flags=%u\n",name,!!valid,
            rpc_batch.carry85-s->carry85,rpc_batch.flags85-s->flags85);
+#ifdef RPC_V86
+    printf("Length86 scope=%s valid=%u compact=%u extra=%u cuts5to7=%llu cuts9to11=%llu\n",
+           name,!!valid,rpc_batch.compact86-s->compact86,rpc_batch.extra86-s->extra86,
+           rpc_exits81.cuts5to7-s->base.cuts5to7,rpc_exits81.cuts9to11-s->base.cuts9to11);
+#endif
+#ifdef RPC_DISPATCH86
+    printf("Dispatch86 scope=%s valid=%u sampled=%u first_way=%u exact=%llu\n",
+           name,!!valid,rpc_batch.sample86-s->sample86,rpc_batch.first86-s->first86,
+           rpc_exits81.exact86-s->base.exact86);
+#elif defined(RPC_DISPATCH85)
     printf("Dispatch85 scope=%s valid=%u probes=%u hits=%u exact=%u\n",name,!!valid,
            rpc_batch.probes85-s->probes85,rpc_batch.hits85-s->hits85,
            rpc_batch.exact85-s->exact85);
+#endif
 #endif
     printf("Carry84 scope=%s valid=%u calls=%u joins=%u flags=%u\n",
            name,!!valid,rpc_batch.call84-s->calls84,rpc_batch.join84-s->joins84,

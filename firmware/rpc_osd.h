@@ -79,19 +79,22 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     if (rc) return rc;
     // Keep the 82 mailbox and loader ABI. Distinct filenames prevent a
     // control or a diagnostic run from overwriting the regular sample.
-#ifdef RPC_BASE84
-    const char *name=profile ? "ControlP85" :
-                     !main ? "OSD85" : drive==1 ? "Games85" : "Control85";
+#ifdef RPC_BASE85
+    const char *name=profile ? "ControlP86" :
+                     !main ? "OSD86" : drive==1 ? "Games86" : "Control86";
+#elif defined(RPC_ALT86)
+    const char *name=profile ? "AltP86" :
+                     !main ? "OSD86" : drive==1 ? "Games86" : "Alt86";
 #elif defined(RPC_NO_WATCH83)
-    const char *name=profile ? "NoWatchP85" :
-                     !main ? "OSD85" : drive==1 ? "Games85" : "NoWatch85";
+    const char *name=profile ? "NoWatchP86" :
+                     !main ? "OSD86" : drive==1 ? "Games86" : "NoWatch86";
 #else
-    const char *name=profile ? "Profile85" :
-                     !main ? "OSD85" : drive==1 ? "Games85" : "RMA85";
+    const char *name=profile ? "Profile86" :
+                     !main ? "OSD86" : drive==1 ? "Games86" : "RMA86";
 #endif
     // HD5 is the optional arcade disc. A game after the desktop
     // benchmark must not replace the only copy of RMA or Profile.
-    if (((choice>>4)&3)==3) name=profile ? "ArcadeP85" : "Arcade85";
+    if (((choice>>4)&3)==3) name=profile ? "ArcadeP86" : "Arcade86";
     static const char *const switches[]={
         "RISCPC_SVGA73","RISCPC_STREAM_LOAD","RISCPC_STREAM_STM",
         "RISCPC_RESERVE","RISCPC_REWATCH","RISCPC_RMA_TRACE","RISCPC_TEST82",NULL
@@ -112,7 +115,7 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
         setenv("RISCPC_TRACE_NAME",name,1) ||
         (main ? setenv("RISCPC_MONITOR","1",1) : unsetenv("RISCPC_MONITOR")))
         return OSD_FAILURE;
-    dprintf(logfd,"Icebird 85 profile=%s :4 temporary RAM, :5 read-only\n",name);
+    dprintf(logfd,"Icebird 86 profile=%s :4 temporary RAM, :5 read-only\n",name);
     return OSD_OK;
 }
 

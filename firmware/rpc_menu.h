@@ -174,6 +174,18 @@ static void rpc_guest_affinity77(int bench)
     // Keep all comparisons since v78 on the same scheduling policy.
     const char *pin=test && !unpinned ? getenv("RISCPC_PIN77") : NULL;
     const char *profile=!trace ? "unknown" :
+                        !strcmp(trace,"RMA86") ? "RMA86" :
+                        !strcmp(trace,"Profile86") ? "Profile86" :
+                        !strcmp(trace,"Games86") ? "Games86" :
+                        !strcmp(trace,"Arcade86") ? "Arcade86" :
+                        !strcmp(trace,"ArcadeP86") ? "ArcadeP86" :
+                        !strcmp(trace,"OSD86") ? "OSD86" :
+                        !strcmp(trace,"NoWatch86") ? "NoWatch86" :
+                        !strcmp(trace,"NoWatchP86") ? "NoWatchP86" :
+                        !strcmp(trace,"Control86") ? "Control86" :
+                        !strcmp(trace,"ControlP86") ? "ControlP86" :
+                        !strcmp(trace,"Alt86") ? "Alt86" :
+                        !strcmp(trace,"AltP86") ? "AltP86" :
                         !strcmp(trace,"RMA85") ? "RMA85" :
                         !strcmp(trace,"Profile85") ? "Profile85" :
                         !strcmp(trace,"Games85") ? "Games85" :
@@ -334,6 +346,18 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
+            !strcmp(test,"RMA86") ? RPC_MENU_DIR "Icebird/RMA86.log" :
+            !strcmp(test,"Profile86") ? RPC_MENU_DIR "Icebird/Profile86.log" :
+            !strcmp(test,"Games86") ? RPC_MENU_DIR "Icebird/Games86.log" :
+            !strcmp(test,"Arcade86") ? RPC_MENU_DIR "Icebird/Arcade86.log" :
+            !strcmp(test,"ArcadeP86") ? RPC_MENU_DIR "Icebird/ArcadeP86.log" :
+            !strcmp(test,"OSD86") ? RPC_MENU_DIR "Icebird/OSD86.log" :
+            !strcmp(test,"NoWatch86") ? RPC_MENU_DIR "Icebird/NoWatch86.log" :
+            !strcmp(test,"NoWatchP86") ? RPC_MENU_DIR "Icebird/NoWatchP86.log" :
+            !strcmp(test,"Control86") ? RPC_MENU_DIR "Icebird/Control86.log" :
+            !strcmp(test,"ControlP86") ? RPC_MENU_DIR "Icebird/ControlP86.log" :
+            !strcmp(test,"Alt86") ? RPC_MENU_DIR "Icebird/Alt86.log" :
+            !strcmp(test,"AltP86") ? RPC_MENU_DIR "Icebird/AltP86.log" :
             !strcmp(test,"RMA85") ? RPC_MENU_DIR "Icebird/RMA85.log" :
             !strcmp(test,"Profile85") ? RPC_MENU_DIR "Icebird/Profile85.log" :
             !strcmp(test,"Games85") ? RPC_MENU_DIR "Icebird/Games85.log" :

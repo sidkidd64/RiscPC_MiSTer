@@ -12,7 +12,7 @@ static __attribute__((noinline,cold,section("rpc_build"))) unsigned j_pack83(
     unsigned base=(dst->at+words-1)/words;
     unsigned limit=(base+(free_cells<5 ? free_cells : 5))*words;
     unsigned pos=dst->at+1, count=0, selected[3];
-    for (unsigned k=J_NORMAL82;k<J_CUTS82;++k) {
+    for (unsigned k=J_NORMAL82;k<J_FOUR_END83;++k) {
         if (!cut[k] || cut[k]>=n) continue;
         unsigned needed=pos+2+part[k].at;
         if (needed>limit || needed>J_WORDS) continue;

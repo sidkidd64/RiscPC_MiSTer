@@ -53,6 +53,15 @@ struct hdmi_motion84 {
     unsigned long long ack_max_ms;
 };
 
+#ifdef RPC_MOTION86
+// Classify a pair of accepted frames by two independent observations:
+// the source addresses at capture and the colours at the output.
+struct hdmi_motion86 {
+    unsigned flip_change,flip_same,steady_change,steady_same,roundtrip;
+    unsigned long long peak,start,end;
+};
+#endif
+
 struct rpc_irq77 {
     unsigned sync, timer0, timer1, flyback, raised;
     unsigned long long max_gap;
@@ -80,6 +89,11 @@ struct hdmi_port {
     unsigned long long motion_ack_ms, motion_since_ms;
     struct hdmi_motion84 motion84;
     uint32_t sent_init84, ack_init84, ack_tick84;
+#ifdef RPC_MOTION86
+    struct hdmi_motion86 motion86;
+    uint32_t sent_addr86,ack_addr86;
+    unsigned long long origin86;
+#endif
     struct rpc_audio *audio;
     unsigned long long render_start;
     unsigned render_active, render_polls, scale_hz;
@@ -490,6 +504,16 @@ static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c,
                   p->direct_bpp != bpp || p->direct_linear != linear ||
                   (raw ? p->transport!=VIDC16_MODE :
                    p->transport==VIDC16_MODE || memcmp(p->palette,display.palette,sizeof p->palette));
+    int replace_raw=refresh;
+#ifdef RPC_MOTION86
+    // On a VIDC16 flip the old output is still a valid reference. Read
+    // EVERY source page (refresh remains true), but only copy and mark
+    // pages that actually changed. Keep any outstanding catch-up bits
+    // for the other DDR bank. A blank or a mode change breaks continuity.
+    if (raw && p->transport==VIDC16_MODE && p->delta!=HDMI_OTHER &&
+        p->direct && p->direct_width==320 && p->direct_bpp==16)
+        replace_raw=0;
+#endif
     if (refresh) {
         p->direct = addr;
         p->direct_width = width;
@@ -501,7 +525,7 @@ static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c,
             p->pending[pages] = 3; // indexed palette occupies a separate page
         } else if (!pair) vidc_lut_init(&p->lut);
     }
-    if (raw) hdmi_vidc16_meta(p,out,c,refresh);
+    if (raw) hdmi_vidc16_meta(p,out,c,replace_raw);
     static uint8_t prior[RGB_SVGA_WORDS*4];
     uint8_t split[1024], local[RGB_SVGA_WORDS/256];
     uint8_t *dirty = vram_dirty + (offset >> 10);
@@ -528,7 +552,7 @@ static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c,
             // The outgoing image is itself the raw DMA snapshot. Avoid
             // another frame copy and never draw the cursor into this plane.
             uint32_t *dst=out+i*256;
-            if (!refresh && !memcmp(dst,src,n)) continue;
+            if (!replace_raw && !memcmp(dst,src,n)) continue;
             memcpy(dst,src,n);
             *converted+=n/2;
             p->pending[i]=3;
@@ -561,6 +585,9 @@ static void hdmi_motion_ack84(struct hdmi_port *p,unsigned tick,unsigned long lo
     if (p->delta!=HDMI_FIRST) {
         struct hdmi_motion84 *m=&p->motion84;
         uint32_t n=p->sent_init84-p->ack_init84;
+#ifdef RPC_MOTION86
+        if (n && p->sent_addr86==p->ack_addr86) ++p->motion86.roundtrip;
+#endif
         m->vidinit+=n;
         if (n>1) {
             ++m->multi;
@@ -590,6 +617,25 @@ static void hdmi_motion_ack(struct hdmi_port *p, unsigned long long now)
         p->motion_since_ms = now;
     } else {
         unsigned long long held = now - p->motion_since_ms;
+#ifdef RPC_MOTION86
+        struct hdmi_motion86 *m=&p->motion86;
+        if (p->sent_addr86!=p->ack_addr86) {
+            if (p->delta==HDMI_CHANGED) ++m->flip_change;
+            else ++m->flip_same;
+        } else {
+            if (p->delta==HDMI_CHANGED) ++m->steady_change;
+            else ++m->steady_same;
+        }
+        // The previous image may predate the first audible submission.
+        // Keep the hold across reports but never include the silent lead.
+        unsigned long long start=p->motion_since_ms;
+        if (start<p->origin86) start=p->origin86;
+        if (now-start>m->peak) {
+            m->peak=now-start;
+            m->start=start-p->origin86;
+            m->end=now-p->origin86;
+        }
+#endif
         if (held > s->peak_ms) s->peak_ms = held;
         s->ms += now - p->motion_ack_ms;
         if (p->delta == HDMI_CHANGED) {
@@ -597,6 +643,9 @@ static void hdmi_motion_ack(struct hdmi_port *p, unsigned long long now)
             p->motion_since_ms = now;
         } else ++s->repeat;
     }
+#ifdef RPC_MOTION86
+    p->ack_addr86=p->sent_addr86;
+#endif
     p->motion_ack_ms = now;
 }
 
@@ -1082,6 +1131,9 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
         p->delta = prior_transport==p->transport && p->delta != HDMI_OTHER && p->accepted &&
                    (status & IB_MASK) == p->accepted ? HDMI_REPEAT : HDMI_FIRST;
         p->sent_init84=vidinit_changes84;
+#ifdef RPC_MOTION86
+        p->sent_addr86=init;
+#endif
     } else p->delta = HDMI_OTHER;
     if (!(p->fresh & (1u << bank))) {
         unsigned words = p->transport == RGB_SVGA_MODE ? RGB_SVGA_WORDS :
@@ -1447,6 +1499,15 @@ static void rpc_motion75_report(struct hdmi_port *p,const struct rpc_scene75 *sc
            "ack_max_ms=%llu ack_gt25=%u vb_extra=%u vb_unknown=%u\n",
            phase,(unsigned long long)v->vidinit,v->multi,(unsigned long long)v->between,
            v->same_addr,v->ack_max_ms,v->ack_gt25,v->vb_extra,v->vb_unknown);
+#ifdef RPC_MOTION86
+    const struct hdmi_motion86 *q=&p->motion86;
+    if (scene->active && scene->signal)
+        printf("Motion86 phase=play flip_change=%u flip_same=%u steady_change=%u "
+               "steady_same=%u roundtrip=%u peak_ms=%llu start_ms=%llu end_ms=%llu\n",
+               q->flip_change,q->flip_same,q->steady_change,q->steady_same,q->roundtrip,
+               q->peak,q->start,q->end);
+    p->motion86=(struct hdmi_motion86){0};
+#endif
     p->motion84=(struct hdmi_motion84){0};
     *m=(struct hdmi_motion){0};
 }
@@ -1465,6 +1526,9 @@ static void rpc_scene75_update(struct hdmi_port *p,struct rpc_scene75 *scene,
         if (!scene->signal) {
             rpc_motion75_report(p,scene);
             scene->first=now;
+#ifdef RPC_MOTION86
+            p->origin86=now;
+#endif
             scene->signal=1;
         }
         scene->last=now;
@@ -1476,6 +1540,9 @@ static void rpc_scene75_update(struct hdmi_port *p,struct rpc_scene75 *scene,
                scene->signal,(unsigned long long)(scene->signal ? scene->first-scene->start : 0),
                (unsigned long long)(scene->last-scene->first),
                (unsigned long long)(scene->signal ? now-scene->last : 0));
+#ifdef RPC_MOTION86
+        p->origin86=0;
+#endif
         scene->active=0;
     }
 }
