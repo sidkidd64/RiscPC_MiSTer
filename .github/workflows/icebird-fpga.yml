@@ -143,26 +143,6 @@ jobs:
           qemu-arm -cpu cortex-a9 cpu84/test_vidc76 --fixture build/frame.vidc
           test "$(stat -c%s build/frame.vidc)" = 624640
           sha256sum build/frame.vidc > dist/validation/fixture.sha256
-      - name: Simulate both rasters, real ARM colour data, PCM and stalls
-        run: |
-          cd build
-          iverilog -g2012 -Wall -s test_link -o ../link_sim rtl/icebird_link.sv ../fpga/test_link.sv
-          vvp ../link_sim
-          iverilog -g2012 -Wall -s test_audio -o ../audio_sim rtl/icebird_link.sv ../fpga/test_audio.sv
-          vvp ../audio_sim
-          iverilog -g2012 -Wall -s test_demo -o ../demo_sim rtl/icebird_link.sv ../fpga/test_audio.sv ../firmware/test_demo.sv
-          vvp ../demo_sim
-          iverilog -g2012 -Wall -s test_vga -o ../vga_sim rtl/icebird_link.sv ../fpga/test_vga.sv
-          vvp ../vga_sim
-          iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
-          vvp ../video_sim
-          iverilog -g2012 -Wall -s test_svga -o ../svga_sim rtl/icebird_link.sv rtl/icebird_video.sv ../fpga/test_svga.sv
-          set -o pipefail
-          iverilog -g2012 -Wall -s check_raw -o ../raw_sim rtl/icebird_link.sv ../fpga/test_raw76.sv
-          vvp ../raw_sim | tee ../dist/validation/rtl_raw.log &
-          raw_pid=$!
-          vvp ../svga_sim +fixture | tee ../dist/validation/rtl.log
-          wait "$raw_pid"
       - name: Test launch, logs, locked disk copy and original profiles
         run: |
           sh -n firmware/Scripts/RiscPC_82.sh
@@ -203,9 +183,33 @@ jobs:
           python3 -B firmware/test_hdmi.py qemu-arm -cpu cortex-a9 cpu84/icebird
           python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu84/icebird
           RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu84/icebird
-      - name: Compare native A32 with scalar state, events and self-modifying code
+      - name: Compare A32 state and simulate both FPGA rasters, PCM and stalls
         working-directory: cpu84
         run: |
+          # The simulators read only the prepared fixtures. Join them
+          # before the timed benchmarks so they cannot affect measurements.
+          (
+            set -eo pipefail
+            cd ../build
+            iverilog -g2012 -Wall -s test_link -o ../link_sim rtl/icebird_link.sv ../fpga/test_link.sv
+            vvp ../link_sim
+            iverilog -g2012 -Wall -s test_audio -o ../audio_sim rtl/icebird_link.sv ../fpga/test_audio.sv
+            vvp ../audio_sim
+            iverilog -g2012 -Wall -s test_demo -o ../demo_sim rtl/icebird_link.sv ../fpga/test_audio.sv ../firmware/test_demo.sv
+            vvp ../demo_sim
+            iverilog -g2012 -Wall -s test_vga -o ../vga_sim rtl/icebird_link.sv ../fpga/test_vga.sv
+            vvp ../vga_sim
+            iverilog -g2012 -Wall -s test_video -o ../video_sim rtl/icebird_video.sv ../fpga/test_video.sv
+            vvp ../video_sim
+            iverilog -g2012 -Wall -s test_svga -o ../svga_sim rtl/icebird_link.sv rtl/icebird_video.sv ../fpga/test_svga.sv
+            set -o pipefail
+            iverilog -g2012 -Wall -s check_raw -o ../raw_sim rtl/icebird_link.sv ../fpga/test_raw76.sv
+            vvp ../raw_sim | tee ../dist/validation/rtl_raw.log &
+            raw_pid=$!
+            vvp ../svga_sim +fixture | tee ../dist/validation/rtl.log
+            wait "$raw_pid"
+          ) &
+          simulation_pid=$!
           # Isolated executables. Keep benchmark timing outside this phase.
           check_cpu() (
             set -eu
@@ -285,6 +289,7 @@ jobs:
             test "$rc" = 3 || { cat fatal.log; exit 1; }
             grep -q '^STOP ' fatal.log
           done
+          wait "$simulation_pid"
       - name: Same inputs, interleaved v82, v83 and v84, no guest ROM
         run: |
           set -euo pipefail

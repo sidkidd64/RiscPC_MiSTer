@@ -84,6 +84,16 @@ def wait_for(test):
         time.sleep(0.01)
     raise AssertionError('Menu timeout')
 
+def wait_log(log, marker):
+    # Rotation renames RiscPC.log before opening its replacement. Even
+    # an exists() check can race with rename while the large guest writes.
+    def contains():
+        try:
+            return marker in log.read_text()
+        except FileNotFoundError:
+            return False
+    wait_for(contains)
+
 def menu_unlocked(temp):
     fd = os.open(temp/'riscpc48-menu.fifo',os.O_RDWR|os.O_NONBLOCK)
     try:
@@ -251,10 +261,10 @@ def exercise(src, root):
         assert bool(r.returncode)==fail, (r.returncode,r.stdout,r.stderr)
         return r.stdout.decode()
     def finish():
-        wait_for(lambda: log.exists() and 'HPS exit=0' in log.read_text())
+        wait_log(log, 'HPS exit=0')
         assert 'Disk flushed' in log.read_text()
     def expect(leaf, demo='', rom='RISCOS.ROM'):
-        wait_for(lambda: log.exists() and 'Watching' in log.read_text())
+        wait_log(log, 'Watching')
         drives = '[--hd4]['+str(folder/leaf)+']'
         if demo: drives+='[--hd5]['+str(folder/demo)+']'
         assert drives+'['+str(folder/rom)+']' in log.read_text(),log.read_text()[-300:]
@@ -416,7 +426,7 @@ def exercise(src, root):
     finally: os.close(fd)
     # A FIFO without a reader cannot block. Wait for a manual selection.
     action('Editors')
-    wait_for(lambda: 'manually' in log.read_text())
+    wait_log(log, 'manually')
     core.write_text('RiscPC\n')
     expect('Editors.hdf')
     action('Stop')
@@ -427,10 +437,10 @@ def exercise(src, root):
     core.write_text('MENU')
     (temp/'large').touch()
     action('', '--menu-start')
-    wait_for(lambda: 'manually' in log.read_text())
+    wait_log(log, 'manually')
     assert fifo.read_text()=='do not write'
     core.write_text('RiscPC')
-    wait_for(lambda: 'Watching' in log.read_text())
+    wait_log(log, 'Watching')
     action('Stop')
     finish()
     assert 0<log.stat().st_size<=513*1024 and 500*1024<prev.stat().st_size<=513*1024
