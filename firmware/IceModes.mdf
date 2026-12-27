@@ -1,0 +1,364 @@
+file_format:1
+monitor_title:IceModes
+DPMS_state:0
+# Virtual VIDC20 only. MiSTer sets the physical output.
+startmode
+mode_name:160 x 256
+x_res:160
+y_res:256
+pixel_rate:8000
+h_timings:64,240,0,160,0,48
+v_timings:3,21,0,256,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:240 x 352
+x_res:240
+y_res:352
+pixel_rate:9901
+h_timings:64,160,0,240,0,48
+v_timings:3,21,0,352,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:256 x 192
+x_res:256
+y_res:192
+pixel_rate:8000
+h_timings:64,80,0,256,0,48
+v_timings:3,41,0,192,0,26
+sync_pol:3
+endmode
+startmode
+mode_name:256 x 200
+x_res:256
+y_res:200
+pixel_rate:8000
+h_timings:64,80,0,256,0,48
+v_timings:3,37,0,200,0,22
+sync_pol:3
+endmode
+startmode
+mode_name:256 x 212
+x_res:256
+y_res:212
+pixel_rate:8000
+h_timings:64,80,0,256,0,48
+v_timings:3,31,0,212,0,16
+sync_pol:3
+endmode
+startmode
+mode_name:256 x 224
+x_res:256
+y_res:224
+pixel_rate:8000
+h_timings:64,80,0,256,0,48
+v_timings:3,25,0,224,0,10
+sync_pol:3
+endmode
+startmode
+mode_name:256 x 240
+x_res:256
+y_res:240
+pixel_rate:8000
+h_timings:64,80,0,256,0,48
+v_timings:3,21,0,240,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:256 x 256
+x_res:256
+y_res:256
+pixel_rate:8000
+h_timings:64,80,0,256,0,48
+v_timings:3,21,0,256,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:320 x 200
+x_res:320
+y_res:200
+pixel_rate:8000
+h_timings:64,80,0,320,0,48
+v_timings:3,37,0,200,0,22
+sync_pol:3
+endmode
+startmode
+mode_name:320 x 240
+x_res:320
+y_res:240
+pixel_rate:8294
+h_timings:64,80,0,320,0,48
+v_timings:3,21,0,240,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:320 x 250
+x_res:320
+y_res:250
+pixel_rate:8602
+h_timings:64,80,0,320,0,48
+v_timings:3,21,0,250,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:320 x 256
+x_res:320
+y_res:256
+pixel_rate:8786
+h_timings:64,80,0,320,0,48
+v_timings:3,21,0,256,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:320 x 480
+x_res:320
+y_res:480
+pixel_rate:15667
+h_timings:64,80,0,320,0,48
+v_timings:3,21,0,480,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:360 x 480
+x_res:360
+y_res:480
+pixel_rate:16891
+h_timings:64,80,0,360,0,48
+v_timings:3,21,0,480,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:384 x 288
+x_res:384
+y_res:288
+pixel_rate:10990
+h_timings:64,80,0,384,0,48
+v_timings:3,21,0,288,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:480 x 352
+x_res:480
+y_res:352
+pixel_rate:15402
+h_timings:64,80,0,480,0,48
+v_timings:3,21,0,352,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:512 x 384
+x_res:512
+y_res:384
+pixel_rate:17487
+h_timings:96,64,0,512,0,32
+v_timings:3,21,0,384,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:640 x 200
+x_res:640
+y_res:200
+pixel_rate:13079
+h_timings:96,64,0,640,0,32
+v_timings:3,37,0,200,0,22
+sync_pol:3
+endmode
+startmode
+mode_name:640 x 240
+x_res:640
+y_res:240
+pixel_rate:13478
+h_timings:96,64,0,640,0,32
+v_timings:3,21,0,240,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:640 x 250
+x_res:640
+y_res:250
+pixel_rate:13978
+h_timings:96,64,0,640,0,32
+v_timings:3,21,0,250,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:640 x 256
+x_res:640
+y_res:256
+pixel_rate:14277
+h_timings:96,64,0,640,0,32
+v_timings:3,21,0,256,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:640 x 352
+x_res:640
+y_res:352
+pixel_rate:19069
+h_timings:96,64,0,640,0,32
+v_timings:3,21,0,352,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:640 x 400
+x_res:640
+y_res:400
+pixel_rate:21466
+h_timings:96,64,0,640,0,32
+v_timings:3,21,0,400,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:640 x 480
+x_res:640
+y_res:480
+pixel_rate:25175
+h_timings:96,48,0,640,0,16
+v_timings:2,33,0,480,0,10
+sync_pol:3
+endmode
+startmode
+mode_name:640 x 512
+x_res:640
+y_res:512
+pixel_rate:27057
+h_timings:96,64,0,640,0,32
+v_timings:3,21,0,512,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:720 x 576
+x_res:720
+y_res:576
+pixel_rate:33160
+h_timings:96,64,0,720,0,32
+v_timings:3,21,0,576,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:768 x 288
+x_res:768
+y_res:288
+pixel_rate:18317
+h_timings:96,64,0,768,0,32
+v_timings:3,21,0,288,0,6
+sync_pol:3
+endmode
+startmode
+mode_name:800 x 256
+x_res:800
+y_res:256
+pixel_rate:18121
+h_timings:128,88,0,800,0,40
+v_timings:3,21,0,256,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:800 x 300
+x_res:800
+y_res:300
+pixel_rate:20909
+h_timings:128,88,0,800,0,40
+v_timings:3,21,0,300,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:800 x 600
+x_res:800
+y_res:600
+pixel_rate:36000
+h_timings:72,128,0,800,0,24
+v_timings:2,22,0,600,0,1
+sync_pol:0
+endmode
+startmode
+mode_name:896 x 352
+x_res:896
+y_res:352
+pixel_rate:26404
+h_timings:128,88,0,896,0,40
+v_timings:3,21,0,352,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:1024 x 768
+x_res:1024
+y_res:768
+pixel_rate:65000
+h_timings:136,160,0,1024,0,24
+v_timings:6,29,0,768,0,3
+sync_pol:3
+endmode
+startmode
+mode_name:1056 x 250
+x_res:1056
+y_res:250
+pixel_rate:23117
+h_timings:128,160,0,1056,0,32
+v_timings:3,21,0,250,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:1056 x 256
+x_res:1056
+y_res:256
+pixel_rate:23612
+h_timings:128,160,0,1056,0,32
+v_timings:3,21,0,256,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:1152 x 864
+x_res:1152
+y_res:864
+pixel_rate:78958
+h_timings:128,160,0,1152,0,32
+v_timings:3,21,0,864,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:1152 x 896
+x_res:1152
+y_res:896
+pixel_rate:81784
+h_timings:128,160,0,1152,0,32
+v_timings:3,21,0,896,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:1280 x 720
+x_res:1280
+y_res:720
+pixel_rate:72720
+h_timings:112,176,0,1280,0,48
+v_timings:3,21,0,720,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:1280 x 960
+x_res:1280
+y_res:960
+pixel_rate:95990
+h_timings:112,176,0,1280,0,48
+v_timings:3,21,0,960,0,6
+sync_pol:0
+endmode
+startmode
+mode_name:1280 x 1024
+x_res:1280
+y_res:1024
+pixel_rate:108000
+h_timings:112,248,0,1280,0,48
+v_timings:3,38,0,1024,0,1
+sync_pol:0
+endmode
+startmode
+mode_name:1600 x 1200
+x_res:1600
+y_res:1200
+pixel_rate:119064
+h_timings:112,176,0,1600,0,48
+v_timings:3,21,0,1200,0,6
+sync_pol:0
+endmode

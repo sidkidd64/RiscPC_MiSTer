@@ -21,7 +21,7 @@ module test_link;
     wire busy = (force_stall && wr) || cycles[2:0] < 3;
     reg stop_desktop = 0;
     reg start_desktop = 0;
-    reg [8:0] profile = 0;
+    reg [11:0] profile = 0;
     wire launch_ready, launching;
     wire [2:0] launch_error;
     icebird_link dut (.*);
@@ -95,7 +95,7 @@ module test_link;
                     ack <= wdata[23:0];
                     heartbeats <= heartbeats + 1;
                 end else if (pa === 32'h34000008) begin
-                    if (heartbeats != profiles+1 || wdata[63:24] !== {32'h52504348,tick})
+                    if (heartbeats != profiles+1 || wdata[63:24] !== {32'h52504357,tick})
                         $fatal(1,"orphan or mistimed profile %h",wdata);
                     profile_word <= wdata[31:0];
                     profiles <= profiles+1;
@@ -167,7 +167,7 @@ module test_link;
             if (launch_ready !== 0 || profile_word[23:0] !== 24'h00c080)
                 $fatal(1,"launcher armed from retained DDR");
             input_blocked = 1;
-            profile = 9'h1d1; // ARM610, both SD slots, Profile on
+            profile = 12'h5d1; // ARM610, three SD slots, Profile on
             start_desktop = 1;
             repeat (3) @(negedge clk);
             start_desktop = 0;
@@ -184,20 +184,20 @@ module test_link;
             vblank = 0;
             while (!(wr && pa == 32'h34000008)) @(negedge clk);
             force_stall = 1;
-            profile = 9'h103; // SA256, HD4-46, RPC-JASDOOM, Profile off
+            profile = 12'hb00; // IceModes at boot, SA128, HD4-46, RPC-JASDOOM, Profile off
             repeat (12) @(negedge clk);
             force_stall = 0;
             repeat (16) @(negedge clk);
-            if (profile_word[23:0] !== 24'h01f0d1) $fatal(1,"Start snapshot torn");
+            if (profile_word[23:0] !== 24'h01f4d1) $fatal(1,"Start snapshot torn");
             echo(0,0);
             echo(0,0);
             if (launch_ready || !launching) $fatal(1,"old ACK rearmed Start");
             echo(1,1);
             if (launch_ready) $fatal(1,"single echo rearmed Start");
-            for (err=1; err<=4; err=err+1) begin
+            for (err=1; err<=5; err=err+1) begin
                 echo(1,err);
                 if (!launch_ready || launching || launch_error !== err[2:0] ||
-                    profile_word[23:0] !== 24'h01f3d1)
+                    profile_word[23:0] !== 24'h01f4d1)
                     $fatal(1,"retry code %d or duplicate Start",err);
             end
             start_desktop = 0;
@@ -207,7 +207,7 @@ module test_link;
             start_desktop = 0;
             echo(2,0);
             echo(2,0);
-            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h02e383)
+            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h02ea80)
                 $fatal(1,"failed to retry Start");
             repeat (29) blank();
             if (!launch_ready) $fatal(1,"early launcher expiry");
@@ -378,7 +378,7 @@ module test_link;
         echo(2,0);
         echo(2,0);
         if (!launch_ready || profiles != heartbeats) $fatal(1,"launcher after Stop");
-        $display("PASS: OSD RPCH SD and JASDOOM snapshots, busy, duplicate suppression, retry, live lockout, stale echo and tick wrap");
+        $display("PASS: OSD RPCW floppy, SD and JASDOOM snapshots, busy, duplicate suppression, retry, live lockout, stale echo and tick wrap");
         $display("PASS: DDR stalls, stale startup, RGB565, indexed pixels and palette, vblank flips, ACK, race and timeout, input ring, OSD stop and overflow");
         $finish;
     end

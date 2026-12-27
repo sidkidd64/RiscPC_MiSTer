@@ -16,10 +16,10 @@ HERE = Path(__file__).resolve().parent
 CONTROL = os.getenv('ICEBIRD_CONTROL83') == '1'
 ALT = os.getenv('ICEBIRD_ALT86') == '1'
 BASE86 = os.getenv('ICEBIRD_BASE85') == '1'
-RMA = 'Control86' if BASE86 else 'NoWatch86' if CONTROL else 'Alt86' if ALT else 'RMA86'
-PROFILE = 'ControlP86' if BASE86 else 'NoWatchP86' if CONTROL else 'AltP86' if ALT else 'Profile86'
+RMA = 'Control87' if BASE86 else 'NoWatch87' if CONTROL else 'Alt87' if ALT else 'RMA87'
+PROFILE = 'ControlP87' if BASE86 else 'NoWatchP87' if CONTROL else 'AltP87' if ALT else 'Profile87'
 OLD, NEW = 0x52504350, 0x52504352
-RPCH = 0x52504348
+RPCH, RPCW = 0x52504348, 0x52504357
 IDLE, REPLY = 0x5c000000, 17*4
 ATTACH = '--menu-attach82'
 
@@ -29,7 +29,7 @@ def build(root):
     # of guest options. The executable never opens a real hardware device.
     stub = STUB.replace('    puts("Watching");', '''
     const char *names[]={"OVERLAY82","SVGA73","MONITOR","PROFILE78","PROFILE79",
-                         "PROFILE80","TRACE_NAME","TEST82","STREAM_LOAD","STREAM_STM",NULL};
+                         "PROFILE80","TRACE_NAME","TEST82","STREAM_LOAD","STREAM_STM","FLOPPY87","MDF87",NULL};
     for (unsigned i=0;names[i];i++) {
         char var[64];
         snprintf(var,sizeof var,"RISCPC_%s",names[i]);
@@ -78,15 +78,16 @@ def exercise(root):
             tick = (tick+1) & 255
             # RPCR has six live bits. RPCH uses bits 13:12 for captured
             # disk selectors instead. Make live bits disagree with Start.
-            live_choice=(~choice & (0x0f if version==RPCH else 0x3f))<<8
+            live_choice=(~choice & (1 if version==RPCW else 0x0f if version==RPCH else 0x3f))<<8
             struct.pack_into('<4I',ddr,0,tick<<24,0x52504346,
                              tick<<24 | seq<<16 | caps | live_choice | choice,version)
             done.wait(.013)
 
-    def press(cpu=0,boot=0,data=0,profile=False):
-        assert cmd[0]==RPCH or (boot<4 and data<4)
+    def press(cpu=0,boot=0,data=0,profile=False,floppy=0,auto=0):
+        assert cmd[0]==RPCW or not (floppy or auto)
+        assert cmd[0] in (RPCH,RPCW) or (boot<4 and data<4)
         choice=cpu | (boot&3)<<2 | (data&3)<<4 | int(profile)<<6
-        cmd[2:] = [(cmd[2]+1)&255, choice | (boot&4)<<10 | (data&4)<<11]
+        cmd[2:] = [(cmd[2]+1)&255, choice | (boot&4)<<10 | (data&4)<<11 | floppy<<9 | auto<<11]
         wait_for(lambda: ddr[10]==cmd[2])
 
     def no_load():
@@ -116,8 +117,9 @@ def exercise(root):
             raise AssertionError((cmd,hex(expected),hex(reply()),log.read_text()[-500:]))
         no_load()
 
-    def guest(cpu=0,boot=0,data=0,profile=False,rom='RISCOS.ROM',sd_boot=None,sd_data=None):
-        press(cpu,boot,data,profile)
+    def guest(cpu=0,boot=0,data=0,profile=False,rom='RISCOS.ROM',sd_boot=None,sd_data=None,
+              floppy=0,sd_floppy=None,auto=0):
+        press(cpu,boot,data,profile,floppy,auto)
         def watching():
             try:
                 text=log.read_text()
@@ -135,6 +137,8 @@ def exercise(root):
         machine=('SA110/128','ARM610/128','ARM710/128','SA110/256')[cpu]
         assert 'Machine '+machine in text,text
         opts=dict(line.split('=',1) for line in text.splitlines() if line.startswith('RISCPC_'))
+        assert opts['RISCPC_FLOPPY87']==('',str(media/'IceModes.adf'),str(sd_floppy))[floppy],opts
+        assert opts['RISCPC_MDF87']==('1' if auto else ''),opts
         rma=not cpu and boot<2
         assert opts['RISCPC_OVERLAY82']==('rma' if rma else '1'),opts
         for flag in ('SVGA73','TEST82','STREAM_LOAD','STREAM_STM'):
@@ -142,13 +146,13 @@ def exercise(root):
         assert opts['RISCPC_MONITOR']==('1' if rma else ''),opts
         for flag in ('PROFILE78','PROFILE79','PROFILE80'):
             assert opts['RISCPC_'+flag]==('1' if profile else ''),opts
-        expected=PROFILE if profile else 'OSD86' if not rma else 'Games86' if boot else RMA
+        expected=PROFILE if profile else 'OSD87' if not rma else 'Games87' if boot else RMA
         if data==4:
-            expected='JasDoomP86' if profile else 'JasDoom86'
+            expected='JasDoomP87' if profile else 'JasDoom87'
         elif boot==4 or data==5:
-            expected='SDP86' if profile else 'SD86'
+            expected='SDP87' if profile else 'SD87'
         elif data==3:
-            expected='ArcadeP86' if profile else 'Arcade86'
+            expected='ArcadeP87' if profile else 'Arcade87'
         assert opts['RISCPC_TRACE_NAME']==expected,opts
 
     def shutdown(snapshot=None):
@@ -188,7 +192,7 @@ def exercise(root):
         reject(3,data=4)
         jas.write_bytes(bytes(4096))
         guest(data=4)
-        shutdown('JasDoom86.log')
+        shutdown('JasDoom87.log')
         reject(2,boot=4)
         reject(3,data=5)
         for bad in (5,6,7):
@@ -199,16 +203,16 @@ def exercise(root):
         s0.write_bytes(slot(boot.relative_to(fat)))
         s1.write_bytes(slot(data))
         guest(boot=4,data=5,sd_boot=boot,sd_data=data)
-        shutdown('SD86.log')
+        shutdown('SD87.log')
         guest(boot=4,data=4,sd_boot=boot,profile=True)
-        shutdown('JasDoomP86.log')
+        shutdown('JasDoomP87.log')
         guest(boot=4,data=3,sd_boot=boot)
-        shutdown('SD86.log')
+        shutdown('SD87.log')
         s1.write_bytes(slot(data.relative_to(fat)))
         guest(data=5,sd_data=data,profile=True)
-        shutdown('SDP86.log')
+        shutdown('SDP87.log')
         # Menu.log is the live supervisor transcript. Preserve every guest snapshot.
-        saved={p:p.read_bytes() for p in live.glob('*86.log')}
+        saved={p:p.read_bytes() for p in live.glob('*87.log')}
 
         # Re-read each slot at Start. Clearing a slot or deleting its
         # selected file must not re-use the last successfully opened path.
@@ -235,6 +239,55 @@ def exercise(root):
         for path,content in saved.items():
             assert path.read_bytes()==content,path.name
         print('PASS: RPCH preset, independent HDF slots, path checks, ejection and duplicate rejection')
+
+    def floppy_slots():
+        fat=root/"media/fat"
+        config=fat/"config"
+        s1=config/"RiscPC.s1"
+        data=media/"Discs"/"Games & demos.HDF"
+        boot=fat/"Other images"/"Büro 1.hDf"
+        def slot(path):
+            # Main saves the entire 1024-byte selPath. A shorter choice
+            # can leave bytes from the previous selection after the NUL.
+            raw=os.fsencode(path)+b'\0'
+            assert len(raw)<=1024
+            return raw.ljust(1024,b'x')
+
+        def reject(code,**choice):
+            before=log.read_bytes()
+            press(**choice)
+            status(code)
+            assert log.read_bytes()==before,choice
+
+        # Re-attach through the new beacon, with all three slots independent.
+        cmd[:]=[RPCW,0xc080,255,0]
+        wait_for(lambda: struct.unpack_from('<I',ddr,12)[0]==RPCW)
+        status(0)
+        s2=config/'RiscPC.s2'
+        disc=media/'Discs'/'Risc OS 3.adF'
+        reject(5,floppy=1)
+        reject(5,floppy=2)
+        reject(5,floppy=3)
+        (media/'IceModes.adf').write_bytes(bytes(819200))
+        reject(5,floppy=1,auto=1,cpu=2)
+        reject(5,floppy=2,auto=1)
+        guest(floppy=1,data=4,auto=1)
+        shutdown('JasDoom87.log')
+        s1.write_bytes(slot(data))
+        disc.write_bytes(bytes(1638400))
+        s2.write_bytes(slot(disc.relative_to(fat)))
+        guest(boot=4,data=5,sd_boot=boot,sd_data=data,floppy=2,sd_floppy=disc)
+        shutdown('SD87.log')
+        guest()
+        shutdown()
+        disc.write_bytes(bytes(1234))
+        reject(5,floppy=2)
+        s2.write_bytes(slot(data))
+        reject(5,floppy=2)
+        s2.write_bytes(slot(disc))
+        disc.unlink()
+        reject(5,floppy=2)
+        print('PASS: RPCW floppy presets, mode boot, stale path, geometry, reset and three SD files')
 
     worker=threading.Thread(target=beat)
     worker.start()
@@ -302,12 +355,12 @@ def exercise(root):
         shutdown((PROFILE+'.log'))
         profile_saved=(live/(PROFILE+'.log')).read_bytes()
         guest(data=3)
-        shutdown('Arcade86.log')
+        shutdown('Arcade87.log')
         guest(data=3,profile=True)
-        shutdown('ArcadeP86.log')
+        shutdown('ArcadeP87.log')
         assert (live/(PROFILE+'.log')).read_bytes()==profile_saved
         guest(boot=1,data=2)
-        shutdown('Games86.log')
+        shutdown('Games87.log')
         assert (live/(RMA+'.log')).read_bytes()==normal
         guest(cpu=1,boot=0,data=1)
         shutdown()
@@ -379,10 +432,11 @@ def exercise(root):
         wait_for(lambda: struct.unpack_from('<I',ddr,12)[0]==RPCH)
         p=attach()
         status(0)
-        saved={path:path.read_bytes() for path in live.glob('*86.log')}
+        saved={path:path.read_bytes() for path in live.glob('*87.log')}
         hdf_slots()
         for path,content in saved.items():
             assert path.read_bytes()==content,path.name
+        floppy_slots()
         core.write_text('MENU')
         p.wait(timeout=2)
         assert menu_unlocked(tmp)

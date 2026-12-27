@@ -6,7 +6,7 @@ module check_raw;
     wire [10:0] ps2_key=0;
     wire [24:0] ps2_mouse=0;
     wire input_blocked=0, stop_desktop=0, start_desktop=0;
-    wire [8:0] profile=6'h37;
+    wire [11:0] profile=6'h37;
     wire launch_ready,launching,live,indexed,vga,svga,rd,wr; wire busy=0;
     wire [2:0] launch_error,kbd_leds,kbd_led_use;
     wire [15:0] pcm_left,pcm_right;

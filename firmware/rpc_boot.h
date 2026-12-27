@@ -63,7 +63,8 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     // PRM vol. 5a, ch. 104, CMOS 11. Bits 3..5 = 010 for *Configure
     // NoCaps, bits 0..2 select the ADFS drive. Leave live locks to RISC OS.
     bus.ram[0x4b] = (bus.ram[0x4b] & 0xc0) | (2u << 3) | (drives ? 4 : 0);
-    bus.ram[0xc7] = (bus.ram[0xc7] & 63) | (drives << 6);
+    // CMOS 135: bits 0..2 report the number of floppy drives, even if empty.
+    bus.ram[0xc7] = (bus.ram[0xc7] & 0x38) | (drives << 6) | fdc.installed;
     bus.ram[0x50] = 2 | ((drives && !noboot) ? 16 : 0); // Loud, Boot
     bus.ram[0xc4] = 0x20;                 // 132 serial 16-bit DAC
     // SoundChannels adds 1 to the low nibble of CMOS byte 148.
@@ -81,9 +82,9 @@ static void configure_machine(int mono, unsigned drives, int noboot)
     printf("CMOS mode=%u monitor=%u language=%u checksum=%02x startup=%s NoCaps=%d\n",
            bus.ram[0x14],bus.ram[0xc5] >> 2,bus.ram[0xf9],bus.ram[0x3f],
            direct ? "Desktop" : "prompt", (bus.ram[0x4b]&0x38)==0x10);
-    printf("CMOS IDEDiscs=%u ADFS=%s Boot=%s Sound=16bit Loud BellVoice=%u Volume=%u\n",
+    printf("CMOS IDEDiscs=%u ADFS=%s Boot=%s Sound=16bit Loud BellVoice=%u Volume=%u Floppies=%u\n",
            drives, drives ? ":4" : "off", (bus.ram[0x50]&16) ? "on" : "off",
-           1u+(bus.ram[0xd4]&15), (bus.ram[0xd4]>>4)&7u);
+           1u+(bus.ram[0xd4]&15), (bus.ram[0xd4]>>4)&7u,fdc.installed);
     rpc_reserve_report("boot");
 }
 

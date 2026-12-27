@@ -26,10 +26,10 @@ def run(cmd, helper, folder):
     adfs.Image('Data', data_only=True).write(data)
     before,other=prev.digest(boot),prev.digest(data)
 
-    def invoke(mode,expected='-',secondary=data):
+    def invoke(mode,expected='-',secondary=data,mdf=False):
         trial=sp.run([*cmd,boot,secondary,expected],capture_output=True,timeout=120,
                      env={**os.environ,'RISCPC_CPU':'SA110','RISCPC_RAM_MB':'128',
-                          'RISCPC_OVERLAY82':mode})
+                          'RISCPC_OVERLAY82':mode,'RISCPC_MDF87':str(int(mdf))})
         assert trial.returncode==0,(mode,trial.returncode,trial.stdout,trial.stderr)
         if expected!='-':
             print(trial.stdout.splitlines()[-1].decode())
@@ -41,6 +41,13 @@ def run(cmd, helper, folder):
             if mode=='rma': args.append('--svga')
             sp.run(args,check=True,stdin=f,timeout=120)
         invoke(mode,copy,secondary=data if mode=='rma' else '-')
+        if mode=='rma':
+            with copy.open('r+b') as out:
+                pos=out.read().index(bootdisc.MONITOR)
+                out.seek(pos)
+                out.write(b'LoadModeFile ADFS::0.$.IceModes\n|'.ljust(len(bootdisc.MONITOR)-1))
+            invoke(mode,copy,mdf=True)
+            print('PASS: temporary IceModes PreDesk command and unmodified source')
         copy.unlink()
     invoke('1',boot)
     invoke('0')

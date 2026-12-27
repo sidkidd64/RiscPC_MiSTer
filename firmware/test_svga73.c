@@ -157,6 +157,12 @@ static void check_profile(void)
     status73[2]=0xffff;
     assert(hdmi_caps(status73,255)==0xc080);
     assert(!hdmi_caps(status73,0));
+    status73[3]=0x52504357;  // RPCW, same framebuffer transport as RPCH
+    assert(hdmi_caps(status73,255)==0xc080);
+    assert(!hdmi_caps(status73,0));
+    status73[0]=1u<<24;
+    assert(!hdmi_caps(status73,255));
+    status73[0]=0;
     assert(!unsetenv("RISCPC_TEST82"));
     assert(!hdmi_caps(status73,255));
     status73[2]=0xc000;

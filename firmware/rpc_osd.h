@@ -5,7 +5,8 @@
 #include <sys/mman.h>
 
 enum { RPC_OSD_ID = 0x52504350, RPC_OSD_R = 0x52504352, RPC_OSD_H = 0x52504348, RPC_OSD_IDLE = 0x5c000000 };
-enum { OSD_OK, OSD_ROM, OSD_BOOT, OSD_DATA, OSD_FAILURE };
+enum { RPC_OSD_W = 0x52504357 };
+enum { OSD_OK, OSD_ROM, OSD_BOOT, OSD_DATA, OSD_FAILURE, OSD_FLOPPY };
 
 struct rpc_osd_profile {
     char *cpu, *ram, *rom, *boot, *data;
@@ -20,14 +21,15 @@ static int rpc_osd_file(const char *path, int rom)
 
 // MiSTer Main stores each SC selection as a 1024-byte selPath including
 // the first NUL. The tail may still contain bytes of an older selection.
-// The single-threaded supervisor resolves both choices once at Start.
+// The single-threaded supervisor resolves all choices once at Start.
 // Only the child opens the selected HDFs for IDE access, always read-only.
 #define RPC_SD_ROOT "/media/fat/"
 static char *rpc_osd_slot86(unsigned slot, int logfd)
 {
-    static char chosen[2][sizeof RPC_SD_ROOT + 1024];
+    static char chosen[3][sizeof RPC_SD_ROOT + 1024];
     char raw[1024];
-    const char *config=slot ? RPC_SD_ROOT "config/RiscPC.s1" : RPC_SD_ROOT "config/RiscPC.s0";
+    const char *config=slot==2 ? RPC_SD_ROOT "config/RiscPC.s2" :
+                       slot ? RPC_SD_ROOT "config/RiscPC.s1" : RPC_SD_ROOT "config/RiscPC.s0";
     struct stat st;
     int fd=open(config,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
     if (fd<0) goto invalid;
@@ -38,7 +40,12 @@ static char *rpc_osd_slot86(unsigned slot, int logfd)
     const char *rel=raw;
     if (!strncmp(rel,RPC_SD_ROOT,sizeof RPC_SD_ROOT-1)) rel+=sizeof RPC_SD_ROOT-1;
     size_t len=strlen(rel);
-    if (len<=4 || strcasecmp(rel+len-4,".hdf")) goto invalid;
+    if (len<=4) goto invalid;
+    const char *ext=rel+len-4;
+    if (slot==2) {
+        if (strcasecmp(ext,".adf") && strcasecmp(ext,".adl") && strcasecmp(ext,".img") &&
+            strcasecmp(ext,".ima") && strcasecmp(ext,".dsk")) goto invalid;
+    } else if (strcasecmp(ext,".hdf")) goto invalid;
     for (size_t i=0;i<len;i++)
         if ((unsigned char)rel[i]<32 || rel[i]=='\\' || rel[i]==127) goto invalid;
     char *full=chosen[slot];
@@ -61,7 +68,8 @@ static char *rpc_osd_slot86(unsigned slot, int logfd)
         component=slash+1;
     }
 invalid:
-    dprintf(logfd,"OSD :%u requires a selected HDF on SD (%s)\n",4+slot,config);
+    if (slot==2) dprintf(logfd,"OSD :0 requires a selected floppy on SD (%s)\n",config);
+    else dprintf(logfd,"OSD :%u requires a selected HDF on SD (%s)\n",4+slot,config);
     return NULL;
 }
 #undef RPC_SD_ROOT
@@ -129,6 +137,7 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     static const unsigned previous[] = {2,2,1,3,1};
     unsigned drive=((choice>>2)&3)|((choice>>5)&4), model=choice&3;
     unsigned data=((choice>>4)&3)|((choice>>6)&4);
+    unsigned floppy=(choice>>9)&3, load=(choice>>11)&1;
     if (drive>4) return OSD_BOOT;
     if (data>5) return OSD_DATA;
     char *boot=drive==4 ? rpc_osd_slot86(0,logfd) : boot82[drive];
@@ -138,29 +147,42 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     if (data>=4 && !extra) return OSD_DATA;
     int profile=(choice&64)!=0;
     int main=model==0 && drive<2;
+    if (floppy==3 || (load && (floppy!=1 || !main))) return OSD_FLOPPY;
+    char *disc=floppy==1 ? RPC_MENU_DIR "IceModes.adf" :
+               floppy==2 ? rpc_osd_slot86(2,logfd) : NULL;
+    if (floppy) {
+        struct stat st;
+        if (!disc || !rpc_osd_file(disc,1) || lstat(disc,&st)) return OSD_FLOPPY;
+        if (floppy==1 && st.st_size!=819200) return OSD_FLOPPY;
+        switch (st.st_size) {
+            case 368640: case 655360: case 737280: case 819200:
+            case 1474560: case 1638400: break;
+            default: return OSD_FLOPPY;
+        }
+    }
     // Do not probe a different boot disc even temporarily in the Plus case.
     int rc=rpc_osd_resolve((choice&0x33)|(previous[drive]<<2),p,logfd,boot,extra);
     if (rc) return rc;
     // Keep the 82 mailbox and loader ABI. Distinct filenames prevent a
     // control or a diagnostic run from overwriting the regular sample.
 #ifdef RPC_BASE85
-    const char *name=profile ? "ControlP86" :
-                     !main ? "OSD86" : drive==1 ? "Games86" : "Control86";
+    const char *name=profile ? "ControlP87" :
+                     !main ? "OSD87" : drive==1 ? "Games87" : "Control87";
 #elif defined(RPC_ALT86)
-    const char *name=profile ? "AltP86" :
-                     !main ? "OSD86" : drive==1 ? "Games86" : "Alt86";
+    const char *name=profile ? "AltP87" :
+                     !main ? "OSD87" : drive==1 ? "Games87" : "Alt87";
 #elif defined(RPC_NO_WATCH83)
-    const char *name=profile ? "NoWatchP86" :
-                     !main ? "OSD86" : drive==1 ? "Games86" : "NoWatch86";
+    const char *name=profile ? "NoWatchP87" :
+                     !main ? "OSD87" : drive==1 ? "Games87" : "NoWatch87";
 #else
-    const char *name=profile ? "Profile86" :
-                     !main ? "OSD86" : drive==1 ? "Games86" : "RMA86";
+    const char *name=profile ? "Profile87" :
+                     !main ? "OSD87" : drive==1 ? "Games87" : "RMA87";
 #endif
     // HD5 is the optional arcade disc. A game after the desktop
     // benchmark must not replace the only copy of RMA or Profile.
-    if (data==4) name=profile ? "JasDoomP86" : "JasDoom86";
-    else if (drive==4 || data==5) name=profile ? "SDP86" : "SD86";
-    else if (data==3) name=profile ? "ArcadeP86" : "Arcade86";
+    if (data==4) name=profile ? "JasDoomP87" : "JasDoom87";
+    else if (drive==4 || data==5) name=profile ? "SDP87" : "SD87";
+    else if (data==3) name=profile ? "ArcadeP87" : "Arcade87";
     static const char *const switches[]={
         "RISCPC_SVGA73","RISCPC_STREAM_LOAD","RISCPC_STREAM_STM",
         "RISCPC_RESERVE","RISCPC_REWATCH","RISCPC_RMA_TRACE","RISCPC_TEST82",NULL
@@ -177,11 +199,14 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     for (unsigned i=0;switches[i];i++) if (setenv(switches[i],"1",1)) return OSD_FAILURE;
     for (unsigned i=0;meters[i];i++)
         if (profile ? setenv(meters[i],"1",1) : unsetenv(meters[i])) return OSD_FAILURE;
-    if (setenv("RISCPC_OVERLAY82",main?"rma":"1",1) ||
+    if ((disc ? setenv("RISCPC_FLOPPY87",disc,1) : unsetenv("RISCPC_FLOPPY87")) ||
+        (load ? setenv("RISCPC_MDF87","1",1) : unsetenv("RISCPC_MDF87")) ||
+        setenv("RISCPC_OVERLAY82",main?"rma":"1",1) ||
         setenv("RISCPC_TRACE_NAME",name,1) ||
         (main ? setenv("RISCPC_MONITOR","1",1) : unsetenv("RISCPC_MONITOR")))
         return OSD_FAILURE;
-    dprintf(logfd,"Icebird 86 profile=%s :4 temporary RAM, :5 read-only\n",name);
+    dprintf(logfd,"Icebird 87 profile=%s :4 temporary RAM, :5 read-only, :0=%s MDF=%u\n",
+            name,disc ? disc : "empty",load);
     return OSD_OK;
 }
 
@@ -249,7 +274,7 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
         // The two adjacent beacons are separate writes. A new frame may
         // intervene between these reads. Retry instead of using a torn pair.
         uint32_t id=s[3];
-        int supported=rpc_session82 ? (id==RPC_OSD_R || id==RPC_OSD_H) : id==RPC_OSD_ID;
+        int supported=rpc_session82 ? (id==RPC_OSD_R || id==RPC_OSD_H || id==RPC_OSD_W) : id==RPC_OSD_ID;
         if (s[1]!=IB_ID || !supported || (rpc_session82 && (word&0xc080u)!=0xc080u) ||
             (s[0]>>24)!=beat || s[2]!=word || s[3]!=id) {
             if (event) break;
@@ -280,9 +305,10 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
                 valid=0;
                 continue;
             }
-            // Only RPCH latches the high two drive bits in 13:12.
+            // RPCW adds the floppy and mode selections in 11:9.
             unsigned choice=word&0x7f;
-            if (id==RPC_OSD_H) choice|=(word>>5)&0x180;
+            if (id==RPC_OSD_H || id==RPC_OSD_W) choice|=(word>>5)&0x180;
+            if (id==RPC_OSD_W) choice|=word&0xe00;
             feedback=rpc_osd_launch(ctl,lock,logfd,choice);
             if (feedback<0) { rc=1; break; }
             dprintf(logfd,"OSD result=%d\n",feedback);

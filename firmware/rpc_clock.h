@@ -209,6 +209,7 @@ static inline unsigned rpc_flyback_hz(void)
 static void rpc_advance(unsigned long long ticks)
 {
     if (!ticks) return;
+    if (fdc.index_ticks) fdc_index87(ticks);
     unsigned rate = rpc_flyback_hz() / 10;
     if (rpc_field_phase == UINT32_MAX) rpc_field_phase = frame_ticks * 5;
     // Most 200-step slices cover only a few dozen 500 ns ticks. If

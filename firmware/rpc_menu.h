@@ -174,22 +174,22 @@ static void rpc_guest_affinity77(int bench)
     // Keep all comparisons since v78 on the same scheduling policy.
     const char *pin=test && !unpinned ? getenv("RISCPC_PIN77") : NULL;
     const char *profile=!trace ? "unknown" :
-                        !strcmp(trace,"RMA86") ? "RMA86" :
-                        !strcmp(trace,"Profile86") ? "Profile86" :
-                        !strcmp(trace,"Games86") ? "Games86" :
-                        !strcmp(trace,"Arcade86") ? "Arcade86" :
-                        !strcmp(trace,"ArcadeP86") ? "ArcadeP86" :
-                        !strcmp(trace,"JasDoom86") ? "JasDoom86" :
-                        !strcmp(trace,"JasDoomP86") ? "JasDoomP86" :
-                        !strcmp(trace,"SD86") ? "SD86" :
-                        !strcmp(trace,"SDP86") ? "SDP86" :
-                        !strcmp(trace,"OSD86") ? "OSD86" :
-                        !strcmp(trace,"NoWatch86") ? "NoWatch86" :
-                        !strcmp(trace,"NoWatchP86") ? "NoWatchP86" :
-                        !strcmp(trace,"Control86") ? "Control86" :
-                        !strcmp(trace,"ControlP86") ? "ControlP86" :
-                        !strcmp(trace,"Alt86") ? "Alt86" :
-                        !strcmp(trace,"AltP86") ? "AltP86" :
+                        !strcmp(trace,"RMA87") ? "RMA87" :
+                        !strcmp(trace,"Profile87") ? "Profile87" :
+                        !strcmp(trace,"Games87") ? "Games87" :
+                        !strcmp(trace,"Arcade87") ? "Arcade87" :
+                        !strcmp(trace,"ArcadeP87") ? "ArcadeP87" :
+                        !strcmp(trace,"JasDoom87") ? "JasDoom87" :
+                        !strcmp(trace,"JasDoomP87") ? "JasDoomP87" :
+                        !strcmp(trace,"SD87") ? "SD87" :
+                        !strcmp(trace,"SDP87") ? "SDP87" :
+                        !strcmp(trace,"OSD87") ? "OSD87" :
+                        !strcmp(trace,"NoWatch87") ? "NoWatch87" :
+                        !strcmp(trace,"NoWatchP87") ? "NoWatchP87" :
+                        !strcmp(trace,"Control87") ? "Control87" :
+                        !strcmp(trace,"ControlP87") ? "ControlP87" :
+                        !strcmp(trace,"Alt87") ? "Alt87" :
+                        !strcmp(trace,"AltP87") ? "AltP87" :
                         !strcmp(trace,"RMA85") ? "RMA85" :
                         !strcmp(trace,"Profile85") ? "Profile85" :
                         !strcmp(trace,"Games85") ? "Games85" :
@@ -350,22 +350,22 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
-            !strcmp(test,"RMA86") ? RPC_MENU_DIR "Icebird/RMA86.log" :
-            !strcmp(test,"Profile86") ? RPC_MENU_DIR "Icebird/Profile86.log" :
-            !strcmp(test,"Games86") ? RPC_MENU_DIR "Icebird/Games86.log" :
-            !strcmp(test,"Arcade86") ? RPC_MENU_DIR "Icebird/Arcade86.log" :
-            !strcmp(test,"ArcadeP86") ? RPC_MENU_DIR "Icebird/ArcadeP86.log" :
-            !strcmp(test,"JasDoom86") ? RPC_MENU_DIR "Icebird/JasDoom86.log" :
-            !strcmp(test,"JasDoomP86") ? RPC_MENU_DIR "Icebird/JasDoomP86.log" :
-            !strcmp(test,"SD86") ? RPC_MENU_DIR "Icebird/SD86.log" :
-            !strcmp(test,"SDP86") ? RPC_MENU_DIR "Icebird/SDP86.log" :
-            !strcmp(test,"OSD86") ? RPC_MENU_DIR "Icebird/OSD86.log" :
-            !strcmp(test,"NoWatch86") ? RPC_MENU_DIR "Icebird/NoWatch86.log" :
-            !strcmp(test,"NoWatchP86") ? RPC_MENU_DIR "Icebird/NoWatchP86.log" :
-            !strcmp(test,"Control86") ? RPC_MENU_DIR "Icebird/Control86.log" :
-            !strcmp(test,"ControlP86") ? RPC_MENU_DIR "Icebird/ControlP86.log" :
-            !strcmp(test,"Alt86") ? RPC_MENU_DIR "Icebird/Alt86.log" :
-            !strcmp(test,"AltP86") ? RPC_MENU_DIR "Icebird/AltP86.log" :
+            !strcmp(test,"RMA87") ? RPC_MENU_DIR "Icebird/RMA87.log" :
+            !strcmp(test,"Profile87") ? RPC_MENU_DIR "Icebird/Profile87.log" :
+            !strcmp(test,"Games87") ? RPC_MENU_DIR "Icebird/Games87.log" :
+            !strcmp(test,"Arcade87") ? RPC_MENU_DIR "Icebird/Arcade87.log" :
+            !strcmp(test,"ArcadeP87") ? RPC_MENU_DIR "Icebird/ArcadeP87.log" :
+            !strcmp(test,"JasDoom87") ? RPC_MENU_DIR "Icebird/JasDoom87.log" :
+            !strcmp(test,"JasDoomP87") ? RPC_MENU_DIR "Icebird/JasDoomP87.log" :
+            !strcmp(test,"SD87") ? RPC_MENU_DIR "Icebird/SD87.log" :
+            !strcmp(test,"SDP87") ? RPC_MENU_DIR "Icebird/SDP87.log" :
+            !strcmp(test,"OSD87") ? RPC_MENU_DIR "Icebird/OSD87.log" :
+            !strcmp(test,"NoWatch87") ? RPC_MENU_DIR "Icebird/NoWatch87.log" :
+            !strcmp(test,"NoWatchP87") ? RPC_MENU_DIR "Icebird/NoWatchP87.log" :
+            !strcmp(test,"Control87") ? RPC_MENU_DIR "Icebird/Control87.log" :
+            !strcmp(test,"ControlP87") ? RPC_MENU_DIR "Icebird/ControlP87.log" :
+            !strcmp(test,"Alt87") ? RPC_MENU_DIR "Icebird/Alt87.log" :
+            !strcmp(test,"AltP87") ? RPC_MENU_DIR "Icebird/AltP87.log" :
             !strcmp(test,"RMA85") ? RPC_MENU_DIR "Icebird/RMA85.log" :
             !strcmp(test,"Profile85") ? RPC_MENU_DIR "Icebird/Profile85.log" :
             !strcmp(test,"Games85") ? RPC_MENU_DIR "Icebird/Games85.log" :

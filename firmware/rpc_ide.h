@@ -150,6 +150,19 @@ static int ide_seed82(const struct ide_device *d, int svga)
         rpc_overlay_rma82(d->fd,&fixes[0])) return -1;
     if (svga && (rpc_overlay_svga82(d->fd,&fixes[1]) ||
                  fixes[0].sector==fixes[1].sector)) return -1;
+    // The launcher only selects this with the bundled floppy. Replace
+    // the first line of the verified guest copy. Keep the existing LF,
+    // WimpMode, file length, metadata and source image intact.
+    const char *mdf=getenv("RISCPC_MDF87");
+    if (svga && mdf && !strcmp(mdf,"1")) {
+        static const char old[]="LoadModeFile BootResources:Configure.Monitors.Acorn.AKF60";
+        static const char load[]="LoadModeFile ADFS::0.$.IceModes\n|";
+        _Static_assert(sizeof load<sizeof old,"mode command");
+        if (memcmp(fixes[1].after,old,sizeof old-1)) return -1;
+        memset(fixes[1].after,' ',sizeof old-1);
+        memcpy(fixes[1].after,load,sizeof load-1);
+        puts("IceModes: guest PreDesk loads ADFS::0.$.IceModes instead of AKF60");
+    }
     for (int i=0;i<=svga;i++) {
         uint32_t lba=fixes[i].sector;
         uint8_t actual[512];

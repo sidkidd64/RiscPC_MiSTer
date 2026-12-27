@@ -162,7 +162,7 @@ static unsigned hdmi_caps(const volatile uint32_t *status, unsigned old_tick)
     const char *mode82=getenv("RISCPC_TEST82");
     uint32_t id=status[3];
     int supported=mode82 && !strcmp(mode82,"1") ?
-                  (id==0x52504352u || id==0x52504348u) : id==SVGA_PROFILE_ID;
+                  (id==0x52504352u || id==0x52504348u || id==0x52504357u) : id==SVGA_PROFILE_ID;
     if (!supported || status[1] != IB_ID ||
         tick == old_tick || tick != (status[0] >> 24)) return 0;
     unsigned caps = profile & (SVGA_CAP | RGB_CAP);
@@ -964,6 +964,8 @@ static unsigned hdmi_pitch(struct hdmi_port *p,unsigned long long now)
     return p->pitch;
 }
 
+#include "rpc_modes87.h"
+
 // Only present between interpreter batches. The audio checks below use
 // the same elapsed-time service as the interpreter, independent of tickets.
 static void hdmi_update(struct hdmi_port *p, unsigned long long now)
@@ -1047,7 +1049,8 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
             if (!bpp) bpp=vidc_packed320(frame,c);
             if (bpp) transport = IB_MODE;
             else {
-                bpp = vidc_scaled(frame);
+                bpp = hdmi_scale87(p,frame,c,&transport,
+                                   saved_ctrl==video_ctrl && !memcmp(video_addr,dma,sizeof dma));
                 scaled = bpp != 0;
             }
         }
@@ -1091,6 +1094,8 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
             printf("HDMI VIDC20 %ux%u %ubpp steps=%llu output=%s\n",
                    width,height,bpp,steps,transport==IB_MODE && width==320 ? "packed-640x256" :
                    transport==VIDC16_MODE ? "vidc16-640x480" :
+                   scaled && transport==RGB_SVGA_MODE ? "scaled-rgb-800x600" :
+                   scaled && transport==RGB_VGA_MODE ? "scaled-rgb-640x480" :
                    scaled ? "scaled-640x480" : "native");
             printf("HDMI DMA %s stride=%u transfer=%u CTRL=%08x DATA=%08x "
                    "VIDCR=%02x INIT=%08x START=%08x END=%08x wrap=%u "

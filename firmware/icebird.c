@@ -1090,97 +1090,7 @@ static struct {
 } boot_timer;
 #endif
 
-// FDC startup only. Delays use diagnostic ticks, not physical drive timing.
-static struct {
-    uint8_t dor, msr, cmd, st0, arg, left, result[2], pos, count, ticks, rate;
-    unsigned logs;
-} fdc = { .msr = 0x80 };
-
-static void fdc_irq(int asserted)
-{
-    if (asserted) bank_b.status |= IOMD_IRQB_FLOPPY;
-    else bank_b.status &= ~IOMD_IRQB_FLOPPY;
-    sync_lines();
-}
-
-static void fdc_tick(void)
-{
-    if (!fdc.ticks || --fdc.ticks) return;
-    fdc.msr = 0x80;
-    switch (fdc.cmd) {
-    case 0: // rising reset-release edge
-        fdc.st0 = 0xc0;
-        fdc.rate = 2;
-        break;
-    case 3: case 0x13: return; // Specify and Configure, no media timing
-    case 4: // Sense Drive Status, stationary at track zero
-        fdc.result[0] = 0x38 | (fdc.arg & 7);
-        fdc.count = 1;
-        break;
-    case 7: fdc.st0 = 0x20; break; // Recalibrate
-    case 8: // Sense Interrupt Status
-        fdc.result[0] = fdc.st0;
-        fdc.result[1] = 0;
-        fdc.count = 2;
-        break;
-    }
-    fdc.pos = 0;
-    if (fdc.count) fdc.msr = 0xd0;
-    fdc_irq(1);
-}
-
-static uint8_t floppy_io(unsigned port, int write, uint8_t v)
-{
-    switch (port) {
-    case 0x3f2:
-        if (!write) { v = fdc.dor; break; }
-        if (!(v & 4) || !(fdc.dor & 4)) {
-            fdc_irq(0);
-            fdc.left = fdc.count = fdc.pos = fdc.cmd = 0;
-            fdc.ticks = (v & 4) ? 10 : 0;
-            fdc.msr = fdc.ticks ? 0x10 : 0x80;
-        }
-        fdc.dor = v;
-        break;
-    case 0x3f4:
-        if (!write) { v = fdc.msr; fdc_irq(0); }
-        break;
-    case 0x3f7:
-        if (write) fdc.rate = v & 3;
-        else v = 0;
-        break;
-    case 0x3f5:
-        if (!write) {
-            if (!fdc.count) stop("FDC empty FIFO", port);
-            v = fdc.result[fdc.pos++];
-            if (!--fdc.count) fdc.msr = 0x80;
-            break;
-        }
-        if (!(fdc.dor & 4) || fdc.ticks || fdc.count)
-            stop("FDC FIFO not ready", v);
-        if (fdc.left) {
-            fdc.arg = v;
-            --fdc.left;
-        } else {
-            fdc.cmd = v;
-            switch (v) {
-            case 3: fdc.left = 2; break;
-            case 4: case 7: fdc.left = 1; break;
-            case 8: break;
-            case 0x13: fdc.left = 3; break;
-            default: stop("unsupported FDC command", v);
-            }
-        }
-        fdc.msr = fdc.left ? 0x90 : 0x10;
-        if (!fdc.left) fdc.ticks = fdc.cmd == 7 ? 10 : 2;
-        break;
-    }
-    if (fdc.logs++ < 40)
-        printf("FDC %c port=%03x value=%02x pc=%08x msr=%02x IRQB=%02x\n",
-               write ? 'W' : 'R', port, (unsigned)v, current, (unsigned)fdc.msr,
-               (unsigned)bank_b.status);
-    return v;
-}
+#include "rpc_fdc87.h"
 
 // IOMD sound DMA channel 0. Live PCM uses rpc_audio.h. The diagnostic
 // sink uses a 2 MHz timebase and polls sound every 2 ms like RPCEmu.
@@ -2472,7 +2382,7 @@ static uint8_t superio(uint32_t a, int write, uint8_t v)
         if (write && mode == CONFIG) return 0;
         return parallel_io(port, write, v);
     }
-    if (port == 0x3f2 || port == 0x3f4 || port == 0x3f5 || port == 0x3f7) {
+    if (port == 0x3f2 || port == 0x3f3 || port == 0x3f4 || port == 0x3f5 || port == 0x3f7) {
         if (write && mode == KEY) mode = NORMAL;
         if (write && mode == CONFIG) return 0;
         return floppy_io(port, write, v);
@@ -2561,6 +2471,7 @@ uint32_t readmemfl(uint32_t a)
 #else
     a = physical(a, 1);
 #endif
+    if (a-FDC_DMA87 <= FDC_TC87-FDC_DMA87) return fdc_dma_read87(a) * 0x01010101u;
     if (gap_read(va, a, 32, &data)) return data;
     if (empty_033a(a, 0, 32, &data)) return data;
     if (empty_podule(a, 0, 32, &data)) return data;
@@ -2635,6 +2546,7 @@ void writememfl(uint32_t a, uint32_t v)
 #else
     a = physical(a, 2);
 #endif
+    if (a-FDC_DMA87 <= FDC_TC87-FDC_DMA87) return; // :0 is write protected
     if (empty_033a(a, 1, 32, &v)) return;
     if (empty_podule(a, 1, 32, &v)) return;
     if (empty_simm(a, 1, 32)) return;
@@ -2678,6 +2590,7 @@ uint32_t readmemfb(uint32_t a)
 #else
     a = physical(a, 1);
 #endif
+    if (a-FDC_DMA87 <= FDC_TC87-FDC_DMA87) return fdc_dma_read87(a);
     if (gap_read(va, a, 8, &data)) return data;
     if (empty_033a(a, 0, 8, &data)) return data;
     if (empty_podule(a, 0, 8, &data)) return data;
@@ -2701,6 +2614,7 @@ void writememfb(uint32_t a, uint8_t v)
     a = physical(a, 2);
 #endif
     uint32_t data = v;
+    if (a-FDC_DMA87 <= FDC_TC87-FDC_DMA87) return; // :0 is write protected
     if (empty_033a(a, 1, 8, &data)) return;
     if (empty_podule(a, 1, 8, &data)) return;
     if (empty_network(a, 1, v)) return;
@@ -3148,6 +3062,9 @@ void fpaopcode(uint32_t op)
     arm_exception_undefined();
 }
 int debugger_bad_mode(uint32_t mode, uint32_t pc) { stop("CPU mode", mode); }
+#ifdef ICEBIRD_HDMI
+#include "rpc_cp8_87.h"
+#endif
 void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
 {
 #ifdef ICEBIRD_HDMI
@@ -3169,10 +3086,16 @@ void debugger_exception_hook(uint32_t mode, uint32_t vector, uint32_t pc)
         ++rpc_abort.deliveries;
         return;
     }
+    if (mode==UNDEFINED && vector==8 && !fpa_pending && rpc_cp8_probe87()) return;
 #endif
     // RPCEmu passes vector + 4 before switching modes and saving LR/SPSR.
     if (mode == UNDEFINED && vector == 8 && fpa_pending) return;
     if (mode == SUPERVISOR && vector == 0x0c && swi_pending) return;
+    if (mode == FIQ && vector == 0x20 && (arm.event & 2) &&
+        (pending(bank_f) & IOMD_FIQ_FLOPPY_DMA_REQUEST)) {
+        ++fdc.fiqs;
+        return;
+    }
     if (mode == IRQ && vector == 0x1c && (arm.event & 1)) {
         if (++irq_entries <= 12)
             printf("IRQ entry=%u vector=00000018 pc=%08x pending A=%02x B=%02x DMA=%02x D=%02x cpsr=%08x\n",
@@ -3399,7 +3322,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.86 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.87 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3430,7 +3353,7 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.86 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.87 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76
@@ -3534,7 +3457,8 @@ int main(int argc, char **argv)
             rpc_rom_base=image; rpc_rom_bytes=ROM_WINDOW;
             watch_ram=1;
         }
-        if (hd4 && rpc_ide_open(hd4,hd5)) return 1;
+        if (fdc_mount87(getenv("RISCPC_FLOPPY87"))) return 1;
+        if (hd4 && rpc_ide_open(hd4,hd5)) { fdc_close87(); return 1; }
         const char *monitor=getenv("RISCPC_MONITOR");
         rpc_multisync = monitor && !strcmp(monitor,"1");
         configure_machine(mono || simulate == 1,rpc_ide_count(),noboot);
@@ -3542,6 +3466,7 @@ int main(int argc, char **argv)
         desktop.enabled = 1;
         puts("Waiting for Wimp or a recognised Supervisor prompt");
         int rc = hdmi_run(simulate,0);
+        fdc_close87();
         if (hd4 && rpc_ide_close()) return 1;
         return rc;
     }

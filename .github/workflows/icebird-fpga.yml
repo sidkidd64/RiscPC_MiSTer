@@ -1,9 +1,10 @@
-name: RiscPC Icebird 86 · dispatch, native prefixes and VIDC16
+name: RiscPC Icebird 87 · floppy DMA, display modes and guest exceptions
 on:
   push:
     paths:
       - 'fpga/**'
       - 'firmware/Messung86.html'
+      - 'firmware/IceModes.mdf'
       - 'firmware/STRONGARM-86.md'
       - 'firmware/*.c'
       - 'firmware/*.h'
@@ -65,6 +66,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends iverilog gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
           bash fpga/prepare.sh framework build
           mkdir -p dist/SD/games/RiscPC/Icebird dist/NoWatch/games/RiscPC/Icebird dist/source dist/validation
+          python3 -B firmware/icemodes87.py --test
+          python3 -B firmware/icemodes87.py firmware/IceModes.mdf dist/SD/games/RiscPC/IceModes.adf
           cp -R firmware dist/source/
           cp .github/workflows/icebird-fpga.yml README.md dist/source/
           printf '%s\n' "$GITHUB_SHA" "$PRIOR85" "$PRIOR84" "$RPCEMU" "$TEMPLATE" > dist/source/REVISIONS
@@ -243,7 +246,7 @@ jobs:
           arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -Wall -Werror -static test_budget77.c -o test_budget77
           qemu-arm -cpu cortex-a9 ./test_budget77 | tee test_budget77.log
           grep -q "^PASS: 67107840 " test_budget77.log
-          tests="test_exit83 test_four83 test_vector83 test_watch83 test_short82 test_rearm82 test_exits81 test_watch81 test_region81 test_register81 test_return81 test_trace80 test_stream80 test_path79 test_cadence79 test_region78 test_pixel78 test_scene78 test_irq77 test_edge77 test_jit75 test_cadence75 test_frames75 test_scene75 test_audio74 test_scale74 test_cpu74 test_flyback74 test_entry73 test_svga73 test_clock72 test_chain72 test_load72 test_auto_return71 test_desktop71 test_stream71 test_rewatch test_rma test_errtext test_trace70 test_reserve test_abort69 test_video69 test_writeway test_vram68 test_playback test_stream_policy test_switch test_readway test_wayjit test_edges test_native65 test_cadence test_exception test_direct test_boot test_bridge test_control test_clock test_tails test_links test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product"
+          tests="test_fdc87 test_exit87 test_modes87 test_exit83 test_four83 test_vector83 test_watch83 test_short82 test_rearm82 test_exits81 test_watch81 test_region81 test_register81 test_return81 test_trace80 test_stream80 test_path79 test_cadence79 test_region78 test_pixel78 test_scene78 test_irq77 test_edge77 test_jit75 test_cadence75 test_frames75 test_scene75 test_audio74 test_scale74 test_cpu74 test_flyback74 test_entry73 test_svga73 test_clock72 test_chain72 test_load72 test_auto_return71 test_desktop71 test_stream71 test_rewatch test_rma test_errtext test_trace70 test_reserve test_abort69 test_video69 test_writeway test_vram68 test_playback test_stream_policy test_switch test_readway test_wayjit test_edges test_native65 test_cadence test_exception test_direct test_boot test_bridge test_control test_clock test_tails test_links test_inline test_probe test_psr test_returns test_chain test_irq test_watch test_cache test_blocks test_loop test_leaf test_diff test_stm test_banks test_models test_ram test_sd0 test_scan test_mix test_filter test_product"
           pids=()
           for test in $tests; do
             check_cpu "$test" > "$test.log" 2>&1 & pids+=("$!")
@@ -259,6 +262,13 @@ jobs:
           done
           test "$failed" = 0
           grep -Eq '^PASS: .*digest=[0-9a-fA-F]{8}$' test_trace80.log
+          qemu-arm -cpu cortex-a9 ./test_fdc87 ../dist/SD/games/RiscPC/IceModes.adf > test_disk87.log
+          grep -q '^PASS: 320x200 C256' test_modes87.log
+          for kind in nested loop other write; do
+            rc=0
+            qemu-arm -cpu cortex-a9 ./test_exit87 "--$kind" > "cp8-$kind.log" 2>&1 || rc=$?
+            test "$rc" = 3
+          done
           grep -q '^PASS: remaining budgets' test_exit83.log
           for t in watch83 four83 vector83; do
             a=$(grep '^PASS: ' "test_$t.log" | grep -oE 'digest=[0-9a-f]{8}$')
@@ -473,6 +483,6 @@ jobs:
           find SD NoWatch Alt Control source validation STRONGARM-86.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.86-ARM
+          name: RiscPC-v0.0.87-ARM
           path: dist/
           if-no-files-found: error
