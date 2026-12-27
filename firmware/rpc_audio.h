@@ -12,6 +12,15 @@ _Static_assert(!(PCM_FIFO & (PCM_FIFO-1)) && PCM_FIFO >= PCM_BOOT + PCM_RATE/50,
                "PCM FIFO must have a power-of-two size and room to catch up");
 _Static_assert(PCM_DEBT < PCM_LIVE && PCM_RATE/50 < 1024,
                "Keep recovery within the live prebuffer and FPGA prefill");
+// Optional 87 sound build. The preset and live video mode select the
+// experiment, never a guess based on the amplitude of other programs.
+enum { JAS_ONE = 512, JAS_MAX = 48*JAS_ONE, JAS_CEILING = 9216 };
+struct rpc_jas_audio {
+    unsigned enabled, gain, hold;
+    uint32_t last;
+    unsigned frames, boosted, limited, in_peak, out_peak;
+    int lo[2], hi[2];
+};
 struct rpc_audio {
     volatile uint32_t *ring, *control;
     unsigned long long tick, audible, stalled;
@@ -35,6 +44,7 @@ struct rpc_audio {
     unsigned prior_gaps, prior_swaps, debt_max;
     unsigned metered, peak[2], crossings[2];
     int last[2];
+    struct rpc_jas_audio jas;
 };
 
 static void rpc_audio_publish(struct rpc_audio *a)
@@ -60,6 +70,13 @@ static void rpc_audio_start(struct rpc_audio *a, volatile uint32_t *ring,
     // left/right tones retain their original reference level.
     const char *level = getenv("RISCPC_AUDIO_GAIN");
     a->gain = level && !strcmp(level,"2") ? 2 : level && !strcmp(level,"4") ? 4 : 1;
+    const char *name = getenv("RISCPC_TRACE_NAME");
+    if (a->gain == 1 && name &&
+        (!strcmp(name,"JasDoom87") || !strcmp(name,"JasDoomP87"))) {
+        a->jas.enabled = 1;
+        a->jas.gain = JAS_MAX;
+        puts("JasAudio87 armed mode=320x200/8 gain_max=48 ceiling=9216");
+    }
     rpc_audio_publish(a);
 }
 
@@ -226,6 +243,49 @@ static void rpc_audio_meter(struct rpc_audio *a, uint32_t v)
                a->changed,a->captured,a->irq_late);
 }
 
+static inline int rpc_jas_mode(void)
+{
+    return rpc_realtime && wimp_init && display.bounds == 15 &&
+        (video_ctrl & 0x20) && vidc_depth(display.raw[0xe0]) == 8 &&
+        (display.raw[0x84] & 0x3ffe) - (display.raw[0x83] & 0x3ffe) == 320 &&
+        (display.raw[0x94] & 0x1fff) - (display.raw[0x93] & 0x1fff) == 200;
+}
+
+// Linked stereo limiter. Up to 192 counts, apply the full gain. Above
+// that, reduce it immediately. Never attenuate already loud frames.
+// Hold for 100 ms and restore one Q9 step per frame (~0.5 s), including
+// silent time. Unsigned subtraction tolerates the 32-bit ring wrap.
+static inline uint32_t rpc_jas_level(struct rpc_jas_audio *j, uint32_t frame,
+                                     int l, int r, unsigned peak)
+{
+    unsigned elapsed = frame - j->last;
+    j->last = frame;
+    if (elapsed > PCM_RATE) elapsed = PCM_RATE;
+    unsigned held = elapsed < j->hold ? elapsed : j->hold;
+    j->hold -= held;
+    j->gain += elapsed - held;
+    if (j->gain > JAS_MAX) j->gain = JAS_MAX;
+    unsigned allowed = peak <= JAS_CEILING/48 ? JAS_MAX :
+                       peak >= JAS_CEILING ? JAS_ONE : JAS_CEILING*JAS_ONE/peak;
+    if (allowed < JAS_MAX && j->gain >= allowed) {
+        j->gain = allowed;
+        j->hold = PCM_RATE/10;
+    }
+    if (j->gain < JAS_MAX) ++j->limited;
+    if (j->gain > JAS_ONE) ++j->boosted;
+    if (peak > j->in_peak) j->in_peak = peak;
+    unsigned out = peak*j->gain/JAS_ONE;
+    if (out > j->out_peak) j->out_peak = out;
+    if (!j->frames || l < j->lo[0]) j->lo[0] = l;
+    if (!j->frames || r < j->lo[1]) j->lo[1] = r;
+    if (!j->frames || l > j->hi[0]) j->hi[0] = l;
+    if (!j->frames || r > j->hi[1]) j->hi[1] = r;
+    ++j->frames;
+    l = l*(int)j->gain/JAS_ONE;
+    r = r*(int)j->gain/JAS_ONE;
+    return ((uint32_t)l << 16) | (uint16_t)r;
+}
+
 // Count *frames* that need saturation, not samples. Read the peaks
 // before gain so the log also shows how much headroom the guest left.
 static inline uint32_t rpc_audio_level(struct rpc_audio *a, uint32_t v)
@@ -234,6 +294,8 @@ static inline uint32_t rpc_audio_level(struct rpc_audio *a, uint32_t v)
     unsigned left = abs(l), right = abs(r);
     if (left > a->levels[0]) a->levels[0] = left;
     if (right > a->levels[1]) a->levels[1] = right;
+    if (a->jas.enabled && rpc_jas_mode())
+        return rpc_jas_level(&a->jas,a->written,l,r,left > right ? left : right);
     if (a->gain == 1 || !rpc_realtime || !wimp_init) return v;
     l *= (int)a->gain;
     r *= (int)a->gain;
@@ -364,7 +426,8 @@ static void rpc_audio_service(struct rpc_audio *a, unsigned long long tick)
             v = rpc_blend(0,a->last_pcm,--a->fade_out*(PCM_RATE/PCM_FADE));
         a->audible += v != 0;
         if (a->metered < PCM_RATE/10) rpc_audio_meter(a,v);
-        a->ring[a->written++ & (PCM_FRAMES-1)] = v ? rpc_audio_level(a,v) : 0;
+        if (v) v = rpc_audio_level(a,v);
+        a->ring[a->written++ & (PCM_FRAMES-1)] = v;
     }
     // Once only trailing silence remains there is no reason to carry
     // startup latency into later sounds. An exactly empty FIFO can still
@@ -382,6 +445,14 @@ static inline void rpc_audio_tick(struct rpc_audio *a, unsigned long long tick)
 // sample so the idle desktop does not inherit startup peaks.
 static void rpc_audio_stats(struct rpc_audio *a)
 {
+    struct rpc_jas_audio *j = &a->jas;
+    if (j->enabled && (j->frames || rpc_jas_mode())) {
+        printf("JasAudio87 signal=%u boosted=%u limited=%u peak_in=%u peak_out=%u "
+               "span_L=%d span_R=%d\n",j->frames,j->boosted,j->limited,
+               j->in_peak,j->out_peak,j->hi[0]-j->lo[0],j->hi[1]-j->lo[1]);
+        j->frames = j->boosted = j->limited = j->in_peak = j->out_peak = 0;
+        j->hi[0] = j->lo[0] = j->hi[1] = j->lo[1] = 0;
+    }
     if (rpc_realtime && (a->audible != a->prior_audible ||
                          a->gaps != a->prior_gaps || a->dropped || a->rewrites ||
                          a->forced || a->irq_late != a->prior_irq_late ||
