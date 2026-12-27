@@ -22,6 +22,12 @@ extern unsigned rpc_profile79;
 #define RPC_V82 1
 #if !defined(RPC_BASE82)
 #define RPC_V83 1
+#ifndef RPC_BASE83
+#define RPC_V84 1
+#if !defined(RPC_NO_TAIL84) && !defined(RPC_NO_FOUR83) && !defined(RPC_NO_SHORT82)
+#define RPC_TAIL84 1
+#endif
+#endif
 #if !defined(RPC_NO_WATCH83) && !defined(RPC_NO_REARM82)
 #define RPC_WATCH83 1
 #endif
@@ -113,6 +119,9 @@ static inline int rpc_psr_tail(uint32_t op)
            ((op&0x0fb0fff0)==0x0120f000 && (op&15)!=15);
 }
 
+struct rpc_tail84 {
+    unsigned fit,continued,words;
+};
 struct rpc_batch {
     unsigned long long completed;
     unsigned trace, boundary;
@@ -132,6 +141,8 @@ struct rpc_batch {
     unsigned watch_kept; // disjoint stores that kept the page's code watched
     unsigned watch_busy; // disjoint writes retiring a busy mixed-use page
     unsigned fast_vram, fast_alias, native_vram, native_stm;
+    struct rpc_tail84 tail84;
+    unsigned call84, join84, flags84; // build events, not dynamic hit counts
     unsigned vector83, resume83, status83; // retired without decoder re-entry
 };
 extern struct rpc_batch rpc_batch;

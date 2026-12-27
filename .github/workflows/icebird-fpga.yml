@@ -1,8 +1,10 @@
-name: RiscPC Icebird 83 · short blocks, exception bridge and VRAM watches
+name: RiscPC Icebird 84 · register carry, tail continuation and motion
 on:
   push:
     paths:
       - 'fpga/**'
+      - 'firmware/Messung84.html'
+      - 'firmware/STRONGARM-84.md'
       - 'firmware/*.c'
       - 'firmware/*.h'
       - 'firmware/*.py'
@@ -20,11 +22,11 @@ permissions:
 
 jobs:
   strongarm:
-    name: StrongARM, VIDC20 raster, PCM and v81/v82 parity
+    name: StrongARM, VIDC20 raster, PCM and v82/v83 parity
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      PRIOR81: 261de158599da04f0f99bb43be5d90f06ce760ef
+      PRIOR83: fb9819860157ebada221d95e426501d563d43b7a
       PRIOR82: a6aadfafc763c1200ea9696c4e42b91dacc3ed3a
       TEMPLATE: d6324f239f43d3b357ddcd82326e10533e32af6e
       LIVE_FLAGS: -mcpu=cortex-a9 -marm -O3 -flto -DICEBIRD_HDMI
@@ -53,28 +55,57 @@ jobs:
           path: prior82
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.PRIOR81 }}
+          ref: ${{ env.PRIOR83 }}
           persist-credentials: false
-          path: prior81
+          path: prior83
       - name: Cross-build ARM and prepare HDL fixtures
         run: |
+          set -o pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iverilog gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
           bash fpga/prepare.sh framework build
           mkdir -p dist/SD/games/RiscPC/Icebird dist/NoWatch/games/RiscPC/Icebird dist/source dist/validation
           cp -R firmware dist/source/
           cp .github/workflows/icebird-fpga.yml README.md dist/source/
-          printf '%s\n' "$GITHUB_SHA" "$PRIOR82" "$PRIOR81" "$RPCEMU" "$TEMPLATE" > dist/source/REVISIONS
-          cp firmware/STRONGARM-83.md dist/
-          mkdir -p cpu83/src
-          cp firmware/{*.c,*.h,build.sh} cpu83/
-          cp upstream/src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} cpu83/src/
+          printf '%s\n' "$GITHUB_SHA" "$PRIOR83" "$PRIOR82" "$RPCEMU" "$TEMPLATE" > dist/source/REVISIONS
+          cp firmware/STRONGARM-84.md dist/
+          mkdir -p cpu84/src
+          cp firmware/{*.c,*.h,build.sh} cpu84/
+          cp upstream/src/{arm.c,arm.h,arm_common.h,rpcemu.h,cp15.h,mem.h,iomd.h,superio.h,peripheral_snapshot.h,serial.h,arm_common.c} cpu84/src/
           cp upstream/COPYING dist/source/firmware/
-          cp -R cpu83/src dist/source/firmware/
-          (cd cpu83 && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
-          cp cpu83/icebird dist/SD/games/RiscPC/Icebird/cpu82
+          cp -R cpu84/src dist/source/firmware/
+          (cd cpu84 && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
+          cp cpu84/icebird dist/SD/games/RiscPC/Icebird/cpu82
+          # Fail early on the new paths before the longer simulation.
+          for mode in primary baseline; do
+            flags="$LIVE_FLAGS"
+            dir=cpu84
+            if [ "$mode" = baseline ]; then
+              flags="$flags -DRPC_BASE83"
+              dir=cpu-base
+              mkdir -p "$dir" dist/Control/games/RiscPC/Icebird
+              cp -R cpu84/src "$dir/"
+              cp firmware/{*.c,*.h,build.sh} "$dir/"
+              (cd "$dir" && CPUFLAGS="$flags" sh build.sh)
+              cp "$dir/icebird" dist/Control/games/RiscPC/Icebird/cpu82
+              qemu-arm -cpu cortex-a9 "$dir/icebird" --selftest > dist/validation/base.log
+              grep -q '^JIT84 active=0 carry=0 tail=0 motion=1$' dist/validation/base.log
+            fi
+            for t in carry84 tail84 motion84; do
+              (cd "$dir" && arm-linux-gnueabihf-gcc -std=gnu11 $flags -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "test_$t.c" arm.o common.o -lm -o "test_$t")
+              qemu-arm -cpu cortex-a9 "$dir/test_$t" | tee "dist/validation/$mode-$t.log"
+              grep -q '^PASS:' "dist/validation/$mode-$t.log"
+            done
+          done
+          for t in carry84 tail84; do
+            grep -E '^PASS: .*digest=[0-9a-f]{8}$' "dist/validation/primary-$t.log" > summary
+            grep -E '^PASS: .*digest=[0-9a-f]{8}$' "dist/validation/baseline-$t.log" | cmp summary -
+          done
+          grep -q '^Motion84 phase=play vidinit=5 multi=2 between=3 same_addr=1 ack_max_ms=33 ack_gt25=1 vb_extra=1 vb_unknown=0$' dist/validation/primary-motion84.log
+          grep -Eq '^Tail84 scope=desktop valid=1 eligible=[1-9].* continued=[1-9]' dist/validation/primary-tail84.log
+          grep -Eq '^Tail84 scope=stream valid=1 eligible=[1-9].* continued=[1-9]' dist/validation/primary-tail84.log
           mkdir cpu-control
-          cp -R cpu83/src cpu-control/
+          cp -R cpu84/src cpu-control/
           cp firmware/{*.c,*.h,build.sh} cpu-control/
           (cd cpu-control && CPUFLAGS="$LIVE_FLAGS -DRPC_NO_WATCH83" sh build.sh)
           qemu-arm -cpu cortex-a9 cpu-control/icebird --selftest > dist/validation/control.log
@@ -98,18 +129,18 @@ jobs:
           grep -q '^PASS: 16384 paired dispatch windows' dist/validation/control-chain.log
           arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Werror -static -mcpu=cortex-a9 firmware/auto71.c -o auto82
           arm-linux-gnueabihf-gcc -std=c11 -O3 -Wall -Wextra -Werror -static -s -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard fpga/icebird-live.c -lm -o riscpc-live
-          qemu-arm -cpu cortex-a9 cpu83/icebird --vga-test > build/frame.vga
-          qemu-arm -cpu cortex-a9 cpu83/icebird --frame-test > build/frame.idx
+          qemu-arm -cpu cortex-a9 cpu84/icebird --vga-test > build/frame.vga
+          qemu-arm -cpu cortex-a9 cpu84/icebird --frame-test > build/frame.idx
           qemu-arm -cpu cortex-a9 ./riscpc-live --selftest
           qemu-arm -cpu cortex-a9 ./riscpc-live --preview > build/frame.rgb565
-          (cd cpu83 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_rgb73.c arm.o common.o -lm -o test_rgb73)
-          (cd build && qemu-arm -cpu cortex-a9 ../cpu83/test_rgb73)
+          (cd cpu84 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_rgb73.c arm.o common.o -lm -o test_rgb73)
+          (cd build && qemu-arm -cpu cortex-a9 ../cpu84/test_rgb73)
           test "$(stat -c%s build/frame.640)" = 1228800
           test "$(stat -c%s build/frame.800)" = 1920000
-          (cd cpu83 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_vidc76.c arm.o common.o -lm -o test_vidc76)
-          qemu-arm -cpu cortex-a9 cpu83/test_vidc76 > dist/validation/test_vidc76.log
+          (cd cpu84 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static test_vidc76.c arm.o common.o -lm -o test_vidc76)
+          qemu-arm -cpu cortex-a9 cpu84/test_vidc76 > dist/validation/test_vidc76.log
           cat dist/validation/test_vidc76.log
-          qemu-arm -cpu cortex-a9 cpu83/test_vidc76 --fixture build/frame.vidc
+          qemu-arm -cpu cortex-a9 cpu84/test_vidc76 --fixture build/frame.vidc
           test "$(stat -c%s build/frame.vidc)" = 624640
           sha256sum build/frame.vidc > dist/validation/fixture.sha256
       - name: Simulate both rasters, real ARM colour data, PCM and stalls
@@ -138,6 +169,7 @@ jobs:
           python3 -B firmware/test_start82.py
           python3 -B firmware/test_osd82.py
           ICEBIRD_CONTROL83=1 python3 -B firmware/test_osd82.py
+          ICEBIRD_BASE83=1 python3 -B firmware/test_osd82.py
           arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Werror -static -mcpu=cortex-a9 firmware/test_overlay82.c -o test_overlay82
           python3 -B firmware/test_overlay82.py qemu-arm -cpu cortex-a9 ./test_overlay82 ./auto82
           for test in test_menu test_compare{68,69,70,71,72,73,74,75,76,77,78,79,80,81} test_result{65,66,67,69,70,74,75,76,77,78,79,80,81}; do python3 -B "firmware/$test.py"; done
@@ -146,7 +178,8 @@ jobs:
       - name: Test Arm profiles, synthetic desktop, video and memory
         run: |
           set -o pipefail
-          qemu-arm -cpu cortex-a9 cpu83/icebird --selftest | tee dist/validation/main.log
+          qemu-arm -cpu cortex-a9 cpu84/icebird --selftest | tee dist/validation/main.log
+          grep -q '^JIT84 active=1 carry=1 tail=1 motion=1$' dist/validation/main.log
           grep -q '^JIT83 active=1 video_watch=1$' dist/validation/main.log
           grep -q '^JIT82 active=1$' dist/validation/main.log
           grep -q '^JIT81 active=1$' dist/validation/main.log
@@ -154,24 +187,24 @@ jobs:
           grep -q '^JIT79 active=1$' dist/validation/main.log
           grep -q '^JIT78 tier=1$' dist/validation/main.log
           grep -q '^JIT77 edges=1 chain=77$' dist/validation/main.log
-          qemu-arm -cpu cortex-a9 cpu83/icebird --reference --selftest
+          qemu-arm -cpu cortex-a9 cpu84/icebird --reference --selftest
           for model in ARM610 ARM710; do
-            RISCPC_CPU=$model qemu-arm -cpu cortex-a9 cpu83/icebird --selftest
+            RISCPC_CPU=$model qemu-arm -cpu cortex-a9 cpu84/icebird --selftest
           done
-          qemu-arm -cpu cortex-a9 cpu83/icebird --ram-test
-          python3 -B firmware/test_profiles.py qemu-arm -cpu cortex-a9 cpu83/icebird
-          python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 cpu83/icebird
+          qemu-arm -cpu cortex-a9 cpu84/icebird --ram-test
+          python3 -B firmware/test_profiles.py qemu-arm -cpu cortex-a9 cpu84/icebird
+          python3 -B firmware/test_upgrade.py qemu-arm -cpu cortex-a9 cpu84/icebird
           python3 -B firmware/adfs.py --output disk1.hdf
           cp disk1.hdf disk2.hdf
           sha256sum disk1.hdf disk2.hdf > disks.sha
-          qemu-arm -cpu cortex-a9 cpu83/icebird --check-ide disk1.hdf disk2.hdf
-          qemu-arm -cpu cortex-a9 cpu83/icebird --check-ide disk1.hdf tool.hdf
+          qemu-arm -cpu cortex-a9 cpu84/icebird --check-ide disk1.hdf disk2.hdf
+          qemu-arm -cpu cortex-a9 cpu84/icebird --check-ide disk1.hdf tool.hdf
           sha256sum -c disks.sha
-          python3 -B firmware/test_hdmi.py qemu-arm -cpu cortex-a9 cpu83/icebird
-          python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu83/icebird
-          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu83/icebird
+          python3 -B firmware/test_hdmi.py qemu-arm -cpu cortex-a9 cpu84/icebird
+          python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu84/icebird
+          RISCPC_MONITOR=1 RISCPC_STRIDE=auto RISCPC_AUDIO_GAIN=2 python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu84/icebird
       - name: Compare native A32 with scalar state, events and self-modifying code
-        working-directory: cpu83
+        working-directory: cpu84
         run: |
           # Isolated executables. Keep benchmark timing outside this phase.
           check_cpu() (
@@ -220,7 +253,7 @@ jobs:
           test "$(grep -c '^Scene78 samples ' test_scene78.log)" = 1
           grep -q '^PASS: .*paired ROMedge' test_edge77.log
           grep -q '^PASS: .*paired ROMedge' ../dist/validation/control-edge.log
-          # With predictions disabled v83 must still pass the full edge oracle.
+          # With predictions disabled v84 must still pass the full edge oracle.
           RISCPC_JIT77=0 qemu-arm -cpu cortex-a9 ./test_edge77 > without-edge.log
           grep -q '^PASS: .*paired ROMedge' without-edge.log
           grep -q '^Sound75 signal=1 lead_ms=20 span_ms=25 tail_ms=5$' test_scene75.log
@@ -252,7 +285,7 @@ jobs:
             test "$rc" = 3 || { cat fatal.log; exit 1; }
             grep -q '^STOP ' fatal.log
           done
-      - name: Same inputs, interleaved v81, v82 and v83, no guest ROM
+      - name: Same inputs, interleaved v82, v83 and v84, no guest ROM
         run: |
           set -euo pipefail
           compile_test() (
@@ -268,11 +301,11 @@ jobs:
             set -eu
             v=$1
             mkdir "cpu$v"
-            cp -R cpu83/src "cpu$v/"
+            cp -R cpu84/src "cpu$v/"
             cp "prior$v"/firmware/{*.c,*.h,build.sh} "cpu$v/"
             for t in test_region78 test_path79 test_cadence79 test_trace80 test_stream80 test_watch81 test_region81 test_register81 test_return81; do
-              if [ -f "cpu$v/$t.c" ]; then cmp "cpu$v/$t.c" "cpu83/$t.c"; fi
-              cp "cpu83/$t.c" "cpu$v/"
+              if [ -f "cpu$v/$t.c" ]; then cmp "cpu$v/$t.c" "cpu84/$t.c"; fi
+              cp "cpu84/$t.c" "cpu$v/"
             done
             (cd "cpu$v" && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
             for t in test_region78 test_path79 test_trace80 test_stream80 test_watch81 test_region81 test_register81 test_return81; do
@@ -280,15 +313,21 @@ jobs:
             done
             compile_test "$v" test_cadence79
           )
+          prior_tests 83 & pid83=$!
           prior_tests 82 & pid82=$!
-          prior_tests 81 & pid81=$!
+          wait "$pid83"
           wait "$pid82"
-          wait "$pid81"
+          for t in carry84 tail84; do
+            cp "cpu84/test_$t.c" cpu83/
+            compile_test 83 "test_$t"
+            qemu-arm -cpu cortex-a9 "cpu83/test_$t" > "dist/validation/$t-v83.log"
+            grep '^PASS:' "dist/validation/$t-v83.log" | cmp - <(grep '^PASS:' "dist/validation/primary-$t.log")
+          done
           for t in short82 rearm82 four83 vector83 watch83; do
-            cp "cpu83/test_$t.c" cpu82/
-            compile_test 82 "test_$t"
-            qemu-arm -cpu cortex-a9 "cpu82/test_$t" > "dist/validation/$t-v82.log"
-            for f in "dist/validation/$t-v82.log" "cpu83/test_$t.log"; do
+            cp "cpu84/test_$t.c" cpu83/
+            compile_test 83 "test_$t"
+            qemu-arm -cpu cortex-a9 "cpu83/test_$t" > "dist/validation/$t-v83.log"
+            for f in "dist/validation/$t-v83.log" "cpu84/test_$t.log"; do
               grep -oE 'digest=[0-9a-f]{8}$' "$f" >> "$t.digests"
             done
             test "$(wc -l < "$t.digests")" = 2
@@ -296,7 +335,7 @@ jobs:
           done
           # Each suite runs against the interpreter as well as native code.
           # Compare actual results, excluding version-specific path counts.
-          for v in 81 82 83; do
+          for v in 82 83 84; do
             for t in region78 path79 cadence79 trace80 stream80 watch81 region81 register81 return81; do
               qemu-arm -cpu cortex-a9 "cpu$v/test_$t" > "dist/validation/$t-v$v.log"
             done
@@ -306,8 +345,8 @@ jobs:
             awk '/^Cadence79 active=/{print $2,$3,$4,$5,$8,$9}' "dist/validation/cadence79-v$v.log" > "cadence$v.pcm"
           done
           for t in region81 register81 return81; do
-            RISCPC_PROFILE79=1 RISCPC_PROFILE80=1 qemu-arm -cpu cortex-a9 "cpu83/test_$t" > "dist/validation/$t-profile.log"
-            for v in 81 82 83 profile; do
+            RISCPC_PROFILE79=1 RISCPC_PROFILE80=1 qemu-arm -cpu cortex-a9 "cpu84/test_$t" > "dist/validation/$t-profile.log"
+            for v in 82 83 84 profile; do
               f="dist/validation/$t-v$v.log"
               if [ "$v" = profile ]; then f="dist/validation/$t-profile.log"; fi
               grep '^PASS:' "$f" | grep -oE 'digest=[0-9a-f]{8}$' >> "$t.digests"
@@ -315,35 +354,35 @@ jobs:
             test "$(wc -l < "$t.digests")" = 4
             test "$(sort -u "$t.digests" | wc -l)" = 1
           done
-          RISCPC_PROFILE79=1 qemu-arm -cpu cortex-a9 cpu83/test_path79 > dist/validation/profile-path.log
-          RISCPC_PROFILE79=1 RISCPC_PROFILE80=1 qemu-arm -cpu cortex-a9 cpu83/test_trace80 > dist/validation/profile-trace.log
-          cmp dist/validation/{path79-v83,profile-path}.log
-          for v in 81 82; do
+          RISCPC_PROFILE79=1 qemu-arm -cpu cortex-a9 cpu84/test_path79 > dist/validation/profile-path.log
+          RISCPC_PROFILE79=1 RISCPC_PROFILE80=1 qemu-arm -cpu cortex-a9 cpu84/test_trace80 > dist/validation/profile-trace.log
+          cmp dist/validation/{path79-v84,profile-path}.log
+          for v in 82 83; do
             RISCPC_PROFILE79=1 qemu-arm -cpu cortex-a9 "cpu$v/test_path79" > "dist/validation/profile-path-v$v.log"
             cmp "dist/validation/profile-path-v$v.log" dist/validation/profile-path.log
-            cmp "dist/validation/path79-v$v.log" dist/validation/path79-v83.log
-            cmp "dist/validation/stream80-v$v.log" dist/validation/stream80-v83.log
-            cmp "cadence$v.pcm" cadence83.pcm
+            cmp "dist/validation/path79-v$v.log" dist/validation/path79-v84.log
+            cmp "dist/validation/stream80-v$v.log" dist/validation/stream80-v84.log
+            cmp "cadence$v.pcm" cadence84.pcm
           done
-          cmp dist/validation/cadence79-v{81,82}.log
           cmp dist/validation/cadence79-v{82,83}.log
-          for result in dist/validation/{trace80-v81,trace80-v82,trace80-v83,profile-trace}.log; do
+          cmp dist/validation/cadence79-v{83,84}.log
+          for result in dist/validation/{trace80-v82,trace80-v83,trace80-v84,profile-trace}.log; do
             test "$(grep -Ec '^PASS: .*digest=[0-9a-fA-F]{8}$' "$result")" = 1
             grep -E '^PASS: .*digest=[0-9a-fA-F]{8}$' "$result" | grep -oE 'digest=[0-9a-fA-F]{8}$' >> trace.digests
           done
           test "$(sort -u trace.digests | wc -l)" = 1
-          cat dist/validation/{trace80-v81,trace80-v82,trace80-v83,profile-trace,stream80-v83}.log
-          for v in 81 82 83; do
+          cat dist/validation/{trace80-v82,trace80-v83,trace80-v84,profile-trace,stream80-v84}.log
+          for v in 82 83 84; do
             qemu-arm -cpu cortex-a9 cpu$v/icebird --benchmark | tee dist/validation/native$v.log
             test "$(grep -c 'checksum=02ffba6c ' dist/validation/native$v.log)" = 3
           done
           # Each version occupies each position in a triplet twice.
-          order=(81 82 83 83 82 81 82 83 81 81 83 82 83 81 82 82 81 83)
+          order=(82 83 84 84 83 82 83 84 82 82 84 83 84 82 83 83 82 84)
           compile_all() {
             local task=$1
             local -a pids=()
-            for v in 81 82 83; do
-              cmp "cpu$v/test_$task.c" "cpu83/test_$task.c"
+            for v in 82 83 84; do
+              cmp "cpu$v/test_$task.c" "cpu84/test_$task.c"
               compile_test "$v" "test_$task" & pids+=("$!")
             done
             for pid in "${pids[@]}"; do wait "$pid"; done
@@ -367,7 +406,7 @@ jobs:
           # Compare both raster paths, every image digest and the VIDC20 fixture.
           compile_all scale74
           compile_all vidc76
-          for v in 81 82; do
+          for v in 82 83; do
             qemu-arm -cpu cortex-a9 cpu$v/test_scale74 > dist/validation/scale$v.log
             qemu-arm -cpu cortex-a9 cpu$v/test_vidc76 --fixture "build/prior$v.vidc"
             cmp "build/prior$v.vidc" build/frame.vidc
@@ -380,15 +419,15 @@ jobs:
           for mode in full sparse same palette; do
             test "$(grep -c " scale74 $mode " dist/validation/scale.log)" = 18
             test "$(grep " scale74 $mode " dist/validation/scale.log | cut -d' ' -f4,6- | sort -u | wc -l)" = 1
-            test "$(grep -h "^vidc76 $mode " dist/validation/vidc{81,82,83}.log | wc -l)" = 18
-            test "$(grep -h "^vidc76 $mode " dist/validation/vidc{81,82,83}.log | cut -d' ' -f3,5- | sort -u | wc -l)" = 1
+            test "$(grep -h "^vidc76 $mode " dist/validation/vidc{82,83,84}.log | wc -l)" = 18
+            test "$(grep -h "^vidc76 $mode " dist/validation/vidc{82,83,84}.log | cut -d' ' -f3,5- | sort -u | wc -l)" = 1
           done
-          cat dist/validation/vidc83.log
-          cp cpu83/*.log dist/validation/
+          cat dist/validation/vidc84.log
+          cp cpu84/*.log dist/validation/
           cd dist
-          find SD NoWatch source validation STRONGARM-83.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+          find SD NoWatch Control source validation STRONGARM-84.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.83-ARM
+          name: RiscPC-v0.0.84-ARM
           path: dist/
           if-no-files-found: error

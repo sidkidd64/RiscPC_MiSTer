@@ -45,6 +45,14 @@ struct hdmi_motion {
 };
 enum hdmi_delta { HDMI_OTHER, HDMI_FIRST, HDMI_REPEAT, HDMI_CHANGED };
 
+// One sample per pair of acknowledged 320x480/16 tickets. VIDINIT changes
+// between source captures are not necessarily completed animation frames.
+struct hdmi_motion84 {
+    uint64_t vidinit, between;
+    unsigned multi, same_addr, ack_gt25, vb_extra, vb_unknown;
+    unsigned long long ack_max_ms;
+};
+
 struct rpc_irq77 {
     unsigned sync, timer0, timer1, flyback, raised;
     unsigned long long max_gap;
@@ -70,6 +78,8 @@ struct hdmi_port {
     struct hdmi_motion motion;
     enum hdmi_delta delta;
     unsigned long long motion_ack_ms, motion_since_ms;
+    struct hdmi_motion84 motion84;
+    uint32_t sent_init84, ack_init84, ack_tick84;
     struct rpc_audio *audio;
     unsigned long long render_start;
     unsigned render_active, render_polls, scale_hz;
@@ -543,6 +553,33 @@ static int hdmi_rgb(struct hdmi_port *p, uint32_t *out, struct cursor_view c,
     return bpp;
 }
 
+// The FPGA commits the ticket and its 8-bit vblank counter together.
+// Compare the acknowledged captures, not the current guest VIDINIT:
+// the guest may already be drawing or switching the next page.
+static void hdmi_motion_ack84(struct hdmi_port *p,unsigned tick,unsigned long long now)
+{
+    if (p->delta!=HDMI_FIRST) {
+        struct hdmi_motion84 *m=&p->motion84;
+        uint32_t n=p->sent_init84-p->ack_init84;
+        m->vidinit+=n;
+        if (n>1) {
+            ++m->multi;
+            m->between+=n-1;
+        }
+        if (!n && p->delta==HDMI_CHANGED) ++m->same_addr;
+        unsigned long long ms=now-p->motion_ack_ms;
+        if (ms>m->ack_max_ms) m->ack_max_ms=ms;
+        if (ms>25) ++m->ack_gt25;
+        // A full tick wrap takes over four seconds at 60 Hz. Do not
+        // estimate field counts after prolonged polling interruptions.
+        unsigned fields=(tick-p->ack_tick84)&255;
+        if (!fields || ms>=3000) ++m->vb_unknown;
+        else m->vb_extra+=fields-1;
+    }
+    p->ack_init84=p->sent_init84;
+    p->ack_tick84=tick;
+}
+
 // Keep the pending classification and both timestamps across report
 // boundaries. A long pause remains visible even if it spans two intervals.
 static void hdmi_motion_ack(struct hdmi_port *p, unsigned long long now)
@@ -887,7 +924,10 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     }
     if (p->sent && p->sent != p->accepted) {
         if ((status & IB_MASK) == p->sent) {
-            if (p->delta != HDMI_OTHER) hdmi_motion_ack(p,now);
+            if (p->delta != HDMI_OTHER) {
+                hdmi_motion_ack84(p,tick,now);
+                hdmi_motion_ack(p,now);
+            }
             p->accepted = p->sent;
             if (!p->acknowledgements++)
                 printf("FPGA ACK=%06x steps=%llu\n", p->sent,steps);
@@ -1041,6 +1081,7 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
         (p->transport == VGA_MODE || p->transport == VIDC16_MODE)) {
         p->delta = prior_transport==p->transport && p->delta != HDMI_OTHER && p->accepted &&
                    (status & IB_MASK) == p->accepted ? HDMI_REPEAT : HDMI_FIRST;
+        p->sent_init84=vidinit_changes84;
     } else p->delta = HDMI_OTHER;
     if (!(p->fresh & (1u << bank))) {
         unsigned words = p->transport == RGB_SVGA_MODE ? RGB_SVGA_WORDS :
@@ -1398,9 +1439,15 @@ static void rpc_motion75_report(struct hdmi_port *p,const struct rpc_scene75 *sc
 {
     struct hdmi_motion *m=&p->motion;
     if (!m->first && !m->changed && !m->repeat) return;
+    const char *phase=!scene->active ? "outside" : scene->signal ? "play" : "lead";
     printf("Motion75 ms=%llu first=%u changed=%u repeat=%u peak_ms=%llu phase=%s\n",
-           m->ms,m->first,m->changed,m->repeat,m->peak_ms,
-           !scene->active ? "outside" : scene->signal ? "play" : "lead");
+           m->ms,m->first,m->changed,m->repeat,m->peak_ms,phase);
+    const struct hdmi_motion84 *v=&p->motion84;
+    printf("Motion84 phase=%s vidinit=%llu multi=%u between=%llu same_addr=%u "
+           "ack_max_ms=%llu ack_gt25=%u vb_extra=%u vb_unknown=%u\n",
+           phase,(unsigned long long)v->vidinit,v->multi,(unsigned long long)v->between,
+           v->same_addr,v->ack_max_ms,v->ack_gt25,v->vb_extra,v->vb_unknown);
+    p->motion84=(struct hdmi_motion84){0};
     *m=(struct hdmi_motion){0};
 }
 

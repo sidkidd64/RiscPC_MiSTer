@@ -99,6 +99,9 @@ static struct {
 
 // Video address latches and a frame-level cursor DMA model.
 static uint32_t video_addr[4];
+#ifdef ICEBIRD_HDMI
+static uint32_t vidinit_changes84;
+#endif
 static uint8_t video_ctrl;
 static struct {
     uint32_t addr, init;
@@ -1952,6 +1955,10 @@ static uint32_t io_access(uint32_t a, int write, uint32_t data)
             // requires quad-word alignment. Preserve the VIDINIT last bit.
             uint32_t mask = slot == 3 ? 0xfffffff0u : 0x1ffffff0u;
             if (slot == 3 && (data & 0x1f000000u) == VRAM) mask |= 8;
+#ifdef ICEBIRD_HDMI
+            if (slot == 3 && ((video_addr[3] ^ (data & mask)) & 0x1fffffffu))
+                ++vidinit_changes84;
+#endif
             video_addr[slot] = data & mask;
         }
         if (io_count++ < 32)
@@ -3392,7 +3399,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.83 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.84 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3423,7 +3430,7 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.83 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("RiscPC v0.0.84 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76
@@ -3450,6 +3457,21 @@ int main(int argc, char **argv)
     rpc_profile80=trace80 && !strcmp(trace80,"1");
 #else
     puts("JIT80 active=0");
+#endif
+#ifdef RPC_V84
+    printf("JIT84 active=1 carry=%u tail=%u motion=1\n",
+#ifdef RPC_NO_CARRY84
+           0u,
+#else
+           1u,
+#endif
+#ifdef RPC_TAIL84
+           1u);
+#else
+           0u);
+#endif
+#else
+    puts("JIT84 active=0 carry=0 tail=0 motion=1");
 #endif
 #ifdef RPC_V83
 #ifdef RPC_WATCH83

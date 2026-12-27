@@ -174,6 +174,14 @@ static void rpc_guest_affinity77(int bench)
     // Keep all comparisons since v78 on the same scheduling policy.
     const char *pin=test && !unpinned ? getenv("RISCPC_PIN77") : NULL;
     const char *profile=!trace ? "unknown" :
+                        !strcmp(trace,"RMA84") ? "RMA84" :
+                        !strcmp(trace,"Profile84") ? "Profile84" :
+                        !strcmp(trace,"Games84") ? "Games84" :
+                        !strcmp(trace,"OSD84") ? "OSD84" :
+                        !strcmp(trace,"NoWatch84") ? "NoWatch84" :
+                        !strcmp(trace,"NoWatchP84") ? "NoWatchP84" :
+                        !strcmp(trace,"Control84") ? "Control84" :
+                        !strcmp(trace,"ControlP84") ? "ControlP84" :
                         !strcmp(trace,"RMA83") ? "RMA83" :
                         !strcmp(trace,"NoWatch83") ? "NoWatch83" :
                         !strcmp(trace,"NoWatchP83") ? "NoWatchP83" :
@@ -316,6 +324,14 @@ static void rpc_menu_snapshot(int logfd, const char *data)
     const char *test=getenv("RISCPC_TRACE_NAME");
     if (test) {
         const char *path=
+            !strcmp(test,"RMA84") ? RPC_MENU_DIR "Icebird/RMA84.log" :
+            !strcmp(test,"Profile84") ? RPC_MENU_DIR "Icebird/Profile84.log" :
+            !strcmp(test,"Games84") ? RPC_MENU_DIR "Icebird/Games84.log" :
+            !strcmp(test,"OSD84") ? RPC_MENU_DIR "Icebird/OSD84.log" :
+            !strcmp(test,"NoWatch84") ? RPC_MENU_DIR "Icebird/NoWatch84.log" :
+            !strcmp(test,"NoWatchP84") ? RPC_MENU_DIR "Icebird/NoWatchP84.log" :
+            !strcmp(test,"Control84") ? RPC_MENU_DIR "Icebird/Control84.log" :
+            !strcmp(test,"ControlP84") ? RPC_MENU_DIR "Icebird/ControlP84.log" :
             !strcmp(test,"RMA83")       ? RPC_MENU_DIR "Icebird/RMA83.log" :
             !strcmp(test,"NoWatch83")       ? RPC_MENU_DIR "Icebird/NoWatch83.log" :
             !strcmp(test,"NoWatchP83")       ? RPC_MENU_DIR "Icebird/NoWatchP83.log" :

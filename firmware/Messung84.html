@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ICEBIRD · MiSTer-Messung 84</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f0f4f6;color:#122c42;font:16px/1.48 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{max-width:1080px;margin:auto;padding:26px 4%}
+header{background:#10273d;color:white}
+header b{font:700 14px monospace;letter-spacing:1px;color:#65f0cd}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(23px,4vw,36px);margin:7px 0}
+h2{font-size:21px;margin:24px 0 7px}h3{font-size:16px;margin:18px 0 6px}
+header p{color:#d2e3eb}
+button{border:0;border-radius:6px;padding:10px 15px;font:inherit;font-weight:650;color:white;background:#06675d;cursor:pointer}
+button:hover{background:#005146}button+button{background:#e5efef;color:#07554d}
+button+button:hover{background:#d0e4e0}button:focus-visible,summary:focus-visible{outline:3px solid #e6933b}
+#drop{border:2px dashed #85afa9;padding:18px;text-align:center;border-radius:10px;background:white}
+#drop.over{border-color:#006b5e;background:#d3fbf2}
+#drop p,small,footer,p.note{font-size:14px;color:#445f71;margin-top:8px}p.note.warn{color:#a64411}
+#feedback{margin-top:8px;white-space:pre-line;color:#903e0b;overflow-wrap:anywhere}
+article{background:white;border:1px solid #d6e0e5;border-radius:10px;margin-bottom:12px;padding:15px 20px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}
+.head small{margin:0}.head button{font-size:13px;padding:3px 8px;color:#425568;background:#eff4f5}
+.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 9px}
+.nums b{display:block;font-size:23px;line-height:1.2}
+.nums span{color:#476171;font-size:13px}
+.good{color:#006658}.warn{color:#a64411}
+summary{font-size:14px;font-weight:bold;color:#065f58;cursor:pointer;margin-top:11px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+th,td{text-align:right;padding:6px 9px;border-bottom:1px solid #dce5eb}
+th:first-child,td:first-child{text-align:left;padding-left:2px}
+th{font-weight:600;background:#eff5f5}details details .scroll{max-height:320px}details details th{position:sticky;top:0}
+footer{padding-top:16px;border-top:1px solid #c8d6dd;margin-top:20px}
+@media(max-width:680px){.nums{grid-template-columns:repeat(2,1fr)}article{padding:12px}.nums b{font-size:21px}header>div,main{padding:18px 4%}}
+@media print{body{background:white}header,header b,header p{color:#10273d}#drop,button{display:none}article{break-inside:avoid}table{font-size:11px}}
+</style>
+<header><div>
+<b>ICEBIRD / RiscPC MiSTer · v0.0.84</b>
+<h1>Desktop und ZERO G im Vergleich</h1>
+<p>RMA83 erreichte 19,380 MIPS auf dem Desktop und 4,289 sichtbare Änderungen/s in ZERO G. Das nächste Desktop-Ziel liegt bei 25 MIPS.</p>
+</div></header>
+<main>
+<div id="drop">
+<input id="files" type="file" accept=".log,.txt,text/plain" multiple hidden>
+<button id="choose">Logs auswählen</button>
+<button id="clear" hidden>Alle entfernen</button>
+<p>Oder eine oder mehrere Logdateien hierher ziehen. Die Auswertung läuft lokal im Browser.</p>
+</div>
+<div role="status" id="feedback"></div>
+<div id="runs"></div>
+<footer>
+<p><strong>Desktop</strong> · Es zählen vollständige Fenster ab 30 s bei 800 × 600 in 8 Bit ohne Eingaben und ohne Wimp-Polls. Die Gesamtzahl der Schritte geteilt durch die gesamte Dauer in Sekunden und eine Million ergibt den Mittelwert. Das Ziel gilt für den normalen RMA-Lauf.</p>
+<p><strong>ZERO G</strong> · Für den Vergleich die Demo direkt in 16 Bit starten. Motion75 zählt sichtbare Änderungen ab Tonbeginn (phase=play). ACK umfasst auch wiederholte Bilder. Die längste Bildpause ist der höchste protokollierte Abstand. PCM-Lücken beziehen sich auf den ganzen Lauf.</p>
+<p><strong>Referenzen</strong> · Gemessene Vergleichswerte aus je einem Lauf der 83er. Profile83 mit Diagnose erreichte 19,094 MIPS und 3,992 Änderungen/s. Fehlende Werte erscheinen als Strich. Ein Log allein bestätigt weder das gestartete Programm noch den vollständigen Ablauf der Demo.</p>
+</footer></main>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const fmt=(n,d=0)=>Number.isFinite(n)?n.toLocaleString('de-DE',{minimumFractionDigits:d,maximumFractionDigits:d}):'–';
+const delta=(a,b)=>a>=0&&b>0?((a>b?'+':'')+fmt(100*(a/b-1),2)+' %'):'–';
+const ratio=(a,b)=>b>0?a/b:NaN;
+const sum=(a,k)=>a.length?a.reduce((s,v)=>s+Number(v[k]),0):NaN;
+const peak=(a,k)=>a.length?a.reduce((s,v)=>Math.max(s,Number(v[k])),0):NaN;
+const rows=(a,s)=>a.filter(v=>v.scope===s&&v.valid==='1');
+const ref={RMA:[2907017200/150000000,663000/154598],Profile:[19.094,615000/154052]};
+function parse(text,name){
+ const versions=[...text.matchAll(/^RiscPC v0\.0\.(\d+) \/ RPCEmu /gm)];
+ if(versions.length!==1)throw Error('Bitte eine Datei mit genau einem RiscPC-Versionskopf verwenden.');
+ const ver=versions[0][1], profile=text.match(/^Affinity77 .*?\bprofile=(\S+)/m)?.[1]||'unbekannt';
+ const meter=text.match(/^Meter79 enabled=([01])/m)?.[1];
+ const kind=profile.endsWith(ver)?profile.slice(0,-ver.length):'';
+ const group=['RMA','Control','NoWatch'].includes(kind)&&meter!=='1'?kind:['Profile','ControlP','NoWatchP'].includes(kind)&&meter!=='0'?kind:'Sonstige';
+ const all={Desktop:[],Motion75:[],Motion84:[],Live:[],Tail84:[],Carry84:[],Exit81:[],Meter79:[],Watch83:[],Sound75:[]};
+ for(const line of text.split(/\r?\n/)){
+   const tag=line.split(' ',1)[0];
+   if(!Object.prototype.hasOwnProperty.call(all,tag)||tag==='Desktop'&&!line.startsWith('Desktop window '))continue;
+   all[tag].push(Object.fromEntries(Array.from(line.matchAll(/\b(\w+)=(\S+)/g),m=>[m[1],m[2]])));
+ }
+ const win=all.Desktop.filter(w=>w.ms>=30000&&w.steps>0&&w.polls==='0'&&w.input==='0'&&w.screen==='800x600/8');
+ const play=a=>a.filter(m=>m.phase==='play');
+ const mov=play(all.Motion75),diag=play(all.Motion84);
+ const ms=sum(mov,'ms'),changes=sum(mov,'changed'),hz=ratio(1000*changes,ms);
+ const mips=ratio(sum(win,'steps'),sum(win,'ms')*1000),gaps=peak(all.Live,'PCM_gaps');
+ const ack=ratio(1000*(changes+sum(mov,'repeat')),ms);
+ const problems=[];
+ if(!/^HPS exit=0\s*$/m.test(text))problems.push('Kein reguläres Ende protokolliert.');
+ if(!win.length)problems.push('Kein gültiges Desktop-Fenster.');
+ if(mov.length&&!all.Sound75.some(v=>v.signal==='1'))problems.push('Tonabschnitt möglicherweise unvollständig.');
+ if(all.Sound75.length>1)problems.push('Mehrere Tonabschnitte zusammengefasst.');
+ if(diag.length&&diag.length!==mov.length)problems.push('Motion84 deckt nur einen Teil der Messung ab.');
+ return {name,profile,ver,group,all,win,mov,diag,ms,changes,hz,ack,mips,gaps,pause:peak(mov,'peak_ms')/1000,problems};
+}
+function add(parent,tag,text='',cls=''){
+ const e=document.createElement(tag);e.className=cls;e.textContent=text;parent.append(e);return e;
+}
+function table(parent,heading,head,data){
+ add(parent,'h3',heading);
+ const t=add(add(parent,'div','','scroll'),'table');
+ for(const [i,row] of [head,...data].entries()){
+   const tr=add(t,'tr'); for(const s of row)add(tr,i?'td':'th',s);
+ }
+}
+function draw(parent,r){
+ const {win,mov,diag,all,mips,hz,group}=r;
+ const baseline=group==='Sonstige'?'':group==='Profile'||group.endsWith('P')?'Profile':'RMA';
+ const b=r.problems.length?null:ref[baseline];
+ const art=add(parent,'article'),h=add(art,'div','','head'),title=add(h,'div');
+ add(title,'strong',r.profile+' · v0.0.'+r.ver);add(title,'small','  /  '+r.name);
+ add(h,'button','Entfernen').onclick=()=>{runs.splice(runs.indexOf(r),1);render()};
+ const block=add(art,'div','','nums');
+ function value(n,label,cls=''){const e=add(block,'div');add(e,'b',n,cls);add(e,'span',label)}
+ value(fmt(mips,3),'Ø Desktop-MIPS',b&&group==='RMA'&&mips>=25?'good':'');
+ value(fmt(hz,3),'Änderungen/s');
+ value(fmt(r.pause,3),'Längste Pause (s)');
+ value(fmt(r.gaps),'PCM-Lücken',r.gaps>0?'warn':'');
+ if(b)add(art,'p','Gegenüber '+baseline+'83  ·  Desktop '+delta(mips,b[0])+'  ·  ZERO G '+delta(hz,b[1]),'note');
+ if(b&&group==='RMA'&&Number.isFinite(mips))add(art,'p',mips>=25?'25 MIPS im Mittel erreicht.':'Zum Ziel fehlen '+fmt(25-mips,3)+' MIPS.','note');
+ if(r.problems.length)add(art,'p',r.problems.join(' ')+' Separat bewerten.','note warn');
+ const d=add(art,'details');
+ add(d,'summary',win.length+' von '+all.Desktop.length+' Fenstern gültig · Messwerte und JIT');
+ if(win.length)table(d,'Ruhende Desktop-Fenster',['Fenster','Sekunden','MIPS','Nativ','ACK/s'],win.map((w,i)=>[i+1,fmt(w.ms/1000,3),fmt(w.steps/w.ms/1000,3),fmt(parseFloat(w.native),1)+' %',fmt(+w.ACK_fps,2)]));
+ if(r.ms>0)add(d,'p',fmt(r.changes)+' sichtbare Änderungen in '+fmt(r.ms/1000,3)+' s · '+fmt(r.ack,3)+' bestätigte Ausgaben/s','note');
+ if(diag.length){
+   table(d,'Bildwechsel ab Tonbeginn',['VIDINIT-Wechsel','Mehrfach','Dazwischen','Gleiche Adresse'],[['vidinit','multi','between','same_addr'].map(k=>fmt(sum(diag,k)))]);
+   table(d,'Bestätigungen und Bildtakt',['Max. ACK-Abstand (ms)','Über 25 ms','Extra-VBlanks','Unklar'],[[fmt(peak(diag,'ack_max_ms')),...['ack_gt25','vb_extra','vb_unknown'].map(k=>fmt(sum(diag,k)))]]);
+   add(d,'p','Mehrfach zählt Abstände mit mehreren Wechseln der Bildadresse. Dazwischen zählt die Wechsel nach dem ersten. Das deutet auf mögliche Zwischenstände hin. Bei gleicher Adresse kann sich das Bild trotzdem ändern. Auch ein zusätzlicher Bildtakt beweist keinen Bildverlust.','note');
+ }
+ if(mov.length&&mov.length<2000){
+   const log=add(d,'details');
+   add(log,'summary','Zeitverlauf der Animation ab Tonbeginn');
+   const cols=['Zeit (s)','Änderungen/s','Pause (ms)'];
+   if(diag.length===mov.length)cols.push('Dazwischen','Extra-VBlanks','ACK max. (ms)');
+   let ms=0;
+   table(log,'Messintervalle',cols,mov.map((m,i)=>{
+     const start=ms;ms+=Number(m.ms);
+     const cells=[fmt(start/1000,3)+' – '+fmt(ms/1000,3),fmt(ratio(1000*m.changed,+m.ms),3),fmt(+m.peak_ms)];
+     if(diag.length===mov.length)cells.push(...['between','vb_extra','ack_max_ms'].map(k=>fmt(+diag[i][k])));
+     return cells;
+   }));
+   add(log,'p','Die Pause kann bereits vor dem jeweiligen Intervall begonnen haben. Bei mehreren Tonabschnitten sind die Zeiten fortlaufend addiert.','note');
+ }
+ for(const s of ['desktop','stream']){
+   const get=(k,f)=>sum(rows(all[k],s),f), t=k=>get('Tail84',k), c=k=>get('Carry84',k);
+   const p=ratio(get('Exit81','chains')*1e6,get('Meter79','guest'));
+   if(!['Tail84','Carry84','Exit81','Watch83'].some(k=>rows(all[k],s).length))continue;
+   add(d,'h3','JIT · '+(s==='desktop'?'Desktop':'Stream'));
+   add(d,'p',fmt(p,1)+' Kettenrückgaben je Mio. Gastbefehle · '+fmt(get('Watch83','armed'))+' VRAM-Aktivierungen','note');
+   if(rows(all.Tail84,s).length)table(d,'Restbudget · Tail84',['eligible','fit','continued','words'],[['eligible','fit','continued','words'].map(k=>fmt(t(k)))]);
+   if(rows(all.Carry84,s).length)table(d,'Register und Flags beim Übersetzen · Carry84',['calls','joins','flags'],[['calls','joins','flags'].map(k=>fmt(c(k)))]);
+ }
+}
+const runs=[];
+function render(){
+ const out=byId('runs');out.replaceChildren();byId('clear').hidden=!runs.length;
+ for(const [group,title] of [['RMA','RMA · Hauptmessung'],['Profile','Profile · Diagnose'],['Control','Kontrolle · beide CPU-Optimierungen aus'],['ControlP','Kontrolle · beide CPU-Optimierungen aus, mit Profiling'],['NoWatch','Kontrolle · VRAM-Überwachung aus'],['NoWatchP','Kontrolle · VRAM-Überwachung aus, mit Profiling'],['Sonstige','Andere Profile · separat bewerten']]){
+   const list=runs.filter(r=>r.group===group);
+   if(list.length)add(out,'h2',title);
+   for(const r of list)draw(out,r);
+ }
+}
+async function loadFiles(files){
+ const errors=[];
+ for(const f of files){
+   try{
+     if(f.size>32*1024*1024)throw Error('Datei größer als 32 MiB.');
+     runs.push(parse(await f.text(),f.name));
+   }catch(e){errors.push(f.name+' – '+e.message)}
+ }
+ byId('feedback').textContent=errors.join('\n');render();
+}
+const input=byId('files'),drop=byId('drop');
+byId('choose').onclick=()=>input.click();
+input.onchange=()=>{loadFiles([...input.files]);input.value=''};
+byId('clear').onclick=()=>{runs.length=0;byId('feedback').textContent='';render()};
+document.ondragover=e=>{e.preventDefault();drop.classList.add('over')};
+document.ondragleave=()=>drop.classList.remove('over');
+document.ondrop=e=>{e.preventDefault();drop.classList.remove('over');loadFiles([...e.dataTransfer.files])};
+</script>
+</html>

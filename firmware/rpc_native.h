@@ -1386,6 +1386,9 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
 #if defined(RPC_V81) && !defined(RPC_NO_WIDE81)
 #include "rpc_register81.h"
 #endif
+#if defined(RPC_V84) && !defined(RPC_NO_CARRY84)
+#include "rpc_carry84.h"
+#endif
 
 static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
@@ -1472,6 +1475,9 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         if (group==5 && (opcode>>28)<14 && !(opcode&(1u<<24)) &&
             !e.targets && !(block->other&J_TRACE) && rpc_edges77()) {
             unsigned count=j_join79(&e,base+offset,n,offset,cursor);
+#if defined(RPC_V84) && !defined(RPC_NO_CARRY84)
+            if (!count) count=j_join84(&e,base+offset,n,offset,cursor,cut);
+#endif
             if (count) {
                 n+=count;
                 cursor+=4*count;
@@ -1481,11 +1487,27 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         }
 #endif
 #ifndef RPC_CHAIN77
-        if (e.pending && e.dirty && offset<253 && !e.targets && n+1<J_MAX &&
+        unsigned carry=e.dirty;
+#if defined(RPC_V84) && !defined(RPC_NO_CARRY84)
+        // A compare can leave only live NZCV, with no dirty GPR.
+        carry|=e.flags;
+#endif
+        if (e.pending && carry && offset<253 && !e.targets && n+1<J_MAX &&
             !(block->other&J_TRACE) && (group==5 || (alu && RD==15))) {
             unsigned start=e.at;
+#if defined(RPC_V84) && !defined(RPC_NO_CARRY84)
+            if ((opcode>>24)==0xeb && j_call84(&e,opcode,n,cursor)) {
+                e.starts[n]=start;
+                e.path[n++]=cursor;
+                goto follow78;
+            }
+            unsigned flags_only=e.flags && !e.dirty;
+#endif
             unsigned moved=j_branch78(&e,opcode,n,cursor);
             if (moved) {
+#if defined(RPC_V84) && !defined(RPC_NO_CARRY84)
+                rpc_batch.flags84+=flags_only;
+#endif
                 ++rpc_branches78;
                 e.starts[n]=start;
                 e.path[n++]=cursor;
@@ -1709,7 +1731,15 @@ follow78: ;
         if (!cut[k] || cut[k]>=n) continue;
         unsigned extra=(part[k].at*4+J_UNIT-1)/J_UNIT;
         // Bound extra storage per owner and keep all forms together.
+#ifdef RPC_TAIL84
+        // When an 8..11-op copy includes a load/store retry it often
+        // loses the seven-cell contest against the small copy. Allow up
+        // to five more cells for that case, never cross the RX page.
+        const unsigned cap84=(k==1 && start[0]) ? 12 : 7;
+        if (units+extra>J_PER_PAGE || units+extra>full+cap84) continue;
+#else
         if (units+extra>J_PER_PAGE || units+extra>full+7) continue;
+#endif
 #if defined(RPC_V82) && !defined(RPC_NO_SHORT82)
         if (k==1 && cut[2] && cut[2]<n) extra=j_pack82(part,cut,n,J_PER_PAGE-units);
 #endif
@@ -1940,6 +1970,9 @@ enum { J_SCALAR_READ = 1 };
 static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_native(unsigned cycle)
 {
     unsigned native_base=cycle, lastpc=0, last=0;
+#ifdef RPC_TAIL84
+    unsigned follow84=0;
+#endif
 #ifdef RPC_VECTOR83
 restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
 #endif
@@ -2011,15 +2044,26 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
         unsigned state=(unsigned)(result>>32), ret=state>>16;
         unsigned done=budget-(state&255), prefix=ret&63, hops=(state>>8)&255;
 #ifdef RPC_V81
-        if (__builtin_expect(rpc_exitmask81,0))
+        if (__builtin_expect(rpc_exitmask81,0)) {
+#ifdef RPC_TAIL84
+            if (follow84) {
+                ++rpc_batch.tail84.fit;
+                rpc_batch.tail84.continued+=done!=0;
+                rpc_batch.tail84.words+=done;
+            }
+#endif
 #ifdef RPC_V83
             rpc_record83(ret,done,(arm.reg[15]-8)&mask,state&255u);
 #else
             rpc_record81(ret,done,(arm.reg[15]-8)&mask);
 #endif
+        }
+#ifdef RPC_TAIL84
+        follow84=0;
+#endif
 #endif
 #if defined(RPC_V83) && !defined(RPC_NO_FOUR83)
-        // A completed short copy always retires at least four words.
+        // A completed short copy spans at least four guest words.
         // The returned descriptor is its exact owner even on zero hops.
         // Skip the generic rollback and all guard/handler classification.
         if (ret&1024) {
@@ -2037,6 +2081,27 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
             ++rpc_batch.partial;
             rpc_batch.partial_steps+=prefix;
             cycle+=done;
+#ifdef RPC_TAIL84
+            // Keep the exact retirement site even if a cold lookup or
+            // publication recycles the prefix owner. Do not write a link
+            // into it: its full-length successor may be quite different.
+            // A joined branch may refund skipped words, but a completed
+            // prefix always made progress.
+            // The common entry repeats the permission, budget, backing
+            // and complete code checks, including on an alias rewrite.
+            if ((state&255)>=4 && !arm.event) {
+                uint32_t tail=(arm.reg[15]-8)&mask;
+                if ((tail^site)<1024 && fetch->tag==rpc_tag(tail) &&
+                    owner->trusted==fetch->base && !rpc_batch.trace) {
+                    lastpc=site;
+                    last=fetch->base[(site>>2)&255];
+                    pc=tail;
+                    b=j_lookup(pc|2|psr_bit,pc);
+                    follow84=1;
+                    continue;
+                }
+            }
+#endif
             rpc_instruction(site,fetch->base[(site>>2)&255],cycle-1);
             rpc_batch.translated+=cycle-native_base;
             return cycle;

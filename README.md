@@ -4,6 +4,14 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.84 - StrongARM on the v82 FPGA and OSD
+
+[MiSTer test instructions (German)](firmware/STRONGARM-84.md) · [Offline measurement tool](firmware/Messung84.html)
+
+The A32 compiler can carry guest operands and live NZCV across selected local calls and conditional branches inside one checked translation. A short exit with at least four instructions left can retry the native dispatcher on its current trusted page. The 16-bit path logs VIDINIT changes per acknowledged capture and gaps between output acknowledgements. These observations cannot establish the number of frames actually rendered by the guest.
+
+Only replace the installed `games/RiscPC/Icebird/cpu82`. Keep the v82 FPGA, loader and OSD. Back up the previous file and restart the entire MiSTer after each swap. The 25 MIPS desktop figure is a hardware target. The build workflow runs synthetic ARM checks without a user ROM.
+
 ## v0.0.81 — StrongARM indexed loops and return prediction
 
 [MiSTer test instructions (German)](firmware/STRONGARM-81.md)

@@ -14,8 +14,9 @@ from test_menu import STUB, menu_unlocked, wait_for
 
 HERE = Path(__file__).resolve().parent
 CONTROL = os.getenv('ICEBIRD_CONTROL83') == '1'
-RMA = 'NoWatch83' if CONTROL else 'RMA83'
-PROFILE = 'NoWatchP83' if CONTROL else 'Profile83'
+BASE84 = os.getenv('ICEBIRD_BASE83') == '1'
+RMA = 'Control84' if BASE84 else 'NoWatch84' if CONTROL else 'RMA84'
+PROFILE = 'ControlP84' if BASE84 else 'NoWatchP84' if CONTROL else 'Profile84'
 OLD, NEW = 0x52504350, 0x52504352
 IDLE, REPLY = 0x5c000000, 17*4
 ATTACH = '--menu-attach82'
@@ -44,7 +45,7 @@ def build(root):
             s = s.replace(src,str(dst))
         (root/leaf).write_text(s)
     exe = root/'mock'
-    sp.run(['gcc',*(['-DRPC_NO_WATCH83'] if CONTROL else []),'-std=gnu11','-Wall','-Werror','-O2','stub.c','-o',exe],check=True,cwd=root)
+    sp.run(['gcc',*(['-DRPC_BASE83'] if BASE84 else ['-DRPC_NO_WATCH83'] if CONTROL else []),'-std=gnu11','-Wall','-Werror','-O2','stub.c','-o',exe],check=True,cwd=root)
     return exe
 
 
@@ -137,7 +138,7 @@ def exercise(root):
         assert opts['RISCPC_MONITOR']==('1' if rma else ''),opts
         for flag in ('PROFILE78','PROFILE79','PROFILE80'):
             assert opts['RISCPC_'+flag]==('1' if profile else ''),opts
-        expected=PROFILE if profile else 'OSD83' if not rma else 'Games83' if boot else RMA
+        expected=PROFILE if profile else 'OSD84' if not rma else 'Games84' if boot else RMA
         assert opts['RISCPC_TRACE_NAME']==expected,opts
 
     def shutdown(snapshot=None):
@@ -213,7 +214,7 @@ def exercise(root):
         guest(profile=True)
         shutdown((PROFILE+'.log'))
         guest(boot=1,data=2)
-        shutdown('Games83.log')
+        shutdown('Games84.log')
         assert (live/(RMA+'.log')).read_bytes()==normal
         guest(cpu=1,boot=0,data=1)
         shutdown()

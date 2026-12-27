@@ -18,6 +18,10 @@ static struct rpc_totals81 {
 } rpc_exits81;
 static struct rpc_span81 {
     struct rpc_totals81 base;
+#ifdef RPC_V84
+    unsigned calls84,joins84,flags84;
+    struct rpc_tail84 tail84;
+#endif
 #ifdef RPC_V83
     unsigned vector83,resume83,status83;
 #endif
@@ -105,6 +109,12 @@ static void rpc_open81(unsigned i)
     struct rpc_span81 *s=&rpc_spans81[i];
     memset(s,0,sizeof *s);
     s->base=rpc_exits81;
+#ifdef RPC_V84
+    s->calls84=rpc_batch.call84;
+    s->joins84=rpc_batch.join84;
+    s->flags84=rpc_batch.flags84;
+    s->tail84=rpc_batch.tail84;
+#endif
 #ifdef RPC_V83
     s->vector83=rpc_batch.vector83;
     s->resume83=rpc_batch.resume83;
@@ -123,6 +133,11 @@ static void rpc_close81(unsigned i,unsigned valid)
 {
     struct rpc_span81 *s=&rpc_spans81[i];
     const char *name=i==0 ? "desktop" : i==1 ? "scene" : "stream";
+#ifdef RPC_V84
+    printf("Carry84 scope=%s valid=%u calls=%u joins=%u flags=%u\n",
+           name,!!valid,rpc_batch.call84-s->calls84,rpc_batch.join84-s->joins84,
+           rpc_batch.flags84-s->flags84);
+#endif
     unsigned invalid=rpc_bad_length81-s->bad_length;
     unsigned unwatched=rpc_trace80.untrusted-rpc_mark80[i].untrusted-invalid;
 #ifdef RPC_V83
@@ -162,6 +177,17 @@ static void rpc_close81(unsigned i,unsigned valid)
     }
     if (!(rpc_exitmask81&(1u<<i))) return;
     rpc_exitmask81&=~(1u<<i);
+#ifdef RPC_V84
+    // Each eligible exit comes from the same probe as Budget83.short4plus.
+    // fit = validated chains attempted, continued excludes entry guards.
+    unsigned long long eligible=rpc_exits81.budget.tail[3]-s->base.budget.tail[3];
+    unsigned fit=rpc_batch.tail84.fit-s->tail84.fit;
+    unsigned ran=rpc_batch.tail84.continued-s->tail84.continued;
+    unsigned words=rpc_batch.tail84.words-s->tail84.words;
+    printf("Tail84 scope=%s valid=%u eligible=%llu fit=%u continued=%u words=%u\n",
+           name,!!valid && fit<=eligible && ran<=fit && ran<=words &&
+           rpc_exits81.budget.missing==s->base.budget.missing,eligible,fit,ran,words);
+#endif
 #ifdef RPC_V82
     printf("Short82 scope=%s valid=%u words=%llu cuts12=%llu cuts16=%llu extended_words=%llu "
            "planned_samples=%u planned_pc=%08x planned_min_hits=%u\n",
