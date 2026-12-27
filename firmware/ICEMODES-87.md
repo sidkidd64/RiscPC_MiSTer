@@ -6,7 +6,7 @@ Update the matching ARM helper and RBF and add the tool floppy. Keep your ROM an
 * `games/RiscPC/Icebird/cpu82`
 * `games/RiscPC/IceModes.adf`
 
-Restart MiSTer so the helper is reloaded. If needed, start Scripts → RiscPC_82 for the current session. Select Computer → RiscPC, then F12.
+Restart MiSTer so the helper is reloaded. If needed, start Scripts → RiscPC_82 for the current session. Select Computer → RiscPC, then hold either Windows key and press F12 to open the OSD. The new title card shows WIN+F12. With the OSD closed, F1 through F12 are available in RISC OS.
 
 ## First test
 

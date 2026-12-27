@@ -1,4 +1,4 @@
-name: Icebird 87 · Floppy and HDF selection and Cyclone V
+name: Icebird 87 · Win+F12 on Cyclone V
 on:
   push:
     paths:
@@ -31,6 +31,8 @@ jobs:
       - name: Generate the exact video design
         run: |
           bash fpga/prepare.sh framework build
+          grep -Fq '.F12KEYMOD(1)' build/Icebird.sv
+          grep -Fq "'h43: io_dout <= |F12KEYMOD;" build/sys/hps_io.sv
           mkdir core
           cp -R build core/source
           cp fpga/{card.py,icebird.hex,test_*.sv,prepare.sh,icebird-live.c,live_scene.h} core/source/
@@ -107,14 +109,14 @@ jobs:
           mv ../checks SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.87-Quartus
+          name: RiscPC-v0.0.87-WinF12-Quartus
           path: core/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.87-reports
+          name: RiscPC-v0.0.87-WinF12-reports
           path: |
             compile.log
             build/output_files/*.summary

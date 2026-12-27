@@ -65,7 +65,9 @@ static void rpc_input_event(uint32_t value)
     switch (value >> 24) {
     case 1: { // hps_io key[9:0] = pressed, extended, scan code
         unsigned code = value & 255;
-        if (!code || code == 0xff || code == 0x07) return; // F12 belongs to MiSTer
+        // hps_io requests Win+F12 for the OSD. Main consumes that chord,
+        // so an ordinary F12 (set 2 code 07) is a guest key like F1-F11.
+        if (!code || code == 0xff) return;
         if (rpc_hid.count == RPC_KEYS) {
             rpc_release_all();
             return;
@@ -322,6 +324,40 @@ static int rpc_layout_test(void)
     return 0;
 }
 
+static int rpc_function_keys_test(void)
+{
+    static const uint8_t keys[] = {
+        0x05,0x06,0x04,0x0c,0x03,0x0b,0x83,0x0a,0x01,0x09,0x78,0x07
+    };
+    for (rpc_uk=0; rpc_uk<=1; ++rpc_uk) {
+        rpc_input_reset();
+        for (unsigned i=0; i<sizeof keys; ++i) {
+            uint8_t scan[] = {keys[i],0xf0,keys[i]};
+            rpc_input_event(0x01000200 | keys[i]);
+            rpc_input_event(0x01000200 | keys[i]); // duplicate make
+            rpc_input_event(0x01000000 | keys[i]);
+            if (!rpc_key_expect(scan,sizeof scan)) return 1;
+        }
+        static const uint8_t ctrl_f12[] = {0x14,0x07,0xf0,0x07,0xf0,0x14};
+        rpc_input_event(0x01000214); rpc_input_event(0x01000207);
+        rpc_input_event(0x01000007); rpc_input_event(0x01000014);
+        if (!rpc_key_expect(ctrl_f12,sizeof ctrl_f12)) return 1;
+        // Main may send the GUI make before it opens the OSD. Focus
+        // loss must release it, even when the real break comes later.
+        for (unsigned gui=0x1f; gui<=0x27; gui+=8) {
+            uint8_t press[] = {0xe0,gui}, release[] = {0xe0,0xf0,gui};
+            rpc_input_event(0x01000300 | gui);
+            if (!rpc_key_expect(press,sizeof press)) return 1;
+            rpc_input_event(0x03000000);
+            rpc_input_event(0x01000100 | gui);
+            rpc_input_event(0x01000007);
+            if (!rpc_key_expect(release,sizeof release)) return 1;
+        }
+    }
+    puts("PASS: F1-F12 DE/UK make/break, Ctrl+F12 and both GUI releases on OSD focus");
+    return 0;
+}
+
 static int rpc_input_selftest(void)
 {
     static const uint8_t chord[] = {0x12,0x1c,0xf0,0x1c,0xe0,0x75};
@@ -341,7 +377,6 @@ static int rpc_input_selftest(void)
     if (position[0] != 0xff02 || position[1] != 254 || rpc_buttons() != 0x60) goto done;
     rpc_input_event(0x0200000c);
     if (rpc_buttons() != 0x50) goto done;
-    rpc_input_event(0x01000207); // reserved F12
     rpc_input_event(0x01000212); rpc_input_event(0x0100021c);
     rpc_input_event(0x0100001c); rpc_input_event(0x01000375);
     for (unsigned i=0; i<sizeof chord; ++i) {
@@ -359,7 +394,7 @@ static int rpc_input_selftest(void)
     for (unsigned i=0; i<=RPC_KEYS; ++i) rpc_input_event(0x0100021c);
     if (!rpc_key_pop(&b) || b != 0xf0 || !rpc_key_pop(&b) || b != 0x14 ||
         rpc_key_pop(&b)) goto done;
-    failed = rpc_layout_test();
+    failed = rpc_layout_test() || rpc_function_keys_test();
 done:
     rpc_uk = saved_uk;
     position[0] = x; position[1] = y;

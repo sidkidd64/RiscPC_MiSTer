@@ -294,7 +294,7 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
         if (valid<3) {
             seq=request;
             if (++valid<3) continue;
-            dprintf(logfd,"Ready. F12 -> Start desktop.\n");
+            dprintf(logfd,"Ready. Win+F12 -> Start desktop. F12 -> RISC OS.\n");
         }
         deadline=now+750;
         if (request!=seq) {

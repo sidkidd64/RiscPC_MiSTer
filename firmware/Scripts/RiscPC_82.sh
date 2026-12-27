@@ -125,6 +125,6 @@ if [ "$mode" = remove ]; then
 else
     "$tmp/cpu" --menu-watch82 || fail 'Start des 82er-Helfers fehlgeschlagen.'
     [ "$mode" != install ] || echo 'Automatischer Start eingeschaltet.'
-    echo 'Computer > RiscPC (v0.0.87), dann F12 > Start desktop.'
+    echo 'Computer > RiscPC (v0.0.87), dann Win+F12 > Start desktop.'
 fi
 [ "$mode" = boot ] || sleep 3

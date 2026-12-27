@@ -295,19 +295,21 @@ module test_link;
         blank();
         if (ack !== 24'h20) $fatal(1,"missing indexed ACK");
         if (head != 0) $fatal(1,"input while inactive or RGB565");
-        ps2_key = {~ps2_key[10],10'h21c};
+        // F12 is PS/2 set 2 code 07. Preserve its make and break across mouse traffic.
+        ps2_key = {~ps2_key[10],10'h207};
         ps2_mouse = {~ps2_mouse[24],24'hfe0319};
         repeat (2) @(negedge clk);
-        ps2_key = {~ps2_key[10],10'h01c};
+        ps2_key = {~ps2_key[10],10'h007};
         repeat (100) @(negedge clk);
-        if (head != 3 || seen[1] !== 32'h0100021c || seen[2] !== 32'h02fe0319 ||
-            seen[3] !== 32'h0100001c) $fatal(1,"input ordering / payload");
+        if (head != 3 || seen[1] !== 32'h01000207 || seen[2] !== 32'h02fe0319 ||
+            seen[3] !== 32'h01000007) $fatal(1,"input ordering / payload");
         input_blocked = 1;
-        ps2_key = {~ps2_key[10],10'h227};
+        ps2_key = {~ps2_key[10],10'h207};
         repeat (50) @(negedge clk);
         input_blocked = 0;
         repeat (50) @(negedge clk);
         if (head != 4 || seen[4] !== 32'h03000000) $fatal(1,"OSD gating");
+        $display("PASS: F12 make/break on DDR and OSD input gating");
 
         // A stalled write is immutable. Queued packets are discarded on
         // overflow and replaced by one release-all after the held write.

@@ -117,7 +117,8 @@ pll pll (
 
 // MiSTer SC0/SC1 persist the selected paths. The HPS opens them with
 // the same IDE policy as fixed images. Never issue FPGA disk transfers.
-hps_io #(.CONF_STR(CONF_STR), .VDNUM(3)) hps_io (
+// Main consumes either GUI key + F12 for the OSD. Bare F12 is RISC OS input.
+hps_io #(.CONF_STR(CONF_STR), .VDNUM(3), .F12KEYMOD(1)) hps_io (
     .clk_sys(clk_sys), .HPS_BUS(HPS_BUS), .EXT_BUS(), .gamma_bus(),
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
     .buttons(), .status(status), .status_menumask(menu_mask),

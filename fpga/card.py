@@ -31,6 +31,7 @@ def poly(c, *vertices):
 
 # Status text uses seven rows, five bits per row.
 font = {
+    'W':'1111111515150a', 'N':'11191915131311', '+':'0004041f040400',
     'K':'11121418141211',
     'i':'04000404040404', 's':'00000f100e011e', 'c':'00000f1010100f',
     'm':'00001a15151515', 'e':'00000e111f100e', 'r':'00001619101010',
@@ -338,7 +339,7 @@ processor(64,181,'ARM610',7)
 processor(160,181,'ARM710',15)
 processor(256,181,'StrongARM',13)
 text(16,220,'640X480',9)
-text(103,220,'F12 / START DESKTOP',7)
+text(91,220,'WIN+F12 / START DESKTOP',7)
 text(263,220,'ICEBIRD',9)
 
 assert len(palette) <= 128 and all(max(row) < len(palette) for row in pixels)

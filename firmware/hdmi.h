@@ -226,7 +226,7 @@ static int hdmi_open(struct hdmi_port *p)
         printf("HDMI profile SVGA=%u RGB=%u VIDC16=%u\n",p->svga,p->rgb_cap,p->vidc16);
     }
     close(fd);
-    if (!hdmi_stop) puts("RPC46 heartbeat OK. Source -> Auto. Stop with F12 -> Stop desktop or Ctrl+C after guest shutdown.");
+    if (!hdmi_stop) puts("RPC46 heartbeat OK. Source -> Auto. Stop with Win+F12 -> Stop desktop or Ctrl+C after guest shutdown.");
     return lock;
 }
 

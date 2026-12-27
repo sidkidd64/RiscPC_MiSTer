@@ -1,4 +1,4 @@
-name: RiscPC Icebird 87 · JasDoom PCM test
+name: RiscPC Icebird 87 · Win+F12 and JasDoom audio
 on:
   push:
     paths:
@@ -184,6 +184,7 @@ jobs:
         run: |
           set -o pipefail
           qemu-arm -cpu cortex-a9 cpu86/icebird --selftest | tee dist/validation/main.log
+          grep -Fq 'PASS: F1-F12 DE/UK make/break, Ctrl+F12 and both GUI releases on OSD focus' dist/validation/main.log
           grep -q '^JIT86 active=1 dispatch=1 length=1 motion=1$' dist/validation/main.log
           grep -q '^JIT85 active=1 cache=1 dispatch=0 carry=1$' dist/validation/main.log
           grep -q '^JIT84 active=1 carry=1 tail=1 motion=1$' dist/validation/main.log
@@ -489,6 +490,6 @@ jobs:
           find SD NoWatch Alt Control source validation STRONGARM-86.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.87-Sound-ARM
+          name: RiscPC-v0.0.87-WinF12-ARM
           path: dist/
           if-no-files-found: error

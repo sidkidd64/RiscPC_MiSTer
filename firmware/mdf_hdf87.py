@@ -31,7 +31,7 @@ Die verfuegbaren Farbtiefen haengen vom Modus und vom Videospeicher ab.
 Die Auswahl gilt fuer diese Sitzung. Ein Neustart ohne IceModes stellt
 die bisherige Auswahl wieder her.
 
-F12 oeffnet das MiSTer-OSD. Hinweise zur Kommandozeile von RISC OS
+Win+F12 oeffnet das MiSTer-OSD. Hinweise zur Kommandozeile von RISC OS
 findest du im Handbuch. Der Befehl fuer die Rueckkehr zum Desktopmodus
 nach dem Laden der Modusliste lautet WimpMode X800 Y600 C256.
 """
