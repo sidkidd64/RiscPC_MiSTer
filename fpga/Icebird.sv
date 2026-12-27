@@ -56,7 +56,7 @@ localparam CONF_STR = {
     "H0H8O[22:20],Data :5 (RO),Off,Demos,Pouet,HD5,RPC-JASDOOM,From SD;",
     "H0H8hBSC1,HDF,Select :5;",
     "H0H8O[24:23],Floppy :0 (RO),Empty,IceModes,From SD;",
-    "H0H8hCSC2,ADFADLIMGIMADSK,Select :0;",
+    "H0H8hCSC2,ADFADLIMGDSK,Select :0;",
     "H0H8hEO[25],Load IceModes,Manual,At boot;",
     "H0H8O[16],Diagnostics,Off,Profile;",
     "H0H8-,:4 changes lost on exit;",

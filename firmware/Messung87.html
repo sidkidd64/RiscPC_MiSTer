@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ICEBIRD · MiSTer-Messung 87</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f0f4f6;color:#122c42;font:16px/1.48 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{max-width:1080px;margin:auto;padding:26px 4%}
+header{background:#10273d;color:white}
+header b{font:700 14px monospace;letter-spacing:1px;color:#65f0cd}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(23px,4vw,36px);margin:7px 0}
+h2{font-size:21px;margin:24px 0 7px}h3{font-size:16px;margin:18px 0 6px}
+header p{color:#d2e3eb}
+button{border:0;border-radius:6px;padding:10px 15px;font:inherit;font-weight:650;color:white;background:#06675d;cursor:pointer}
+button:hover{background:#005146}button+button{background:#e5efef;color:#07554d}
+button+button:hover{background:#d0e4e0}button:focus-visible,summary:focus-visible{outline:3px solid #e6933b}
+#drop{border:2px dashed #85afa9;padding:18px;text-align:center;border-radius:10px;background:white}
+#drop.over{border-color:#006b5e;background:#d3fbf2}
+#drop p,small,footer,p.note{font-size:14px;color:#445f71;margin-top:8px}p.note.warn{color:#a64411}
+#feedback{margin-top:8px;white-space:pre-line;color:#903e0b;overflow-wrap:anywhere}
+article{background:white;border:1px solid #d6e0e5;border-radius:10px;margin-bottom:12px;padding:15px 20px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}
+.head small{margin:0}.head button{font-size:13px;padding:3px 8px;color:#425568;background:#eff4f5}
+.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 9px}
+.nums b{display:block;font-size:23px;line-height:1.2}
+.nums span{color:#476171;font-size:13px}
+.good{color:#006658}.warn{color:#a64411}
+summary{font-size:14px;font-weight:bold;color:#065f58;cursor:pointer;margin-top:11px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
+th,td{text-align:right;padding:6px 9px;border-bottom:1px solid #dce5eb}
+th:first-child,td:first-child{text-align:left;padding-left:2px}
+th{font-weight:600;background:#eff5f5}details details .scroll{max-height:320px}details details th{position:sticky;top:0}
+footer{padding-top:16px;border-top:1px solid #c8d6dd;margin-top:20px}
+footer p+p{margin-top:8px}
+.refs{display:flex;flex-wrap:wrap;gap:12px 30px;margin-top:20px}
+.refs div{padding-left:12px;border-left:3px solid #61d3bb;font-size:14px;color:#d2e3eb}
+.refs strong{display:block;color:white;font-size:17px}
+.head strong{display:block}.head small{display:block}.head button{flex:none}
+.changes{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:14px;background:#eef6f4;padding:8px 11px;font-size:14px;border-radius:6px}
+article>details{border-top:1px solid #d6e0e5;margin-top:14px}
+article>details[open]>summary{margin-bottom:15px}
+details details{margin:8px 0}
+#drop button{margin:3px}
+#drop small{display:block}
+@media(max-width:680px){.nums{grid-template-columns:repeat(2,minmax(0,1fr))}article{padding:12px}.nums b{font-size:21px;overflow-wrap:anywhere}header>div,main{padding:18px 4%}.refs{display:grid;grid-template-columns:1fr 1fr;gap:8px}.refs div{font-size:13px}.refs strong{font-size:15px}.head{align-items:flex-start}}
+@media print{body{background:white}header,header b,header p{color:#10273d}#drop,button{display:none}article{break-inside:avoid}table{font-size:11px}}
+header{border-bottom:4px solid #65dfc8}
+.refs{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.refs div:nth-child(n+3){border-color:#e4b968}
+.changes+.changes{margin-top:4px}
+.changes span{min-width:170px}
+article{border-radius:14px}
+article>details>summary{font-size:15px}
+.charts{margin-top:14px;border:1px solid #d5e0e5;border-radius:10px;padding:12px}
+.charts h3{margin:0;font-size:16px}
+.charts label{font-size:14px}
+.charts>.head{flex-wrap:wrap}
+.charts select{font:inherit;margin-left:8px;max-width:min(310px,100%);background:#fff;color:#123048;border:1px solid #aebfc7;padding:4px;border-radius:5px}
+.charts .row,.legend{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.charts .row{justify-content:space-between}
+.legend{gap:4px 20px;font-size:14px;margin:10px 0 2px}
+.legend strong{max-width:100%;overflow-wrap:anywhere}
+.charts .axis{font-size:14px;font-weight:625;margin:11px 0 2px}
+.plot{display:block;width:100%;height:auto;overflow:visible;cursor:crosshair}
+.plot text{fill:#4a6276;font-size:15px}
+.plot path,.plot line{fill:none;stroke-width:2.1;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.plot .grid{stroke:#dbe4e9;stroke-width:1}
+.plot .other{stroke:#b87709;stroke-dasharray:6 3}
+.plot .current{stroke:#008071}
+.plot .mark{stroke:#172e42;stroke-width:1.5;stroke-dasharray:3 3}
+.other{color:#8d5505}.current{color:#006e61}
+.charts .slider{display:block;font-weight:600;margin-top:12px;flex:1}
+.charts input{width:100%;accent-color:#006e61;cursor:ew-resize;vertical-align:middle}
+.charts button{font-size:13px;padding:5px 10px}
+.charts input:focus-visible,.charts select:focus-visible{outline:2px solid #d77111}
+.charts .probe{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:7px;margin:10px 0}
+.charts .probe>div{background:#edf7f5;border-radius:8px;padding:11px;font-size:14px;overflow-wrap:anywhere}
+.charts .probe>div+div{background:#fff5e3}
+.stats{border-left:3px solid #007867;margin-top:10px;padding-left:9px;font-size:14px}
+@media(max-width:680px){
+  .refs{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .head small{overflow-wrap:anywhere}
+  .charts{padding:9px}
+  .charts select{display:block;margin:4px 0 0;width:100%}
+  .plot text{font-size:26px}
+  .plot text.odd{visibility:hidden}
+  .plot path,.plot line{stroke-width:1.4}
+  .changes{padding:7px 10px}.changes span{min-width:0}
+  .charts .head label{display:block;max-width:100%;min-width:0}
+}
+@media print{
+  header p,.refs strong,.refs div{color:#122c42}
+  .slider,.charts button{display:none}
+  .charts{break-inside:avoid}
+}
+[hidden]{display:none!important}
+</style>
+<header><div>
+<b>ICEBIRD / RiscPC MiSTer · v0.0.87</b>
+<h1>Desktop, ZERO G und Spiele</h1>
+<p>Für das 25-MIPS-Ziel zählt der ruhige Desktop mit HD4-46, leerer Floppy und Diagnostics Off. Bei Spielen zeigt die Auswertung die längste zusammenhängende Phase je Grafikmodus.</p>
+<div class="refs" aria-label="Messwerte auf HD4-46">
+<div>RMA84 · 7 Fenster<strong>20,485 MIPS</strong>4,243 Änderungen/s</div>
+<div>RMA85 · 6 Fenster<strong>19,573 MIPS</strong>4,153 Änderungen/s</div>
+<div>Profile84 · 1 Fenster<strong>19,664 MIPS</strong>3,917 Änderungen/s</div>
+<div>Profile85 · 5 Fenster<strong>19,076 MIPS</strong>3,864 Änderungen/s</div>
+</div>
+</div></header>
+<main>
+<div id="drop">
+<input id="files" type="file" accept=".log,.txt,text/plain" multiple hidden>
+<button id="choose">Logs auswählen</button>
+<button id="clear" hidden>Alle entfernen</button>
+<p>Oder Logdateien hierher ziehen. Die Auswertung bleibt auf diesem Rechner.</p>
+<small>Für den direkten Zeitvergleich zusätzlich einen gleichartigen Lauf laden, etwa RMA86 und RMA87.</small>
+<small>HD5, HD4-Plus, RPC-JASDOOM und frei gewählte SD-Images haben eine eigene Auswertung abseits der Desktopmessungen.</small>
+</div>
+<div role="status" id="feedback"></div>
+<div id="runs"></div>
+<footer>
+<p><strong>Desktop</strong> · Ein Fenster zählt ab 30 Sekunden bei 800 × 600 in 8 Bit ohne Eingaben und ohne Wimp-Polls. Die mittleren MIPS ergeben sich aus der Summe aller Gastbefehle in diesen Fenstern geteilt durch deren Gesamtdauer in Sekunden und durch eine Million.</p>
+<p><strong>ZERO G</strong> · Für einen vergleichbaren Lauf die Demo direkt in 16 Bit starten und bis zum Ende spielen lassen. Motion75 zählt sichtbare Änderungen ab Tonbeginn (phase=play). ACK umfasst auch wiederholte Bilder. Motion86 misst die längste unveränderte Anzeige vom Tonbeginn an. Bei älteren Logs kann der erste Stillstand auch einen Teil des Vorlaufs enthalten. PCM-Lücken beziehen sich auf den ganzen Lauf.</p>
+<p><strong>Vergleich</strong> · Die Referenzen stammen aus je einem Lauf auf HD4-46. Diagnose und regulärer Betrieb haben eigene Vergleichswerte. Maßgeblich sind Profil und Startlaufwerk im Log. Ein Log allein bestätigt weder den Programmnamen noch die vollständige Wiedergabe. Fehlende Werte erscheinen als Strich.</p>
+</footer></main>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const formats=[0,1,2,3].map(d=>new Intl.NumberFormat('de-DE',{minimumFractionDigits:d,maximumFractionDigits:d}));
+const fmt=(n,d=0)=>Number.isFinite(n)?formats[d].format(n):'–';
+const delta=(a,b)=>a>=0&&b>0?((a>b?'+':'')+fmt(100*(a/b-1),2)+' %'):'–';
+const ratio=(a,b)=>b>0?a/b:NaN;
+const sum=(a,k)=>a.length?a.reduce((s,v)=>s+Number(v[k]),0):NaN;
+const peak=(a,k)=>a.length?a.reduce((s,v)=>Math.max(s,Number(v[k])),0):NaN;
+const rows=(a,s)=>a.filter(v=>v.scope===s&&v.valid==='1');
+const ref={
+ RMA:{84:[4301782000/210000000,654000/154121],85:[3523161600/180000000,640000/154119]},
+ Profile:{84:[589923000/30000000,604000/154202],85:[2861336000/150000000,596000/154236]}
+};
+const num=s=>/^\d+$/.test(s)&&Number.isSafeInteger(+s);
+const scopes=[['desktop','Desktop'],['scene','Szene'],['stream','Stream']];
+function parse(text,name){
+ const versions=[...text.matchAll(/^RiscPC v0\.0\.(\d+) \/ RPCEmu ([^\r\n]*)/gm)];
+ if(versions.length!==1)throw Error('Bitte eine Datei mit genau einem RiscPC-Versionskopf verwenden.');
+ const ver=versions[0][1], profile=text.match(/^Affinity77 .*?\bprofile=(\S+)/m)?.[1]||'unbekannt';
+ const meter=text.match(/^Meter79 enabled=([01])\b/m)?.[1];
+ const kind=profile.endsWith(ver)?profile.slice(0,-ver.length):'';
+ // Nur das Startlaufwerk zählt. Logname und zweite Platte können abweichen.
+ const lines=text.split(/\r?\n/);
+ if(lines.length>100000)throw Error('Zu viele Zeilen für einen einzelnen Lauf.');
+ const disks=lines.filter(line=>line.startsWith('IDE :4 ')&&/\.hdf\s*$/i.test(line))
+   .map(line=>line.trim().split(/[\\/]/).pop().replace(/^IDE :4 /,''));
+ const disk=disks.length===1?disks[0]:disks.length?'Startimage mehrdeutig':'Startimage unbekannt';
+ const standard=/^HD4-46\.hdf$/i.test(disk),games=['Games','Arcade','ArcadeP','JasDoom','JasDoomP','SD','SDP'].includes(kind)||/^HD4-Plus.*\.hdf$/i.test(disk);
+ const additional=lines.some(line=>line.startsWith('IDE :5 ')&&/\.hdf\s*$/i.test(line));
+ const regular=['RMA','Control','NoWatch','Alt'].includes(kind)&&meter==='0';
+ const measured=['Profile','ControlP','NoWatchP','AltP'].includes(kind)&&meter==='1';
+ const group=games?'Games':standard&&(regular||measured)?kind:'Sonstige';
+ const all={Desktop:[],Motion75:[],Motion84:[],Live:[],Tail84:[],Carry84:[],Exit81:[],Meter79:[],Watch83:[],Sound75:[],Cache85:[],Carry85:[],Dispatch85:[],JIT85:[],JIT86:[],Dispatch86:[],Length86:[],Motion86:[],CPU:[],Scene78:[]};
+ const intervals=[];
+ for(const line of lines){
+   const tag=line.split(' ',1)[0];
+   if(!Object.prototype.hasOwnProperty.call(all,tag)||tag==='Desktop'&&!line.startsWith('Desktop window '))continue;
+   if(line.length>16384)throw Error('Ungewöhnlich lange Messzeile.');
+   const obj=Object.fromEntries(Array.from(line.matchAll(/\b(\w+)=(\S+)/g),m=>[m[1],m[2]]));
+   if(tag==='CPU'||tag==='Scene78'){
+     if(line.startsWith(tag+' profile '))obj.part='profile';
+     else if(line.startsWith(tag+' samples '))obj.part='samples';
+     else continue;
+   }
+   if(line.startsWith('Cache85 interval '))intervals.push(obj);
+   else {if(all[tag].length>=12000)throw Error('Zu viele Einträge für '+tag+'.');all[tag].push(obj)}
+ }
+ const screens=[...text.matchAll(/^HDMI VIDC20 (\d+x\d+) (\d+)bpp\b/gm)].map(m=>m[1].replace('x',' × ')+' · '+m[2]+' Bit');
+ if(all.Desktop.length>2000)throw Error('Zu viele Desktopfenster in einer Datei.');
+ const win=all.Desktop.filter(w=>num(w.ms)&&w.ms>=30000&&num(w.steps)&&w.steps>0&&w.polls==='0'&&w.input==='0'&&w.screen==='800x600/8');
+ const play=a=>a.filter(m=>m.phase==='play');
+ const mov=play(all.Motion75),diag=play(all.Motion84);
+ const ms=sum(mov,'ms'),changes=sum(mov,'changed'),hz=ratio(1000*changes,ms);
+ const mips=ratio(sum(win,'steps'),sum(win,'ms')*1000),gaps=peak(all.Live,'PCM_gaps');
+ const ack=ratio(1000*(changes+sum(mov,'repeat')),ms);
+ const problems=[], complete=/^HPS exit=0[ \t]*\r?$/m.test(text);
+ if(!complete)problems.push('Kein reguläres Ende protokolliert.');
+ if(!games&&!win.length)problems.push('Kein gültiges Desktop-Fenster.');
+ if(!standard&&!games)problems.push('Kein eindeutiger Start von HD4-46.');
+ const sound=all.Sound75.length===1&&all.Sound75[0].signal==='1';
+ if(mov.length&&!sound)problems.push(all.Sound75.length>1?'Mehrere Tonabschnitte zusammengefasst.':'Tonabschnitt möglicherweise unvollständig.');
+ if(diag.length&&diag.length!==mov.length)problems.push('Motion84 deckt nur einen Teil der Messung ab.');
+ const machine=/^SA-110 \/ 128 MiB RAM \/ 2 MiB VRAM \/ HDMI\s*$/.test(versions[0][2]);
+ if(!machine&&!games)problems.push('Die Rechnerkonfiguration weicht von der Referenz ab.');
+ if(additional&&!games)problems.push('Für den Referenzlauf die Datenplatte abwählen.');
+ const drive=lines.find(line=>line.startsWith('FDC87 :0 read-only '))||'';
+ const disc=drive.match(/read-only (\d+) KiB/)?.[1]||'';
+ const fdc=lines.find(line=>line.startsWith('FDC87 :0 commands='));
+ const probes=lines.filter(line=>line.startsWith('CP8 probe vector=')).length;
+ const stop=lines.find(line=>line.startsWith('STOP '))?.slice(0,132)||'';
+ const floppy=disc?'Diskette auf :0 · '+disc+' KiB · schreibgeschützt':lines.includes('FDC87 :0 empty')?'Laufwerk :0 leer':'';
+ if(drive&&!games)problems.push('Für die Desktop-Referenz Floppy :0 auf Empty stellen.');
+ const compare=!drive&&!additional&&standard&&complete&&machine&&!games&&(regular||measured);
+ const compareGroup=compare?(measured?'Profile':'RMA'):'';
+ const baseline=['86','87'].includes(ver)?compareGroup:'';
+ const cleanMotion=mov.length>0&&mov.every(m=>num(m.ms)&&num(m.changed)&&num(m.repeat)&&num(m.peak_ms)&&m.ms>0);
+ const compareMotion=!!baseline&&sound&&cleanMotion;
+ const diagGood=cleanMotion&&diag.length===mov.length&&diag.every(m=>['between','vidinit','multi','ack_max_ms','vb_extra','vb_unknown','same_addr','ack_gt25'].every(k=>num(m[k])));
+ const detail=play(all.Motion86);
+ const enhanced=cleanMotion&&detail.length===mov.length&&detail.every((v,i)=>{
+   const m=mov[i];
+   return ['flip_change','flip_same','steady_change','steady_same','roundtrip','peak_ms','start_ms','end_ms'].every(k=>num(v[k]))&&
+    +v.flip_change+ +v.steady_change===+m.changed&&+v.flip_same+ +v.steady_same===+m.repeat&&
+    +v.roundtrip<=+v.steady_same+ +v.steady_change&&v.end_ms-v.start_ms===+v.peak_ms;
+ });
+ if((detail.length||all.JIT86[0]?.motion==='1'&&mov.length)&&!enhanced)problems.push('Motion86 ist unvollständig oder widersprüchlich. Pausen stammen aus Motion75.');
+ if(mov.length&&!cleanMotion)problems.push('Unvollständige Bildintervalle. Kein Zeitvergleich möglich.');
+ if(mov.length>2000)problems.push('Zu viele Abschnitte für die grafische Darstellung.');
+ let t=0;
+ const series=cleanMotion&&sound&&mov.length<=2000?mov.map((m,i)=>{
+   const start=t;t+=+m.ms;
+   return {start,end:t,hz:1000*m.changed/m.ms,pause:enhanced?+detail[i].peak_ms:+m.peak_ms,changed:+m.changed,repeat:+m.repeat,
+     diag:diagGood?diag[i]:null,detail:enhanced?detail[i]:null};
+ }):[];
+ const full=series.slice(1,-1).filter(v=>Math.abs(v.end-v.start-2000)<50).map(v=>v.pause).sort((a,b)=>a-b);
+ const median=full.length?(full[(full.length-1)>>1]+full[full.length>>1])/2:NaN;
+ const pause=peak(enhanced?detail:mov,'peak_ms')/1000;
+ const phases=[];
+ let segment=null;
+ for(const v of all.Live){
+   const key=[v.screen,v.Initialise,v.Poll,v.PollIdle].join('|');
+   if(!v.screen||!/^\d+x\d+\/(1|2|4|8|16|32)$/.test(v.screen)||v.clock!=='live'||
+      [v.Initialise,v.Poll,v.PollIdle,v.steps].some(n=>!num(n))||!Number.isFinite(+v.MIPS)||
+      !Number.isFinite(parseFloat(v.native))){segment=null;continue}
+   if(segment?.key!==key||+v.steps<=segment.last){
+      segment={key,screen:v.screen,last:+v.steps,mips:[],native:0};phases.push(segment);
+      continue;
+   }
+   segment.mips.push(+v.MIPS);segment.native+=parseFloat(v.native);segment.last=+v.steps;
+ }
+ const longest=new Map();
+ for(const x of phases)if(x.mips.length>=4&&x.mips.length>(longest.get(x.screen)?.mips.length||0))longest.set(x.screen,x);
+ const segments=[...longest.values()].sort((a,b)=>b.mips.length-a.mips.length).slice(0,40).map(x=>{
+   const n=x.mips.length;
+   return [x.screen,n,x.mips.reduce((a,b)=>a+b)/n,x.native/n];
+ });
+ return {name,profile,ver,group,disk,segments,floppy,fdc,probes,stop,baseline,compareGroup,compareMotion,all,intervals,screens,win,mov,diag,ms,changes,hz,ack,mips,gaps,pause,problems,
+   series,diagGood,detail,enhanced,median,full:full.length};
+}
+function add(parent,tag,text='',cls=''){
+ const e=document.createElement(tag);e.className=cls;e.textContent=text;parent.append(e);return e;
+}
+function table(parent,heading,head,data){
+ add(parent,'h3',heading);
+ const t=add(add(parent,'div','','scroll'),'table');
+ for(const [i,row] of [head,...data].entries()){
+   const tr=add(t,'tr'); for(const s of row)add(tr,i?'td':'th',s);
+ }
+}
+function jit85(d,r){
+ const {all,intervals}=r;
+ const jit=all.JIT85[0];
+ if(jit){
+   const label=k=>jit[k]==='1'?'an':jit[k]==='0'?'aus':'–';
+   add(d,'p','JIT85 · Cache '+label('cache')+' · Vorhersage der 85er '+label('dispatch')+' · Register und Flags '+label('carry'),'note');
+ }
+ const scoped=tag=>scopes.map(([s,name])=>[name,rows(all[tag],s)]).filter(([,a])=>a.length);
+ const valid=['Cache85','Carry85','Dispatch85'].some(k=>scoped(k).length);
+ if(valid)add(d,'p','Nur gültige Profilabschnitte (valid=1). Die Szene kann im Stream enthalten sein. Beide Werte sind getrennt ausgewiesen.','note');
+ const cache=scoped('Cache85');
+ if(intervals.length)cache.unshift(['Intervalle ('+intervals.length+')',intervals]);
+ if(cache.length){
+   table(d,'Code-Cache · Cache85',['Abschnitt','Einträge übersprungen','Seiten übersprungen','Blöcke verdrängt','Erneut übersetzt (min.)'],
+     cache.map(([label,a])=>[label,...['set_skip','page_skip','recycled','rebuilt'].map(k=>fmt(sum(a,k)))]));
+   add(d,'p','set_skip zählt übersprungene Einträge im Set, page_skip übersprungene Speicherseiten. recycled zählt verdrängte Blöcke bei der Wiederverwendung einer Seite. rebuilt ist eine Untergrenze für erneut übersetzte Schlüssel.','note');
+   if(intervals.length)add(d,'p','Die Intervallsumme umfasst alle protokollierten Cache85-Intervalle. Profilabschnitte können dieselben Ereignisse enthalten.','note');
+ }
+ const carry=scoped('Carry85');
+ if(carry.length){
+   table(d,'Register und Flags · Carry85',['Abschnitt','Erzeugte Pfade','Davon mit NZCV'],
+     carry.map(([label,a])=>[label,fmt(sum(a,'paths')),fmt(sum(a,'flags'))]));
+   add(d,'p','paths und flags zählen erzeugte Codepfade beim Übersetzen. Wie oft die CPU sie anschließend durchläuft, bleibt offen.','note');
+ }
+ const dispatch=scoped('Dispatch85');
+ if(dispatch.length){
+   table(d,'Blocksuche · Dispatch85',['Abschnitt','Abfragen','Treffer','Trefferquote','Budget exakt genutzt'],
+     dispatch.map(([label,a])=>{
+       const probes=sum(a,'probes'),hits=sum(a,'hits'),rate=ratio(100*hits,probes);
+       return [label,fmt(probes),fmt(hits),Number.isFinite(rate)?fmt(rate,2)+' %':'–',fmt(sum(a,'exact'))];
+     }));
+   add(d,'p','probes und hits erfassen nur die Blocksuche im C-Code. Direkte Sprünge zwischen übersetzten Blöcken bleiben außen vor. exact zählt Rückgaben mit vollständig verbrauchtem Befehlsbudget.','note');
+ }
+ if(!valid&&['Cache85','Carry85','Dispatch85'].some(k=>all[k].some(v=>v.valid==='0')))
+   add(d,'p','Keine gültigen Profilabschnitte für die 85er-Zähler.','note');
+}
+// SVG uses only finite, validated time and count data. File names and
+// diagnostic fields go straight to textContent. No remote dependencies.
+function svg(parent,tag,attrs,text){
+ const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);
+ if(text!==undefined)e.textContent=text;
+ parent.append(e);return e;
+}
+function timeline(art,r){
+ const box=add(art,'details');
+ box.open=['86','87'].includes(r.ver)&&r.group==='RMA';
+ add(box,'summary','Zeitverlauf ab Tonbeginn · '+fmt(r.ms/1000,2)+' s');
+ const root=add(box,'div','','charts'), head=add(root,'div','','head');
+ add(head,'h3','Bildänderungen und Stillstände');
+ const others=r.compareGroup?runs.filter(o=>o!==r&&o.compareGroup===r.compareGroup&&o.series.length):[];
+ const label=add(head,'label','Vergleichen mit'),select=add(label,'select');
+ add(select,'option','Nur dieser Lauf').value='';
+ others.forEach((v,i)=>add(select,'option',v.profile+' · '+v.name).value=String(i));
+ label.hidden=!others.length;
+ if(others.length&&['86','87'].includes(r.ver)){
+   const i=others.findIndex(o=>o.group===r.compareGroup&&o.ver==='84');
+   select.value=String(i<0?0:i);
+ }
+ if(!others.length)select.value='';
+ const legend=add(root,'div','','legend');
+ const plots=add(root,'div');
+ const row=add(root,'div','','row');
+ const rangeLabel=add(row,'label','','slider'),at=add(rangeLabel,'span'),input=add(rangeLabel,'input');
+ input.type='range';input.min='0';input.step='1';
+ input.setAttribute('aria-label','Zeit ab Tonbeginn in Sekunden');
+ const jumps=add(root,'div','','row'),group=add(jumps,'div','','legend');
+ const events=[['20 s',20000],['38 s',38000],['76 s',76000],['135 s',135000],['146 s',146000]];
+ for(const [name,time] of events)if(time<r.ms)add(group,'button',name).onclick=()=>inspect(time);
+ const worst=r.series.reduce((a,b)=>a.pause>=b.pause?a:b);
+ add(jumps,'button','Längster Stillstand').onclick=()=>inspect((worst.start+worst.end)/2);
+ const panel=add(root,'div','','probe');
+ if(r.full)add(root,'p','Median der längsten unveränderten Anzeige in '+fmt(r.full)+' vollständigen Zwei-Sekunden-Abschnitten · '+fmt(r.median,1)+' ms','note');
+ if(r.enhanced&&worst.pause>0)add(root,'p','Längster aufgezeichneter Stillstand von '+fmt(worst.detail.start_ms/1000,3)+' bis '+fmt(worst.detail.end_ms/1000,3)+' s ab Tonbeginn.','note');
+ add(root,'p','Mit Zeiger oder Regler eine Zeit auswählen. Die Stufen zeigen Messabschnitte. Laufgrenzen können leicht voneinander abweichen. Ein Stillstand kann im vorherigen Abschnitt begonnen haben.','note');
+ const marks=[];
+ let other=null,limit=r.ms,position=Math.min(r.ms-1,38000);
+ const x=t=>62+882*t/limit;
+ function inspect(time){
+   position=Math.min(limit-1,Math.max(0,Math.round(time)));
+   input.value=String(position);
+   input.setAttribute('aria-valuetext',fmt(position/1000,2)+' Sekunden');
+   at.textContent='Zeit ab Tonbeginn · '+fmt(position/1000,2)+' s';
+   for(const mark of marks){mark.setAttribute('x1',x(position));mark.setAttribute('x2',x(position))}
+   panel.replaceChildren();
+   for(const run of [r,other]){
+     if(!run)continue;
+     const v=run.series.find(m=>position>=m.start&&position<m.end);
+     const area=add(panel,'div');
+     add(area,'b',run.profile+(v?' · '+fmt(v.start/1000,2)+' bis '+fmt(v.end/1000,2)+' s':''),run===r?'current':'other');
+     if(!v){add(area,'div','Außerhalb der Messung');continue}
+     add(area,'div',fmt(v.changed)+' Änderungen bei '+fmt(v.changed+v.repeat)+' Ausgaben');
+     add(area,'div',fmt(v.hz,2)+' Änderungen/s · bis zu '+fmt(v.pause)+' ms gleiches Bild');
+     if(v.diag)add(area,'div',fmt(+v.diag.vidinit)+' Wechsel der Bildadresse · ACK max. '+fmt(+v.diag.ack_max_ms)+' ms');
+     if(v.detail){
+       add(area,'div',fmt(+v.detail.flip_same)+' Ausgaben mit neuer Adresse und unverändertem Bild');
+       if(v.pause)add(area,'div','Längste Pause im Abschnitt · '+fmt(v.detail.start_ms/1000,3)+' bis '+fmt(v.detail.end_ms/1000,3)+' s');
+     }
+   }
+ }
+ function plot(name,fn,minimum){
+   add(plots,'div',name,'axis');
+   const graph=svg(plots,'svg',{viewBox:'0 0 1000 178',class:'plot',role:'img','aria-label':name+' im Zeitverlauf'});
+   const high=Math.max(minimum,...r.series.map(fn),...(other?other.series.map(fn):[]));
+   const scale=Math.ceil(high/3)*3, y=n=>144-132*n/scale;
+   for(let j=0;j<=3;j++){
+     const n=scale*j/3;
+     svg(graph,'path',{d:'M62 '+y(n)+'H944',class:'grid'});
+     svg(graph,'text',{x:50,y:y(n)+5,'text-anchor':'end'},fmt(n));
+   }
+   for(let j=0;j<=6;j++){
+     const t=limit*j/6;
+     svg(graph,'text',{x:x(t),y:169,'text-anchor':'middle',class:j%2?'odd':''},fmt(t/1000,limit<10000?1:0)+' s');
+   }
+   for(const run of [r,other]){
+     if(!run)continue;
+     const d=run.series.map((v,i)=>(i?'V':'M62 ')+y(fn(v)).toFixed(2)+'H'+x(v.end).toFixed(2)).join('');
+     svg(graph,'path',{d,class:run===r?'current':'other'});
+   }
+   marks.push(svg(graph,'line',{x1:62,x2:62,y1:8,y2:144,class:'mark'}));
+   function pointer(e){
+     const rc=graph.getBoundingClientRect();
+     if(rc.width)inspect(((e.clientX-rc.left)*1000/rc.width-62)*limit/882);
+   }
+   graph.onpointerdown=pointer;
+   graph.onpointermove=e=>{if(e.pointerType==='mouse')pointer(e)};
+ }
+ function refresh(){
+   other=select.value===''?null:others[Number(select.value)];
+   limit=Math.max(r.ms,other?other.ms:0);
+   input.max=String(limit-1);
+   marks.length=0;plots.replaceChildren();legend.replaceChildren();
+   add(legend,'strong','━ '+r.profile+' · '+r.name,'current');
+   if(other)add(legend,'strong','┄ '+other.profile+' · '+other.name,'other');
+   plot('Sichtbare Änderungen pro Sekunde',v=>v.hz,3);
+   plot('Längste unveränderte Anzeige in Sekunden',v=>v.pause/1000,3);
+   inspect(position);
+ }
+ input.oninput=()=>inspect(+input.value);
+ select.onchange=refresh;
+ refresh();
+}
+
+function info86(d,r){
+ const {all}=r;
+ const jit=all.JIT86[0];
+ if(jit){
+   const label=k=>jit[k]==='1'?'an':jit[k]==='0'?'aus':'–';
+   add(d,'p','JIT86 · Dispatcher '+label('dispatch')+' · Kurzformen '+label('length')+' · Bilddiagnose '+label('motion'),'stats');
+ }
+ const profiles=[];
+ for(const tag of ['CPU','Scene78']){
+   const header=all[tag].find(o=>o.part==='profile'),p=all[tag].find(o=>o.part==='samples');
+   if(!header||!p||header.complete!=='1'||!num(header.samples)||+header.samples<=0)continue;
+   if(tag==='CPU'?header.quiet!=='1':header.usable!=='1')continue;
+   const pc=v=>Number.isFinite(v)?fmt(100*v/header.samples,2)+' %':'–';
+   profiles.push([tag==='CPU'?'Desktop':'Szene',fmt(+header.samples),pc(+p.chain),pc(+p.dispatch),pc(+p.chain+ +p.dispatch),pc(+p.jit_body),pc(+p.host)]);
+ }
+ if(profiles.length){
+   table(d,'CPU-Stichproben',['Bereich','Anzahl','Verkettung','Dispatcher','Zusammen','Blockcode','Host'],profiles);
+   add(d,'p','Zusammen ergibt sich aus Verkettung und Dispatcher. Nur vollständige, ruhige Desktopprofile und gültige Szenen zählen. Anteile sind Stichproben, keine direkten Zeitmessungen.','note');
+ }
+ const scoped=tag=>scopes.map(([s,name])=>[name,rows(all[tag],s)]).filter(([,a])=>a.length);
+ const dispatch=scoped('Dispatch86');
+ if(dispatch.length){
+   table(d,'Blockauswahl · Dispatch86',['Bereich','Stichproben','Erster Platz','Anteil','Budget exakt genutzt'],
+     dispatch.map(([label,a])=>{
+       const total=sum(a,'sampled'),first=sum(a,'first_way'),pct=ratio(100*first,total);
+       return [label,fmt(total),fmt(first),Number.isFinite(pct)?fmt(pct,2)+' %':'–',fmt(sum(a,'exact'))];
+     }));
+   add(d,'p','Erster Platz zählt validierte Kettenstarts im ersten Eintrag eines Vierersatzes. Dieser Anteil lässt sich nicht direkt mit der Vorhersagequote der 85er vergleichen. exact zählt Rückgaben mit aufgebrauchtem Budget und Ausstiegscode 256.','note');
+ }
+ const lengths=scoped('Length86');
+ if(lengths.length){
+   table(d,'Kurzformen · Length86',['Bereich','Kompakt erzeugt','Zusätzlich erzeugt','5–7 beendet','9–11 beendet'],
+     lengths.map(([name,a])=>[name,...['compact','extra','cuts5to7','cuts9to11'].map(k=>fmt(sum(a,k)))]));
+   add(d,'p','compact und extra zählen erzeugte Varianten. Die beiden letzten Spalten zählen tatsächlich vollständig ausgeführte Kurzformen nach der Zahl ihrer Gastbefehle.','note');
+ }
+ if(r.enhanced){
+   const count=k=>fmt(sum(r.detail,k));
+   table(d,'Sichtbare Bildänderungen ab Tonbeginn · Motion86',['Bildadresse','Geändertes Bild','Unverändertes Bild'],
+      [['Gewechselt',count('flip_change'),count('flip_same')],['Gleich geblieben',count('steady_change'),count('steady_same')]]);
+   add(d,'p',count('roundtrip')+' Ausgaben mit gleicher Adresse hatten zwischenzeitlich mindestens einen Adresswechsel. Sie sind in der zweiten Zeile bereits enthalten. Ein anderer Bildspeicher kann identische Farben zeigen. Aus Adresswechseln allein lässt sich kein Bildverlust ableiten.','note');
+ }
+}
+
+function draw(parent,r){
+ const {win,mov,diag,all,mips,hz,group,baseline}=r;
+ const b=ref[baseline],games=group==='Games';
+ const art=add(parent,'article'),h=add(art,'div','','head'),title=add(h,'div');
+ add(title,'strong',r.profile+' · v0.0.'+r.ver+' · '+r.disk);add(title,'small',r.name);
+ add(h,'button','Entfernen').onclick=()=>{runs.splice(runs.indexOf(r),1);render()};
+ const block=add(art,'div','','nums');
+ function value(n,label,cls=''){const e=add(block,'div');add(e,'b',n,cls);add(e,'span',label)}
+ const main=b&&group==='RMA'&&Number.isFinite(mips);
+ if(games&&r.segments.length){
+   const [mode,n,avg,native]=r.segments[0];
+   value(mode,'Längste Phase');
+   value(fmt(avg,2),'Ø MIPS');
+   value(fmt(native,1)+' %','Nativ');
+ }else if(games&&!win.length&&!mov.length){
+   value(fmt(all.Live.length),'Live-Messpunkte');
+   value(fmt(all.Desktop.length),'Desktop-Fenster');
+   value(fmt(new Set(r.screens).size),'Bildschirmmodi');
+ }else{
+   value(fmt(mips,3),'Ø Desktop-MIPS',main&&mips>=25?'good':'');
+   value(fmt(hz,3),'Änderungen/s');
+   value(fmt(r.pause,3),'Längste Pause (s)');
+ }
+ value(fmt(r.gaps),'PCM-Lücken',r.gaps>0?'warn':'');
+ if(b&&(Number.isFinite(mips)||r.compareMotion)){
+   for(const v of ['84','85']){
+     const row=add(art,'div','','changes');
+     add(row,'strong','Gegenüber '+baseline+v);
+     if(Number.isFinite(mips))add(row,'span','Desktop '+delta(mips,b[v][0]));
+     if(r.compareMotion)add(row,'span','ZERO G '+delta(hz,b[v][1]));
+   }
+ }
+ if(main)add(art,'p',mips>=25?'25 MIPS im Mittel erreicht.':'Zum Ziel fehlen '+fmt(25-mips,3)+' MIPS.','note');
+ if(r.floppy)add(art,'p',r.floppy,'note');
+ if(r.fdc)add(art,'p',r.fdc.slice(0,160),'note');
+ if(r.probes)add(art,'p','An RISC OS übergebene CP8-Abfragen im Log · '+r.probes,'note');
+ if(r.stop)add(art,'p',r.stop,'note warn');
+ if(games&&r.segments.length){
+   table(art,'Längste Abschnitte je Modus',['Breite × Höhe / Bit','Sekunden (ca.)','Ø MIPS','Nativ'],
+    r.segments.map(([mode,n,mips,native])=>[mode,fmt(2*n),fmt(mips,2),fmt(native,1)+' %']));
+   add(art,'p','Mindestens vier volle Live-Intervalle bei gleichem Modus und unveränderten Wimp-Zählern. Das kann Spielpausen einschließen. ACK misst auch wiederholte Ausgaben.','note');
+ }
+ if(games)add(art,'p','Eigene Messreihe ohne Referenzvergleich. Ein Reset allein lässt keinen Rückschluss auf einen Absturz zu.','note');
+ if(r.problems.length)add(art,'p',r.problems.join(' '),'note warn');
+ if(r.series.length)timeline(art,r);
+ const d=add(art,'details');
+ add(d,'summary',win.length+' von '+all.Desktop.length+' Fenstern gültig · Messwerte und JIT');
+ if(games&&r.screens.length)add(d,'p','Bildschirmmodi in zeitlicher Folge · '+r.screens.join(' → '),'note');
+ info86(d,r);
+ jit85(d,r);
+ if(win.length)table(d,'Ruhende Desktop-Fenster',['Fenster','Sekunden','MIPS','Nativ','ACK/s'],win.map((w,i)=>[i+1,fmt(w.ms/1000,3),fmt(w.steps/w.ms/1000,3),Number.isFinite(parseFloat(w.native))?fmt(parseFloat(w.native),1)+' %':'–',fmt(+w.ACK_fps,2)]));
+ if(r.ms>0)add(d,'p',fmt(r.changes)+' sichtbare Änderungen in '+fmt(r.ms/1000,3)+' s · '+fmt(r.ack,3)+' bestätigte Ausgaben/s','note');
+ if(r.diagGood){
+   table(d,'Bildwechsel ab Tonbeginn',['VIDINIT-Wechsel','Mehrfach','Dazwischen','Gleiche Adresse'],[['vidinit','multi','between','same_addr'].map(k=>fmt(sum(diag,k)))]);
+   table(d,'Bestätigungen und Bildtakt',['Max. ACK-Abstand (ms)','Über 25 ms','Extra-VBlanks','Unklar'],[[fmt(peak(diag,'ack_max_ms')),...['ack_gt25','vb_extra','vb_unknown'].map(k=>fmt(sum(diag,k)))]]);
+   add(d,'p','Mehrfach zählt Abstände mit mehreren Wechseln der Bildadresse. Dazwischen zählt die Wechsel nach dem ersten. Das deutet auf mögliche Zwischenstände hin. Bei gleicher Adresse kann sich das Bild trotzdem ändern. Auch ein zusätzlicher Bildtakt beweist keinen Bildverlust.','note');
+ }
+ if(r.series.length){
+   const log=add(d,'details');
+   add(log,'summary','Zeitverlauf der Animation ab Tonbeginn');
+   const cols=['Zeit (s)','Änderungen/s','Pause (ms)'];
+   if(r.diagGood)cols.push('VIDINIT','Dazwischen','Extra-VBlanks','ACK max. (ms)');
+   if(r.enhanced)cols.push('Neue Adresse, gleiches Bild','Gleiche Adresse, neues Bild','Rückkehr zur Adresse','Pause ab (s)','Pause bis (s)');
+   table(log,'Messintervalle',cols,r.series.map(v=>{
+     const cells=[fmt(v.start/1000,3)+' – '+fmt(v.end/1000,3),fmt(v.hz,3),fmt(v.pause)];
+     if(r.diagGood)cells.push(...['vidinit','between','vb_extra','ack_max_ms'].map(k=>fmt(+v.diag[k])));
+     if(r.enhanced)cells.push(...['flip_same','steady_change','roundtrip'].map(k=>fmt(+v.detail[k])),fmt(v.detail.start_ms/1000,3),fmt(v.detail.end_ms/1000,3));
+     return cells;
+   }));
+   add(log,'p','Die Pause kann bereits vor dem jeweiligen Intervall begonnen haben.','note');
+ }
+ for(const [s,label] of scopes){
+   const get=(k,f)=>sum(rows(all[k],s),f), t=k=>get('Tail84',k), c=k=>get('Carry84',k);
+   const p=ratio(get('Exit81','chains')*1e6,get('Meter79','guest'));
+   if(!['Tail84','Carry84','Exit81','Watch83'].some(k=>rows(all[k],s).length))continue;
+   add(d,'h3','Weitere JIT-Zähler · '+label);
+   add(d,'p',fmt(p,1)+' Kettenrückgaben je Mio. Gastbefehle · '+fmt(get('Watch83','armed'))+' VRAM-Aktivierungen','note');
+   if(rows(all.Tail84,s).length)table(d,'Restbudget · Tail84',['eligible','fit','continued','words'],[['eligible','fit','continued','words'].map(k=>fmt(t(k)))]);
+   if(rows(all.Carry84,s).length)table(d,'Register und Flags beim Übersetzen · Carry84',['calls','joins','flags'],[['calls','joins','flags'].map(k=>fmt(c(k)))]);
+ }
+}
+const runs=[];
+function render(){
+ const out=byId('runs');out.replaceChildren();byId('clear').hidden=!runs.length;
+ for(const [group,title] of [
+   ['RMA','RMA · Hauptmessung'],['Profile','Profile · Diagnose'],
+   ['Games','Spiele und HD4-Plus · eigene Messreihe'],
+   ['Alt','Kontrolle · Dispatcher der 85er'],['AltP','Kontrolle · Dispatcher der 85er mit Diagnose'],
+   ['Control','Kontrolle · frühere CPU-Pfade'],['ControlP','Kontrolle · frühere CPU-Pfade mit Diagnose'],
+   ['NoWatch','Kontrolle · VRAM-Überwachung aus'],['NoWatchP','Kontrolle · VRAM-Überwachung aus, mit Diagnose'],
+   ['Sonstige','Andere Läufe · separat bewerten']]){
+   const list=runs.filter(r=>r.group===group).sort((a,b)=>+b.ver- +a.ver);
+   if(list.length)add(out,'h2',title);
+   for(const r of list)draw(out,r);
+ }
+}
+async function loadFiles(files){
+ const errors=[];
+ for(const f of files){
+   try{
+     if(runs.length>=24)throw Error('Bitte zuerst einen Lauf entfernen. Bis zu 24 Logs sind gleichzeitig möglich.');
+     if(f.size>32*1024*1024)throw Error('Datei größer als 32 MiB.');
+     runs.push(parse(await f.text(),f.name));
+   }catch(e){errors.push(f.name+' – '+e.message)}
+ }
+ byId('feedback').textContent=errors.join('\n');render();
+}
+const input=byId('files'),drop=byId('drop');
+byId('choose').onclick=()=>input.click();
+input.onchange=()=>{loadFiles([...input.files]);input.value=''};
+byId('clear').onclick=()=>{runs.length=0;byId('feedback').textContent='';render()};
+document.ondragover=e=>{e.preventDefault();drop.classList.add('over')};
+document.ondragleave=()=>drop.classList.remove('over');
+document.ondrop=e=>{e.preventDefault();drop.classList.remove('over');loadFiles([...e.dataTransfer.files])};
+</script>
+</html>

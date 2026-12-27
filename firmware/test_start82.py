@@ -12,7 +12,7 @@ def check(root):
     tmp = root/'tmp'
     cpu = fat/'games/RiscPC/Icebird/cpu82'
     script = fat/'Scripts'/source.name
-    rbf = fat/'_Computer/RiscPC_20261226.rbf'
+    rbf = fat/'_Computer/RiscPC.rbf'
     hook = fat/'linux/user-startup.sh'
     backup = fat/'linux/user-startup.before-icebird82'
     support = root/'S99user'
@@ -32,6 +32,14 @@ def check(root):
         assert bool(result.returncode)==fail, (answer,result)
         assert not list(tmp.glob('ice82.*')) and not list(hook.parent.glob('.ice82.*'))
 
+    old_rbf=rbf.with_name('RiscPC_20261226.rbf')
+    rbf.unlink()
+    call('',fail=True)
+    old_rbf.touch()
+    call()
+    assert history.read_text().splitlines()==['--menu-watch82'] and not hook.exists()
+    history.unlink()
+    old_rbf.rename(rbf)
     call('q')
     call('a',fail=True)
     call('','--bad',fail=True)

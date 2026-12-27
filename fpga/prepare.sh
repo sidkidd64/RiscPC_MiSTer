@@ -5,6 +5,15 @@ set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
 template=${1:?pass the path to the Template_MiSTer checkout}
 dest=${2:?pass a new output directory}
+# Main takes up to four three-letter extensions for one mounted slot.
+# Keep the CONF_STR field usable by every supported image picker.
+python3 - "$src/Icebird.sv" <<'PY_CHECK'
+import re,sys
+from pathlib import Path
+filters=re.findall(r'SC[0-9],([^,;]+),',Path(sys.argv[1]).read_text())
+if len(filters)!=3 or any(not re.fullmatch(r'(?:[A-Z0-9]{3}){1,4}',f) for f in filters):
+    raise SystemExit('Check the three SD image extension lists')
+PY_CHECK
 mkdir "$dest" "$dest/rtl"
 cp -R "$template/sys" "$template/LICENSE" "$dest/"
 cp -R "$template/rtl/pll" "$template/rtl/pll.v" "$template/rtl/pll.qip" "$dest/rtl/"

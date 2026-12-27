@@ -4,6 +4,12 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.87 - Drive :0 and additional VIDC20 modes
+
+[Setup, limits and disk generation](firmware/ICEMODES-87.md)
+
+Use the matching RBF and cpu82, plus IceModes.adf. The new read-only floppy slot can be used alongside both hard drives. The supplied disk adds screen modes including 320 × 200 with 256 colours. For local measurements, open [Messung87.html](firmware/Messung87.html).
+
 ## v0.0.86 HD - MiSTer HDF browser for both drives
 
 [Installation and disk selection in German](firmware/HDF-86.md)

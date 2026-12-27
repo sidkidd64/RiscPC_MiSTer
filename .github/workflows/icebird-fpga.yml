@@ -5,6 +5,7 @@ on:
       - 'fpga/**'
       - 'firmware/Messung86.html'
       - 'firmware/IceModes.mdf'
+      - 'firmware/Messung87.html'
       - 'firmware/STRONGARM-86.md'
       - 'firmware/*.c'
       - 'firmware/*.h'
@@ -66,6 +67,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends iverilog gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
           bash fpga/prepare.sh framework build
           mkdir -p dist/SD/games/RiscPC/Icebird dist/NoWatch/games/RiscPC/Icebird dist/source dist/validation
+          python3 -B firmware/test_mdf87.py firmware | tee dist/validation/test_mdf87.log
+          python3 -B firmware/mdf_hdf87.py firmware Modes87.hdf
           python3 -B firmware/icemodes87.py --test
           python3 -B firmware/icemodes87.py firmware/IceModes.mdf dist/SD/games/RiscPC/IceModes.adf
           cp -R firmware dist/source/
@@ -203,6 +206,8 @@ jobs:
           sha256sum disk1.hdf disk2.hdf > disks.sha
           qemu-arm -cpu cortex-a9 cpu86/icebird --check-ide disk1.hdf disk2.hdf
           qemu-arm -cpu cortex-a9 cpu86/icebird --check-ide disk1.hdf tool.hdf
+          qemu-arm -cpu cortex-a9 cpu86/icebird --check-ide disk1.hdf Modes87.hdf
+          python3 -B firmware/mdf_hdf87.py --check firmware Modes87.hdf
           sha256sum -c disks.sha
           python3 -B firmware/test_hdmi.py qemu-arm -cpu cortex-a9 cpu86/icebird
           python3 -B firmware/test_vga.py qemu-arm -cpu cortex-a9 cpu86/icebird

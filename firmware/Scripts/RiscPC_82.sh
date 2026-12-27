@@ -27,7 +27,7 @@ case "$#:${1-}" in
   1:--boot) mode=boot ;;
   0:)
     [ "$(tr -d '\r\n' </tmp/CORENAME | tr a-z A-Z)" = MENU ] || fail 'Bitte zuerst ins Hauptmenue.'
-    echo 'ICEBIRD   /   RiscPC 82'
+    echo 'ICEBIRD   /   RiscPC 87'
     echo 'Enter   Bis zum naechsten Neustart einschalten'
     echo 'A       Automatisch bei jedem MiSTer-Start einschalten'
     echo 'E       Abschalten und den eigenen Autostart entfernen'
@@ -48,7 +48,7 @@ tmp=$(mktemp -d /tmp/ice82.XXXXXX) || fail 'Kein Platz in /tmp.'
 cp "$home/cpu82" "$tmp/cpu" && chmod +x "$tmp/cpu" || fail 'CPU-Kopie fehlgeschlagen.'
 # A previous installation can still be removed if the FPGA file has been moved.
 if [ "$mode" != remove ]; then
-    regular "$fat/_Computer/RiscPC_20261226.rbf" || fail 'RiscPC_20261226.rbf fehlt.'
+    regular "$fat/_Computer/RiscPC.rbf" || regular "$fat/_Computer/RiscPC_20261226.rbf" || fail 'RiscPC.rbf fehlt.'
 fi
 if [ "$mode" = install ] || [ "$mode" = remove ]; then
     [ -d "$linux" ] && [ ! -L "$linux" ] || fail 'linux fehlt oder ist ein Link.'
@@ -125,6 +125,6 @@ if [ "$mode" = remove ]; then
 else
     "$tmp/cpu" --menu-watch82 || fail 'Start des 82er-Helfers fehlgeschlagen.'
     [ "$mode" != install ] || echo 'Automatischer Start eingeschaltet.'
-    echo 'Computer > RiscPC (v0.0.82), dann F12 > Start desktop.'
+    echo 'Computer > RiscPC (v0.0.87), dann F12 > Start desktop.'
 fi
 [ "$mode" = boot ] || sleep 3
