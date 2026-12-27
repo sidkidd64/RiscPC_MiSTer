@@ -79,15 +79,15 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     if (rc) return rc;
     // Keep the 82 mailbox and loader ABI. Distinct filenames prevent a
     // control or a diagnostic run from overwriting the regular sample.
-#ifdef RPC_BASE83
-    const char *name=profile ? "ControlP84" :
-                     !main ? "OSD84" : drive==1 ? "Games84" : "Control84";
+#ifdef RPC_BASE84
+    const char *name=profile ? "ControlP85" :
+                     !main ? "OSD85" : drive==1 ? "Games85" : "Control85";
 #elif defined(RPC_NO_WATCH83)
-    const char *name=profile ? "NoWatchP84" :
-                     !main ? "OSD84" : drive==1 ? "Games84" : "NoWatch84";
+    const char *name=profile ? "NoWatchP85" :
+                     !main ? "OSD85" : drive==1 ? "Games85" : "NoWatch85";
 #else
-    const char *name=profile ? "Profile84" :
-                     !main ? "OSD84" : drive==1 ? "Games84" : "RMA84";
+    const char *name=profile ? "Profile85" :
+                     !main ? "OSD85" : drive==1 ? "Games85" : "RMA85";
 #endif
     static const char *const switches[]={
         "RISCPC_SVGA73","RISCPC_STREAM_LOAD","RISCPC_STREAM_STM",
@@ -109,7 +109,7 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
         setenv("RISCPC_TRACE_NAME",name,1) ||
         (main ? setenv("RISCPC_MONITOR","1",1) : unsetenv("RISCPC_MONITOR")))
         return OSD_FAILURE;
-    dprintf(logfd,"Icebird 84 profile=%s :4 temporary RAM, :5 read-only\n",name);
+    dprintf(logfd,"Icebird 85 profile=%s :4 temporary RAM, :5 read-only\n",name);
     return OSD_OK;
 }
 

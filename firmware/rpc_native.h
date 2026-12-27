@@ -47,8 +47,21 @@ static struct j_table {
 #ifdef RPC_V81
     uint32_t return81[256]; // slot indexes only, collision-checked by the linker
 #endif
+#ifdef RPC_DISPATCH85
+    // Descriptor indices, never translated addresses or writable code.
+    // Zero after reset is the valid (but initially empty) slot zero.
+    uint32_t entry85[1024];
+#endif
 } j_table __attribute__((aligned(64)));
 #define j_cache j_table.hot
+#ifdef RPC_DISPATCH85
+_Static_assert(offsetof(struct j_table,entry85)==393216+1024 &&
+               sizeof(j_table.entry85)==4096, "A32 entry predictor layout");
+static inline unsigned j_bucket85(uint32_t pc)
+{
+    return ((pc>>2)^(pc>>12))&1023u;
+}
+#endif
 _Static_assert(offsetof(struct j_table,short_form)==262144 &&
                sizeof(struct j_parts)==8 && offsetof(struct j_parts,large)==4,
                "A32 companion layout");
@@ -68,6 +81,11 @@ static struct j_page {
     uint16_t slot[J_PER_PAGE];
     unsigned used;
 } j_pages[J_PAGES];
+#ifdef RPC_CACHE85
+#include "rpc_cache85.h"
+// Lower bound on repeated publications of a PC and PSR key.
+static uint32_t j_history85[4096];
+#endif
 #ifdef RPC_HOT80
 static void j_clear80(void);
 #endif
@@ -83,6 +101,10 @@ void rpc_reset_translations(void)
     memset(&j_table,0,sizeof j_table);
     memset(j_hand,0,sizeof j_hand);
     memset(j_pages,0,sizeof j_pages);
+#ifdef RPC_CACHE85
+    memset(j_recent85,0,sizeof j_recent85);
+    memset(j_history85,0,sizeof j_history85);
+#endif
     j_head=0;
 }
 _Static_assert(sizeof(struct j_block)==16 && J_SLOTS<=16384, "A32 signed 15-bit link layout");
@@ -1389,6 +1411,9 @@ static void j_prefix(struct j_emit *p,const struct j_emit *e,unsigned n)
 #if defined(RPC_V84) && !defined(RPC_NO_CARRY84)
 #include "rpc_carry84.h"
 #endif
+#ifdef RPC_CARRY85
+#include "rpc_carry85.h"
+#endif
 
 static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(struct j_block *block,
         unsigned slot,uint32_t pc,const uint32_t *src)
@@ -1487,6 +1512,18 @@ static __attribute__((noinline,cold,used,section("rpc_build"))) void j_compile(s
         }
 #endif
 #ifndef RPC_CHAIN77
+#ifdef RPC_CARRY85
+        if (e.pending && (e.dirty || e.flags) && offset<253 && !e.targets && n+1<J_MAX &&
+            !(block->other&J_TRACE) && (group==2 || group==5 || group==7) && rpc_edges77()) {
+            unsigned start=e.at;
+            if (j_carry85(&e,opcode,n,cursor)) {
+                e.starts[n]=start;
+                e.path[n++]=cursor;
+                cursor+=4;
+                continue;
+            }
+        }
+#endif
         unsigned carry=e.dirty;
 #if defined(RPC_V84) && !defined(RPC_NO_CARRY84)
         // A compare can leave only live NZCV, with no dirty GPR.
@@ -1764,6 +1801,12 @@ follow78: ;
         j_head+=J_PER_PAGE-(j_head%J_PER_PAGE);
     j_head%=J_PER_PAGE*J_PAGES;
     unsigned index=j_head/J_PER_PAGE;
+#ifdef RPC_CACHE85
+    if (!(j_head%J_PER_PAGE)) {
+        index=j_recycle85(index);
+        j_head=index*J_PER_PAGE;
+    }
+#endif
     struct j_page *owners=&j_pages[index];
     if (!(j_head%J_PER_PAGE)) {
         for (unsigned i=0;i<owners->used;i++) {
@@ -1773,6 +1816,9 @@ follow78: ;
                 old->count=0;
                 old->heat=J_HEAT;
                 ++rpc_batch.evictions;
+#ifdef RPC_CACHE85
+                ++rpc_batch.pool85;
+#endif
             }
         }
         owners->used=0;
@@ -1817,9 +1863,19 @@ follow78: ;
     j_table.short_form[slot]=(struct j_parts){forms[0],forms[1]};
     owners->slot[owners->used++]=(uint16_t)slot;
     block->cell=(uint16_t)j_head;
+#ifdef RPC_CACHE85
+    // An updated body must earn its own marks, even with the same key.
+    j_recent85[slot]=0;
+    unsigned bucket=((pc>>2)^(pc>>14))&4095;
+    rpc_batch.rebuilt85+=j_history85[bucket]==block->key;
+    j_history85[bucket]=block->key;
+#endif
     block->other=j_secondary(block->link,trace);
     j_head+=units;
     block->count=n;
+#ifdef RPC_DISPATCH85
+    j_table.entry85[j_bucket85(pc)]=slot;
+#endif
     ++rpc_batch.blocks;
     return;
 unavailable:
@@ -1873,6 +1929,9 @@ static __attribute__((noinline,cold)) struct j_block *j_replace(
     // targets cycling through a formerly hot set continually replace the
     // same cold way and none ever reaches the translation threshold.
     unsigned victim=j_hand[h];
+#ifdef RPC_CACHE85
+    victim=j_victim85(h,victim);
+#else
     for (unsigned i=0;i<J_WAYS;i++) {
         unsigned way=(i+victim)&(J_WAYS-1);
         if (!set[way].count && (!set[way].key || set[way].heat>=J_HEAT)) {
@@ -1880,6 +1939,7 @@ static __attribute__((noinline,cold)) struct j_block *j_replace(
             break;
         }
     }
+#endif
     j_hand[h]=(victim+1)&(J_WAYS-1);
     struct j_block *b=set+victim;
 #ifdef RPC_HOT80
@@ -1931,6 +1991,29 @@ static inline __attribute__((always_inline)) struct j_block *j_lookup(
     if (set[3].key==key) return set+3;
     return j_replace(key,pc,h);
 }
+
+#ifdef RPC_DISPATCH85
+// Seeded by publication; refresh on C dispatch conflicts. No pointer to
+// executable memory escapes. An evicted or aliased prediction must still
+// pass the normal heat, permission, budget and code checks below.
+static inline __attribute__((always_inline)) struct j_block *
+j_entry85(uint32_t key,uint32_t pc)
+{
+    unsigned h=j_bucket85(pc);
+    struct j_block *b=j_cache+j_table.entry85[h];
+    unsigned hit=b->key==key;
+    if (__builtin_expect(rpc_exitmask81!=0,0)) {
+        ++rpc_batch.probes85;
+        rpc_batch.hits85+=hit;
+    }
+    if (__builtin_expect(hit,1)) return b;
+    b=j_lookup(key,pc);
+    if (b->count) j_table.entry85[h]=b-j_cache;
+    return b;
+}
+#else
+#define j_entry85 j_lookup
+#endif
 
 // Outside arm_exec. Never do a replacing lookup, translate a page,
 // update a link or compile code here. Skip revoked non-linear traces,
@@ -1993,7 +2076,7 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
 #ifdef RPC_HOT80
     if (__builtin_expect(!--j_countdown80,0)) j_refresh80();
 #endif
-    struct j_block *b=j_lookup(pc|2|psr_bit,pc);
+    struct j_block *b=j_entry85(pc|2|psr_bit,pc);
     for (;;) {
         unsigned n=b->count;
         if (!n && --b->heat) { ++rpc_batch.cold; break; }
@@ -2096,7 +2179,7 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
                     lastpc=site;
                     last=fetch->base[(site>>2)&255];
                     pc=tail;
-                    b=j_lookup(pc|2|psr_bit,pc);
+                    b=j_entry85(pc|2|psr_bit,pc);
                     follow84=1;
                     continue;
                 }
@@ -2105,6 +2188,25 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
             rpc_instruction(site,fetch->base[(site>>2)&255],cycle-1);
             rpc_batch.translated+=cycle-native_base;
             return cycle;
+        }
+#endif
+#ifdef RPC_DISPATCH85
+        // Every ordinary link whose final word exhausted the slice has
+        // already removed the speculative hop. Even a zero-hop result
+        // identifies the owner. Never commit the target PC as last_pc.
+        if ((ret&256) && done==budget) {
+            const struct j_block *owner=(const struct j_block *)(uintptr_t)(unsigned)result;
+            unsigned index=prefix-1;
+            uint32_t site=owner->other&J_TRACE ? j_snapshot[owner-j_cache][index]
+                                               : (owner->key&~3u)+index*4;
+            rpc_batch.links+=hops;
+            rpc_batch.chains+=hops;
+            ++rpc_batch.tails;
+            if (__builtin_expect(rpc_exitmask81!=0,0)) ++rpc_batch.exact85;
+            if (__builtin_expect(rpc_probe.active,0)) ++rpc_probe.remaining[0];
+            rpc_instruction(site,mappings[0][owner->fetch].base[(site>>2)&255],cycle+done-1);
+            rpc_batch.translated+=cycle+done-native_base;
+            return cycle+done;
         }
 #endif
         if (hops) {
@@ -2302,7 +2404,7 @@ successor:
         // An evicted or indirect successor is never entered by address.
         // Look up the actual target and repeat all permission checks.
         if (next->key!=key) {
-            next=j_lookup(key,pc);
+            next=j_entry85(key,pc);
             // A colliding lookup may have just evicted b. Never replace
             // a new cold entry's heat counter with a successor hint.
             if (b->count) {

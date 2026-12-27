@@ -24,6 +24,18 @@ extern unsigned rpc_profile79;
 #define RPC_V83 1
 #ifndef RPC_BASE83
 #define RPC_V84 1
+#ifndef RPC_BASE84
+#define RPC_V85 1
+#ifndef RPC_NO_CACHE85
+#define RPC_CACHE85 1
+#endif
+#ifndef RPC_NO_DISPATCH85
+#define RPC_DISPATCH85 1
+#endif
+#ifndef RPC_NO_CARRY85
+#define RPC_CARRY85 1
+#endif
+#endif
 #if !defined(RPC_NO_TAIL84) && !defined(RPC_NO_FOUR83) && !defined(RPC_NO_SHORT82)
 #define RPC_TAIL84 1
 #endif
@@ -142,6 +154,8 @@ struct rpc_batch {
     unsigned watch_busy; // disjoint writes retiring a busy mixed-use page
     unsigned fast_vram, fast_alias, native_vram, native_stm;
     struct rpc_tail84 tail84;
+    unsigned carry85,flags85,reuse85,avoid85,pool85,rebuilt85;
+    unsigned probes85,hits85,exact85; // entry predictors, completed budgets
     unsigned call84, join84, flags84; // build events, not dynamic hit counts
     unsigned vector83, resume83, status83; // retired without decoder re-entry
 };

@@ -86,6 +86,13 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         // actual PC and mode still have to match the full target key.
         "ldrd r8,r9,[sp,#64]\n"
         "sub r11,r11,r12\n"
+#ifdef RPC_DISPATCH85
+        // Don't probe or heat a successor when no instruction fits.
+        // r10 still owns the retirement site. The subtraction included
+        // a speculative hop; finish as an ordinary budget exit.
+        "tst r11,#255\n"
+        "beq 85f\n"
+#endif
         "sub r7,r4,r9\n"
         // The saved r11 includes the next hop, r12 is the negative
         // link result. A failed candidate restores the retired PC's
@@ -267,6 +274,21 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "ldmeq r10,{r6,r8,r12,lr}\n"
         "beq 9b\n"
 #endif
+#ifdef RPC_DISPATCH85
+        // Share the C predictor only on a miss of both edge hints and
+        // the return hint. r7 holds the actual key, never a host address.
+        // j_table.entry85 is written from bounded slots only. A matching
+        // descriptor enters at 13 for normal rotation and validation.
+        "add r12,r8,#393216\n"
+        "add r12,r12,#1024\n"
+        "eor r6,r7,r7,lsr #10\n"
+        "ubfx r6,r6,#2,#10\n"
+        "ldr r6,[r12,r6,lsl #2]\n"
+        "add r10,r8,r6,lsl #4\n"
+        "ldr r6,[r10]\n"
+        "cmp r7,r6\n"
+        "beq 13f\n"
+#endif
         "mov r6,r7,lsr #2\n"
         "eor r6,r6,r7,lsr #13\n"
         "eor r6,r6,r7,lsr #21\n"
@@ -330,6 +352,9 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "bhs 22b\n"
         "23:\n"
         "ldmia sp,{r10,r11,r12}\n"
+#ifdef RPC_DISPATCH85
+        "85:\n"
+#endif
         "sub r11,r11,#256\n"
         "add r12,r12,#512\n"       // n-256 -> n|256: published count exceeds budget
         "b 15f\n"

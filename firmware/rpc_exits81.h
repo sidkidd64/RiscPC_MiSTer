@@ -20,6 +20,9 @@ static struct rpc_span81 {
     struct rpc_totals81 base;
 #ifdef RPC_V84
     unsigned calls84,joins84,flags84;
+#ifdef RPC_V85
+    unsigned carry85,flags85,reuse85,avoid85,pool85,rebuilt85,probes85,hits85,exact85;
+#endif
     struct rpc_tail84 tail84;
 #endif
 #ifdef RPC_V83
@@ -110,6 +113,17 @@ static void rpc_open81(unsigned i)
     memset(s,0,sizeof *s);
     s->base=rpc_exits81;
 #ifdef RPC_V84
+#ifdef RPC_V85
+    s->carry85=rpc_batch.carry85;
+    s->flags85=rpc_batch.flags85;
+    s->reuse85=rpc_batch.reuse85;
+    s->avoid85=rpc_batch.avoid85;
+    s->pool85=rpc_batch.pool85;
+    s->rebuilt85=rpc_batch.rebuilt85;
+    s->probes85=rpc_batch.probes85;
+    s->hits85=rpc_batch.hits85;
+    s->exact85=rpc_batch.exact85;
+#endif
     s->calls84=rpc_batch.call84;
     s->joins84=rpc_batch.join84;
     s->flags84=rpc_batch.flags84;
@@ -134,6 +148,16 @@ static void rpc_close81(unsigned i,unsigned valid)
     struct rpc_span81 *s=&rpc_spans81[i];
     const char *name=i==0 ? "desktop" : i==1 ? "scene" : "stream";
 #ifdef RPC_V84
+#ifdef RPC_V85
+    printf("Cache85 scope=%s valid=%u set_skip=%u page_skip=%u recycled=%u rebuilt=%u\n",
+           name,!!valid,rpc_batch.reuse85-s->reuse85,rpc_batch.avoid85-s->avoid85,
+           rpc_batch.pool85-s->pool85,rpc_batch.rebuilt85-s->rebuilt85);
+    printf("Carry85 scope=%s valid=%u paths=%u flags=%u\n",name,!!valid,
+           rpc_batch.carry85-s->carry85,rpc_batch.flags85-s->flags85);
+    printf("Dispatch85 scope=%s valid=%u probes=%u hits=%u exact=%u\n",name,!!valid,
+           rpc_batch.probes85-s->probes85,rpc_batch.hits85-s->hits85,
+           rpc_batch.exact85-s->exact85);
+#endif
     printf("Carry84 scope=%s valid=%u calls=%u joins=%u flags=%u\n",
            name,!!valid,rpc_batch.call84-s->calls84,rpc_batch.join84-s->joins84,
            rpc_batch.flags84-s->flags84);

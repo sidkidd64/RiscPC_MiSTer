@@ -151,6 +151,9 @@ static __attribute__((noinline)) void j_learn80(unsigned hops,uint32_t mask)
         const struct j_edge80 *ev=j_edges80+i;
         struct j_block *b=ev->source;
         unsigned n=ev->result+256, slot=b-j_cache;
+#ifdef RPC_CACHE85
+        if (n && n<=b->count) j_sample85(slot);
+#endif
         if (!n || n>b->count || !b->trusted) {
 #ifdef RPC_V81
             rpc_bad_length81+=!n || n>b->count;

@@ -1606,6 +1606,9 @@ static int hdmi_run(int simulate, int chart)
     struct rpc_scene75 scene = {0};
     struct rpc_scene78 sample = {.state=auto_stream && rpc_scene78_requested()
                                         ? SCENE78_ARMED : SCENE78_OFF};
+#ifdef RPC_CACHE85
+    unsigned reuse85=0,avoid85=0,pool85=0,rebuilt85=0;
+#endif
     unsigned prior_blocks=0, prior_evictions=0, prior_modified=0, prior_guards=0, prior_links=0, prior_chains=0;
     unsigned prior_quiet = rpc_batch.quiet;
     unsigned watched0=0, revoked0=0, masked0=0;
@@ -1776,6 +1779,16 @@ static int hdmi_run(int simulate, int chart)
                        rpc_batch.links-prior_links,
                        rpc_batch.chains-prior_chains,rpc_batch.quiet-prior_quiet,
                        rpc_batch.watches-watched0,rpc_batch.unwatch-revoked0,rpc_batch.masked-masked0);
+#ifdef RPC_CACHE85
+            if (rpc_batch.blocks)
+                printf("Cache85 interval set_skip=%u page_skip=%u recycled=%u rebuilt=%u\n",
+                       rpc_batch.reuse85-reuse85,rpc_batch.avoid85-avoid85,
+                       rpc_batch.pool85-pool85,rpc_batch.rebuilt85-rebuilt85);
+            reuse85=rpc_batch.reuse85;
+            avoid85=rpc_batch.avoid85;
+            pool85=rpc_batch.pool85;
+            rebuilt85=rpc_batch.rebuilt85;
+#endif
             if (rpc_stream_active) rpc_jit78_report(1);
             if (rpc_batch.blocks) {
                 if (rpc_stream_active || rpc_batch.native_stm!=native_stm0 ||
