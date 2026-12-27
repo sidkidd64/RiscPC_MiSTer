@@ -162,11 +162,11 @@ static unsigned hdmi_caps(const volatile uint32_t *status, unsigned old_tick)
     const char *mode82=getenv("RISCPC_TEST82");
     uint32_t id=status[3];
     int supported=mode82 && !strcmp(mode82,"1") ?
-                  (id==0x52504352u || id==0x52504348u || id==0x52504357u || id==0x52504344u) : id==SVGA_PROFILE_ID;
+                  (id==0x52504352u || id==0x52504348u || id==0x52504357u || id==0x52504344u || id==0x5250434du) : id==SVGA_PROFILE_ID;
     if (!supported || status[1] != IB_ID ||
         tick == old_tick || tick != (status[0] >> 24)) return 0;
     unsigned caps = profile & (SVGA_CAP | RGB_CAP);
-    if (caps == (SVGA_CAP | RGB_CAP)) caps |= profile & VIDC16_CAP;
+    if (caps == (SVGA_CAP | RGB_CAP)) caps |= id==0x5250434du ? VIDC16_CAP : profile & VIDC16_CAP;
     return caps;
 }
 
@@ -1649,6 +1649,7 @@ static int hdmi_run(int simulate, int chart)
         lock = hdmi_open(&port);
     }
 
+    if (!simulate && !chart && !hdmi_stop) rpc_fluid_start88();
     unsigned long long then = simulate ? 0 : hdmi_ms();
     unsigned long long prior_steps = 0, prior_ack = 0;
     port.heartbeat_ms = then;
@@ -1779,6 +1780,8 @@ static int hdmi_run(int simulate, int chart)
             probe_mark(P_LINK);
             rpc_drain(&port);
             if (hdmi_stop) break;
+            rpc_fast88=auto_stream && rpc_realtime && port.width==320 && port.bpp==8;
+            if (midi_panic88) rpc_fluid_poll88();
             if (auto_stream && rpc_realtime) {
                 unsigned hz=sd0.initialized && (sd0.control&0x20) && pcm.serial ? pcm.hz : 0;
                 unsigned next=rpc_stream_detect(&stream,(uint32_t)now,wimp_poll+wimp_idle,
@@ -1846,6 +1849,8 @@ static int hdmi_run(int simulate, int chart)
                 rpc_irq77_report(&port);
             }
             rpc_memory_interval(port.width,port.height,port.bpp);
+            if (midi_pid88>0) { rpc_fluid_poll88(); rpc_fluid_report88(); }
+            if (rpc_fast88) printf("Fast88 refills=%u\n",rpc_refill88);
             if (rpc_batch.blocks)
                 printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u quiet=%u watched=%u revoked=%u masked=%u\n",
                        rpc_batch.blocks-prior_blocks,rpc_batch.evictions-prior_evictions,
@@ -1976,6 +1981,10 @@ static int hdmi_run(int simulate, int chart)
     for (int i=0;i<2;++i) {
         munmap((void *)port.vga[i],SVGA_WORDS*4);
         if (port.rgb[i]) munmap((void *)port.rgb[i],RGB_SVGA_WORDS*4);
+    }
+    if (midi_pid88>0 || midi_g.calls) {
+        rpc_fluid_report88();
+        rpc_fluid_end88();
     }
     close(lock);
     puts(port.detached ? "Desktop detached." : "Desktop stopped. The local pattern returns automatically.");

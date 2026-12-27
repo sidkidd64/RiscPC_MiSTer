@@ -3039,9 +3039,19 @@ static __attribute__((noinline)) void rpc_swi_record(uint32_t op)
     swi_pending = 1;
 }
 
-// Follow the guest exception path only. No host services or SWI shortcuts.
+#ifdef ICEBIRD_HDMI
+#include "rpc_fluid88.h"
+int rpc_midi_gate88(uint32_t op)
+{
+    return rpc_midi_swi88(&midi_g,op,arm.reg,cpsr,rpc_midi_send88,NULL);
+}
+#endif
+// Keep all other SWIs on the complete guest exception path.
 int opSWI(uint32_t op)
 {
+#ifdef ICEBIRD_HDMI
+    if (rpc_midi_direct88(op)) return 0;
+#endif
     rpc_swi_observe(op);
     rpc_swi_record(op);
     exception(SUPERVISOR, 0x0c, 4);
@@ -3322,7 +3332,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.87 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.88 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3353,7 +3363,8 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("RiscPC v0.0.87 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("Icebird88 RX_KiB=%u Fast320=auto MIDI=OSD Write4=OSD\n",RPC_PROBE_BYTES/1024u);
+    printf("RiscPC v0.0.88 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76

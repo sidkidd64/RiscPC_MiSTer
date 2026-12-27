@@ -1,4 +1,4 @@
-name: RiscPC Icebird 87 · Write4 persistent or temporary IDE
+name: RiscPC Icebird 88 · MIDI, indexed graphics and Write4
 on:
   push:
     paths:
@@ -82,6 +82,14 @@ jobs:
           cp -R cpu86/src dist/source/firmware/
           (cd cpu86 && CPUFLAGS="$LIVE_FLAGS" sh build.sh)
           cp cpu86/icebird dist/SD/games/RiscPC/Icebird/cpu82
+          # Check both MIDI entry paths and the A32 refill stubs first.
+          (cd cpu86 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -Wall -Werror -static test_midiguest88.c -o test_midiguest88)
+          qemu-arm -cpu cortex-a9 cpu86/test_midiguest88 | tee dist/validation/test_midiguest88.log
+          for t in speed88 midivector88; do
+            (cd cpu86 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "test_$t.c" arm.o common.o -lm -o "test_$t")
+            qemu-arm -cpu cortex-a9 "cpu86/test_$t" | tee "dist/validation/test_$t.log"
+            grep -q '^PASS:' "dist/validation/test_$t.log"
+          done
           # Fail early on the new paths before the longer simulation.
           for mode in primary baseline; do
             flags="$LIVE_FLAGS"
@@ -176,6 +184,7 @@ jobs:
           grep -q '^PASS raw host verification' dist/validation/write4.log
           python3 -B firmware/test_osd82.py | tee dist/validation/osd-write4.log
           grep -q '^PASS: RPCD write4' dist/validation/osd-write4.log
+          grep -q '^PASS: RPCM MIDI' dist/validation/osd-write4.log
           ICEBIRD_CONTROL83=1 python3 -B firmware/test_osd82.py
           ICEBIRD_BASE85=1 python3 -B firmware/test_osd82.py
           ICEBIRD_ALT86=1 python3 -B firmware/test_osd82.py
@@ -497,6 +506,6 @@ jobs:
           find SD NoWatch Alt Control source validation STRONGARM-86.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.87-Write4-ARM
+          name: RiscPC-v0.0.88-MIDI-ARM
           path: dist/
           if-no-files-found: error

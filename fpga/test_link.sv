@@ -21,7 +21,7 @@ module test_link;
     wire busy = (force_stall && wr) || cycles[2:0] < 3;
     reg stop_desktop = 0;
     reg start_desktop = 0;
-    reg [12:0] profile = 0;
+    reg [13:0] profile = 0;
     wire launch_ready, launching;
     wire [2:0] launch_error;
     icebird_link dut (.*);
@@ -95,7 +95,7 @@ module test_link;
                     ack <= wdata[23:0];
                     heartbeats <= heartbeats + 1;
                 end else if (pa === 32'h34000008) begin
-                    if (heartbeats != profiles+1 || wdata[63:24] !== {32'h52504344,tick})
+                    if (heartbeats != profiles+1 || wdata[63:24] !== {32'h5250434d,tick})
                         $fatal(1,"orphan or mistimed profile %h",wdata);
                     profile_word <= wdata[31:0];
                     profiles <= profiles+1;
@@ -164,16 +164,16 @@ module test_link;
     task automatic launcher;
         integer err;
         begin
-            if (launch_ready !== 0 || profile_word[23:0] !== 24'h00c080)
+            if (launch_ready !== 0 || profile_word[23:0] !== 24'h00c000)
                 $fatal(1,"launcher armed from retained DDR");
             input_blocked = 1;
-            profile = 13'h15d1; // Persistent, ARM610, three SD slots, Profile on
+            profile = 14'h35d1; // MIDI, Persistent, ARM610, three SD slots, Profile on
             start_desktop = 1;
             repeat (3) @(negedge clk);
             start_desktop = 0;
             echo(0,0);
             echo(0,0);
-            if (!launch_ready || profile_word[23:0] !== 24'h00c080)
+            if (!launch_ready || profile_word[23:0] !== 24'h00c000)
                 $fatal(1,"missing launcher or unexpected start");
             start_desktop = 1;
             @(negedge clk);
@@ -184,7 +184,7 @@ module test_link;
             vblank = 0;
             while (!(wr && pa == 32'h34000008)) @(negedge clk);
             force_stall = 1;
-            profile = 13'h0b00; // Temporary, IceModes at boot, SA128, HD4-46, RPC-JASDOOM, Profile off
+            profile = 14'h0b00; // Temporary, IceModes at boot, SA128, HD4-46, RPC-JASDOOM, Profile off
             repeat (12) @(negedge clk);
             force_stall = 0;
             repeat (16) @(negedge clk);
@@ -207,7 +207,7 @@ module test_link;
             start_desktop = 0;
             echo(2,0);
             echo(2,0);
-            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h02ea80)
+            if (!launch_ready || launch_error !== 0 || profile_word[23:0] !== 24'h02ea00)
                 $fatal(1,"failed to retry Start");
             repeat (29) blank();
             if (!launch_ready) $fatal(1,"early launcher expiry");
@@ -380,7 +380,7 @@ module test_link;
         echo(2,0);
         echo(2,0);
         if (!launch_ready || profiles != heartbeats) $fatal(1,"launcher after Stop");
-        $display("PASS: OSD RPCD persistent/temporary, floppy, SD and JASDOOM snapshots, busy, duplicate suppression, retry, live lockout, stale echo and tick wrap");
+        $display("PASS: OSD RPCM MIDI on/off, persistent/temporary, floppy, SD and JASDOOM snapshots, busy, duplicate suppression, retry, live lockout, stale echo and tick wrap");
         $display("PASS: DDR stalls, stale startup, RGB565, indexed pixels and palette, vblank flips, ACK, race and timeout, input ring, OSD stop and overflow");
         $finish;
     end

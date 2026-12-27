@@ -21,7 +21,8 @@ extern int rpc_edges77(void);
 // including its back edge. Published bodies still pay only for used cells.
 enum { J_SETS=4096, J_WAYS=4, J_SLOTS=J_SETS*J_WAYS,
        J_BODY=320, J_MAX=24, J_WORDS=J_BODY+2*J_MAX+128, J_HEAT=8,
-       J_TRACE=0x8000, J_UNIT=64, J_PER_PAGE=4096/J_UNIT, J_PAGES=1024 };
+       J_TRACE=0x8000, J_UNIT=RPC_PROBE_BYTES/65536, J_PER_PAGE=4096/J_UNIT,
+       J_PAGES=RPC_PROBE_BYTES/4096 };
 struct j_block {
     uint32_t key;
     const uint32_t *trusted; // exact 1 KiB backing base, NULL for snapshots
@@ -71,7 +72,7 @@ _Static_assert(offsetof(struct j_table,short_form)==262144 &&
 static uint32_t j_snapshot[J_SLOTS][J_MAX];
 static struct rpc_watch j_watch[J_SLOTS];
 static uint8_t j_hand[J_SETS];
-// Two short bodies can share what used to be a 128-byte cell. Keep a
+// Full and short entries use 128-byte cells (64 for the control). Keep a
 // 16-bit index and 4 KiB publication pages. A recycled page revokes all *current*
 // owners before reuse. An old ownership record cannot evict a newer copy
 // on a different page. No page is writable during guest execution.
@@ -165,6 +166,8 @@ static inline void j_link_return(struct j_emit *e,unsigned n)
 // LR is host-only and preserved even across the checked C wrappers.
 // The assembler assertion beside BLX checks this offset on every build.
 #define J_SLOW_DELTA 68
+#define J_READ_DELTA88 96
+#define J_STORE_DELTA88 128
 #define J_TEXT_(n) #n
 #define J_TEXT(n) J_TEXT_(n)
 static inline void j_slow_return(struct j_emit *e)
@@ -956,7 +959,6 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         }
         if (pre && wb) je(e,0xe1a06007);
         j_address(e,s,byte,0,n,wb);
-        if (!s && rpc_stream_active && RN!=15) e->single_store|=1u<<n;
         if (s) {
             e->single_read|=1u<<n;
             je(e,byte ? 0xe7d98008 : 0xe7998108); // LDR[B] r8,[r9,r8{,LSL #2}]
@@ -974,8 +976,10 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         } else {
             j_load(e,12,RD);
             je(e,byte ? 0xe7c9c008 : 0xe789c108); // STR[B] r12,[r9,r8{,LSL #2}]
-            if (rpc_stream_active && RN!=15)
+            if ((rpc_stream_active || rpc_fast88) && RN!=15) {
+                e->single_store|=1u<<n;
                 e->pixels[n]=(struct j_pixel){pc|byte,RD,e->at};
+            }
             if (cond==14) {
                 if (wb) j_loaded(e,7,RN);
                 e->pending=4;
@@ -1110,7 +1114,8 @@ static int j_one(struct j_emit *e,uint32_t opcode,unsigned n,uint32_t pc,unsigne
         // A successful VRAM continuation must rejoin BEFORE writeback.
         // At entry j_commit published all ordinary registers. R15 and
         // PSR still live in j_chain, so neither may appear in the list.
-        if (rpc_stream_stm && !s && !user && !(opcode&0x8000)) {
+        if ((rpc_stream_stm || (!rpc_stream_active && rpc_fast88)) &&
+            !s && !user && !(opcode&0x8000)) {
             e->stm_store|=1u<<n;
             e->pixels[n]=(struct j_pixel){pc,opcode,e->at};
         }
@@ -1335,6 +1340,36 @@ static unsigned j_pixel_retry(struct j_emit *e,unsigned prefix,unsigned pending)
     return reject;
 }
 
+// Append only to the cold tag-miss path. A32 MOV Rn,pc captures the
+// address two words ahead (the BNE below). The shared routines return
+// with Z clear on success. A rejected operation falls through to the
+// original guard with its exact prefix. A successful read rejoins BEFORE
+// rotation, span and restore checks. A successful store rejoins AFTER the
+// memory access, but BEFORE writeback, PC retirement and subsequent ops.
+static void j_retry88(struct j_emit *e,unsigned at,unsigned n,unsigned pending)
+{
+    unsigned begin=e->at, dest;
+    if (e->read_tag&(1u<<n)) {
+        if (begin+3+pending*2>J_WORDS) return;
+        dest=at+1;
+        je(e,0xe1a0800f);                 // MOV r8,pc
+        je(e,0xe24ef000 | J_READ_DELTA88);
+    } else if ((e->single_store|e->stm_store)&(1u<<n)) {
+        if (begin+6+pending*2>J_WORDS) return;
+        struct j_pixel p=e->pixels[n];
+        unsigned source=e->stm_store&(1u<<n) ? p.source&0x7fff :
+                        0x8000|(p.source<<1)|(p.site&1u);
+        dest=p.resume;
+        j_li(e,8,source);
+        j_li(e,12,p.site&~3u);
+        je(e,0xe1a0900f);                 // MOV r9,pc
+        je(e,0xe24ef000 | J_STORE_DELTA88);
+    } else return;
+    unsigned back=dest-(e->at+2);
+    je(e,0x1a000000 | (back&0xffffff));   // BNE resume
+    for (unsigned i=begin;i<e->at;++i) e->check[i>>4]|=1u<<(i&15);
+}
+
 // Finish a native body before publishing it. MOVW encodes bit 10 for
 // a short form. Earlier conditional exits and guards keep their own
 // counts and always take precedence over this final return.
@@ -1356,6 +1391,8 @@ static void j_finish(struct j_emit *e,unsigned result)
         if (!rpc_stream_active && (e->read_tag&(1u<<prefix)))
             j_read_retry(e,at,1+e->guards-i,e->saved_row&(1u<<prefix));
 #endif
+        if (!rpc_stream_active && rpc_fast88)
+            j_retry88(e,at,prefix,1+e->guards-i);
         if (!prefix && rpc_stream_load && rpc_stream_active &&
             (e->single_read&e->read_tag&1u))
             j_stream_load_retry(e,at,1+e->guards-i);
@@ -1373,7 +1410,7 @@ static void j_finish(struct j_emit *e,unsigned result)
         // transfers and all other guards retain the generic path.
         if (prefix && (e->single_read&(1u<<prefix)))
             je(e,0xe300c880 | prefix); // MOVW r12,#2048+128+prefix
-        else if (prefix && (e->single_store&(1u<<prefix)))
+        else if (rpc_stream_active && prefix && (e->single_store&(1u<<prefix)))
             je(e,0xe304c080 | prefix); // MOVW r12,#16384+128+prefix
         else if (prefix && (e->taken_swi&(1u<<prefix)))
             je(e,0xe301c080 | prefix); // MOVW r12,#4096+128+prefix
@@ -1874,14 +1911,17 @@ follow78: ;
         for (unsigned i=0;i<n;++i) regions |= rpc_watch_bit(e.path[i]);
         rpc_watch_regions(j_watch+slot,regions);
     }
-    _Static_assert(J_UNIT==64 && J_PAGES*4096==RPC_PROBE_BYTES &&
+    _Static_assert((J_UNIT==64 || J_UNIT==128) && J_PAGES*4096==RPC_PROBE_BYTES &&
                    __atomic_always_lock_free(2,0), "sampling map");
     __atomic_store_n(&rpc_probe_base,(uintptr_t)j_pool,__ATOMIC_RELAXED);
-    for (unsigned i=0;i<full;++i)
-        __atomic_store_n(&rpc_probe_grants[j_head+i],e.check[i],__ATOMIC_RELAXED);
+    // Each probe mask describes 16 A32 words even in a 128-byte cell.
+    // Skip unused alignment padding. Only executable words are sampled.
+    unsigned scale=J_UNIT/64;
+    for (unsigned i=0;i*16<e.at;++i)
+        __atomic_store_n(&rpc_probe_grants[j_head*scale+i],e.check[i],__ATOMIC_RELAXED);
     for (unsigned k=0;k<2;k++) if (start[k])
-        for (unsigned i=0;i*J_UNIT<part[k].at*4;i++)
-            __atomic_store_n(&rpc_probe_grants[j_head+start[k]+i],part[k].check[i],__ATOMIC_RELAXED);
+        for (unsigned i=0;i*16<part[k].at;i++)
+            __atomic_store_n(&rpc_probe_grants[(j_head+start[k])*scale+i],part[k].check[i],__ATOMIC_RELAXED);
     j_table.short_form[slot]=(struct j_parts){forms[0],forms[1]};
     owners->slot[owners->used++]=(uint16_t)slot;
     block->cell=(uint16_t)j_head;
@@ -1910,7 +1950,7 @@ unavailable:
 // live across a hit. r10 carries the descriptor, r11 the number of
 // links traversed and remaining budget (8 bits each). A body can
 // consume at most 200 guest instructions, including its in-block back edges.
-// r12 returns n-256 for a link or the full side-exit code. A stream body
+// r12 returns n-256 for a link or the full side-exit code. A native body
 // may call wrappers for tracked stores or a checked plain-memory read.
 // The latter may fill a read slot and mark a page-table page. It never
 // changes guest mappings or the fetch grant. No MMIO or writes to the executing
@@ -1923,8 +1963,8 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
                offsetof(struct j_block,link)==8 && offsetof(struct j_block,cell)==10 &&
                offsetof(struct j_block,count)==12 && offsetof(struct j_block,fetch)==13 &&
                offsetof(struct j_block,other)==14 &&
-               J_UNIT==64 && J_MAX==24 && J_SETS==4096 && J_WAYS==4 &&
-               J_TRACE==0x8000 && J_PAGES<=1024 &&
+               J_UNIT*65536u==RPC_PROBE_BYTES && J_MAX==24 && J_SETS==4096 && J_WAYS==4 &&
+               J_TRACE==0x8000 && J_PAGES<=2048 &&
                offsetof(struct j_block,heat)==14,
                "A32 linked block layout");
 
@@ -1942,6 +1982,8 @@ _Static_assert(offsetof(struct j_block,trusted)==4 &&
 #undef J_TEXT
 #undef J_TEXT_
 #undef J_SLOW_DELTA
+#undef J_STORE_DELTA88
+#undef J_READ_DELTA88
 static __attribute__((noinline,cold)) struct j_block *j_replace(
         uint32_t key,uint32_t pc,unsigned h)
 {

@@ -28,6 +28,27 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "mov r12,r11,lsr #16\n"     // C-selected initial cell
         "uxth r11,r11\n"
         "b 1f\n"
+        // Compact continuations shared by low-resolution blocks. The
+        // saved return into A32 code comes from MOV r8/r9,pc, never a
+        // guest value. Preserve LR for the normal chain/slow exit, the
+        // pending VA/writeback, and all the chain's live registers.
+        "88:\n"
+        "push {r0-r3,r9,lr}\n"
+        "mov r0,r6\n"               // r1 still names the current fetch page
+        "mov r2,r12\n"              // exact guest instruction address
+        "mov r3,r8\n"               // packed source register or STM list
+        "bl rpc_store_page88\n"
+        "cmp r0,#0\n"
+        "pop {r0-r3,r9,lr}\n"
+        "bx r9\n"
+        "89:\n"
+        "push {r0-r3,r8,lr}\n"
+        "mov r0,r12\n"              // exact read tag, r12 is dead after this
+        "bl rpc_read_page88\n"
+        "mov r9,r0\n"               // same backing as a normal grant hit
+        "cmp r0,#0\n"
+        "pop {r0-r3,r8,lr}\n"
+        "bx r8\n"
         // A non-link return lands here, bypassing the hot edge.
         "6:\n"
         "cmp r12,#128\n"
@@ -68,10 +89,20 @@ static __attribute__((target("arm"),naked,noipa,used,section("rpc_links"))) uint
         "ldr r8,[sp,#56]\n"         // shared pool load after all successful checks
         "mov r12,r12,lsr #16\n"
         "1:\n"
+#ifdef RPC_POOL88
+        "add r8,r8,r12,lsl #7\n"
+#else
         "add r8,r8,r12,lsl #6\n"
+#endif
         "blx r8\n"
         ".if (. - 6b) != " J_TEXT(J_SLOW_DELTA) "\n"
         ".error \"j_chain slow return offset changed\"\n"
+        ".endif\n"
+        ".if (. - 88b) != " J_TEXT(J_STORE_DELTA88) "\n"
+        ".error \"j_chain store continuation offset changed\"\n"
+        ".endif\n"
+        ".if (. - 89b) != " J_TEXT(J_READ_DELTA88) "\n"
+        ".error \"j_chain read continuation offset changed\"\n"
         ".endif\n"
 #ifdef J_RECORD80
         // Twelfth AAPCS argument, beyond the 48-byte frame. At most

@@ -36,3 +36,51 @@ uint32_t *rpc_stream_read_page(uint32_t tag)
     ++rpc_stream_hits;
     return base;
 }
+
+// Low-resolution indexed graphics can be busy with silent or low-rate
+// DMA and never enter stream mode. Give new blocks compact recoveries
+// without switching the grant policy or evicting code on a mode change.
+// Existing blocks remain safe in every resolution. A real stream-policy
+// transition still revokes all blocks and grants in rpc_stream_mode().
+unsigned rpc_fast88,rpc_refill88;
+
+// Enter after both read ways missed. PEEK rejects devices and faults
+// before any change, including the guest fault registers. The regular
+// read walk marks translation tables and updates both PA and pointer.
+// The same permissions cover every byte of the aligned 1 KiB quarter.
+// The emitter retains the original address.
+__attribute__((noipa,used,externally_visible))
+uint32_t *rpc_read_page88(uint32_t tag)
+{
+    if (rpc_stream_active || rpc_batch.reference || (arm.event&0x40) ||
+        tag!=rpc_tag(tag)) return NULL;
+    uint32_t va=tag&~1023u,pa;
+    if (!plain_memory(physical(va,PEEK))) return NULL;
+    uint32_t *base=mapped_word(va,1,&pa);
+    if (!base || rpc_entry(va,1)->tag!=tag) return NULL;
+    ++rpc_refill88;
+    return base;
+}
+
+// A write miss never walks page tables here. Only a matching tracked
+// primary grant can reach the existing VRAM helpers. They reject RAM,
+// watched or table pages and transfers crossing a permission quarter.
+// The emitter has committed r0..r14 but not the base writeback or PC.
+__attribute__((noipa,used,externally_visible))
+unsigned rpc_store_page88(uint32_t va,const uint32_t *fetch,
+                          uint32_t site,unsigned source)
+{
+    const struct mapping *m=rpc_entry(va,2);
+    if (rpc_stream_active || rpc_batch.reference || (arm.event&0x40) ||
+        m->tag!=(rpc_tag(va)|RPC_TRACKED) || m->base==fetch) return 0;
+    if (source>=0x8000) {
+        unsigned rd=(source-0x8000)>>1;
+        if (rd>=15) return 0;
+        return rpc_pixel_write(m->base,va,arm.reg[rd],site|(source&1u));
+    }
+#ifdef RPC_STM80
+    return rpc_stm_page80(source,va,site,m->base);
+#else
+    return 0;
+#endif
+}

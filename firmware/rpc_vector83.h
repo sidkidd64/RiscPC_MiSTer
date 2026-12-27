@@ -16,6 +16,10 @@ rpc_bridge83(uint32_t opcode,unsigned cycle)
         if (!prog32 || !rpc_svc_ready(old)) return 0;
         ++rpc_batch.direct_calls;
         rpc_instruction(pc,opcode,cycle);
+        if (rpc_midi_direct88(opcode)) {
+            arm.reg[15]+=4;
+            return 1;
+        }
         rpc_swi_prepare(opcode);
         rpc_svc_swap(old);
         rpc_set_vector(old,SUPERVISOR,0x0c);

@@ -59,6 +59,7 @@ localparam CONF_STR = {
     "H0H8O[24:23],Floppy :0 (RO),Empty,IceModes,From SD;",
     "H0H8hCSC2,ADFADLIMGDSK,Select :0;",
     "H0H8hEO[25],Load IceModes,Manual,At boot;",
+    "H0H8O[27],MIDI,Off,FluidSynth;",
     "H0H8O[16],Diagnostics,Off,Profile;",
     "H0H8HF-,:4 changes lost on exit;",
     "H0H8hF-,:4 writes directly to HDF;",
@@ -74,7 +75,7 @@ localparam CONF_STR = {
     "-;",
     "O[5],Source,Auto,Test Only;",
     "O[6],USB input,On,Off;",
-    "O[7],Sound,On,Muted;",
+    "O[7],PCM sound,On,Muted;",
     "H1-,After RISC OS shutdown;",
     "H1T[8],Stop desktop;",
     "-;",
@@ -82,7 +83,7 @@ localparam CONF_STR = {
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "v,0;",
-    "V,v0.0.87 Write4"
+    "V,v0.0.88 MIDI"
 };
 
 wire clk_sys;
@@ -152,7 +153,7 @@ icebird_link link (
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
     .stop_desktop(status[8]),
     .start_desktop(status[15] && !status[5]),
-    .profile({status[26],mode_disc && status[25],status[24:23],status[22],status[19],status[16],status[21:20],status[18:17],status[10:9]}),
+    .profile({status[27],status[26],mode_disc && status[25],status[24:23],status[22],status[19],status[16],status[21:20],status[18:17],status[10:9]}),
     .launch_ready(launch_ready), .launch_error(launch_error), .launching(launching),
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
     .kbd_leds(kbd_leds), .kbd_led_use(kbd_led_use),

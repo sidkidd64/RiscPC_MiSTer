@@ -8,7 +8,7 @@ module test_svga;
     wire [10:0] ps2_key = 0;
     wire [24:0] ps2_mouse = 0;
     wire input_blocked = 0, start_desktop = 0, stop_desktop = 0;
-    wire [12:0] profile = 6'h25;
+    wire [13:0] profile = 6'h25;
     wire launch_ready, launching;
     wire [2:0] launch_error, kbd_leds, kbd_led_use;
     wire [15:0] pcm_left, pcm_right;
@@ -160,7 +160,7 @@ module test_svga;
                         $fatal(1,"heartbeat");
                     ack <= wdata[23:0];
                 end else if (pa == 32'h34000008) begin
-                    if (wdata !== {32'h52504344,blanks[7:0],24'h00c080})
+                    if (wdata !== {32'h5250434d,blanks[7:0],24'h00c000})
                         $fatal(1,"profile and capability");
                     profiles <= profiles+1;
                 end else if (pa !== 32'h34000080) $fatal(1,"unexpected write");

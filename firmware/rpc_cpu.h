@@ -90,6 +90,11 @@ extern unsigned rpc_stream_active;
 extern unsigned rpc_stream_stm;
 extern unsigned rpc_stream_load, rpc_stream_hits;
 extern uint32_t *rpc_stream_read_page(uint32_t tag);
+// A compilation preference, not part of the grant or block validity key.
+extern unsigned rpc_fast88,rpc_refill88;
+extern uint32_t *rpc_read_page88(uint32_t tag);
+extern unsigned rpc_store_page88(uint32_t va,const uint32_t *fetch,
+                                  uint32_t site,unsigned source);
 extern void rpc_stream_mode(unsigned);
 extern void rpc_reset_translations(void);
 extern unsigned rpc_stream_exits[8];
@@ -97,7 +102,14 @@ extern unsigned rpc_stream_empty[4]; // same sample, zero retired: load/store/mu
 
 // Only diagnostic metadata, never a source of addresses for execution.
 // One bit per emitted A32 word marks a dynamic data grant check.
+// Keep 16-bit cells in the fast descriptors and the 64-byte sampling
+// granularity. Double the number of W^X pages without widening pointers.
+#if defined(RPC_V86) && !defined(RPC_SMALL_POOL88)
+#define RPC_POOL88 1
+enum { RPC_PROBE_BYTES=8192*1024 };
+#else
 enum { RPC_PROBE_BYTES=4096*1024 };
+#endif
 struct rpc_probe_state {
     unsigned active, exit[3][8];
     unsigned remaining[3], chain_sum, dispatch_short, dispatch_sum, rearm_start;
@@ -116,6 +128,11 @@ extern uint16_t rpc_probe_grants[RPC_PROBE_BYTES/64];
 #define RPC_SAMPLE_RANGE(fn,key) \
     extern __typeof__(fn) fn __attribute__((used,section(#key)))
 RPC_SAMPLE_RANGE(arm_exec,rpc_scalar_pc);
+extern int rpc_midi_gate88(uint32_t op);
+static inline int rpc_midi_direct88(uint32_t op)
+{
+    return __builtin_expect((op&0x00fdffffu)==0x000404cau,0) && rpc_midi_gate88(op);
+}
 extern void rpc_swi_prepare(uint32_t op);
 RPC_SAMPLE_RANGE(rpc_swi_prepare,rpc_trap_pc);
 RPC_SAMPLE_RANGE(opSWI,rpc_trap_pc);

@@ -47,7 +47,7 @@ static __attribute__((noinline,cold,section("rpc_build"))) unsigned j_pack82(
     const unsigned words=J_UNIT/4;
     struct j_emit *dst=&part[1];
     unsigned base=(dst->at+words-1)/words;
-    // At most five more cells (320 bytes) for this block, still on
+    // At most five more cells for this block, still on
     // the same publication page. Neither existing form can be displaced.
     unsigned limit=(base+5<cells ? base+5 : cells)*words;
     unsigned total=dst->at, top=1;

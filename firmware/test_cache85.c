@@ -66,7 +66,7 @@ static void pressure85(unsigned mode)
     rpc_write32(ALIAS85+1024,0xe2900055);
     trial85(0,mode);
     rpc_reset_translations();
-    // Spread 16,384 distinct bodies over the same fixed 4 MiB RX pool.
+    // Spread 16,384 distinct bodies over the RX pool (8 MiB or 4 MiB).
     for (unsigned i=0;i<8192;++i) program85((i/16)*2048+(i%16)*60);
     for (unsigned i=0;i<8192;++i) {
         unsigned off=(i/16)*2048+(i%16)*60;

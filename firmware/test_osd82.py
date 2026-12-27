@@ -20,6 +20,7 @@ RMA = 'Control87' if BASE86 else 'NoWatch87' if CONTROL else 'Alt87' if ALT else
 PROFILE = 'ControlP87' if BASE86 else 'NoWatchP87' if CONTROL else 'AltP87' if ALT else 'Profile87'
 OLD, NEW = 0x52504350, 0x52504352
 RPCH, RPCW, RPCD = 0x52504348, 0x52504357, 0x52504344
+RPCM = 0x5250434d
 IDLE, REPLY = 0x5c000000, 17*4
 ATTACH = '--menu-attach82'
 
@@ -29,7 +30,7 @@ def build(root):
     # of guest options. The executable never opens a real hardware device.
     stub = STUB.replace('    puts("Watching");', '''
     const char *names[]={"OVERLAY82","SVGA73","MONITOR","PROFILE78","PROFILE79",
-                         "PROFILE80","TRACE_NAME","TEST82","STREAM_LOAD","STREAM_STM","FLOPPY87","MDF87",NULL};
+                         "PROFILE80","TRACE_NAME","TEST82","STREAM_LOAD","STREAM_STM","FLOPPY87","MDF87","MIDI88",NULL};
     for (unsigned i=0;names[i];i++) {
         char var[64];
         snprintf(var,sizeof var,"RISCPC_%s",names[i]);
@@ -78,17 +79,18 @@ def exercise(root):
             tick = (tick+1) & 255
             # RPCR has six live bits. RPCH uses bits 13:12 for captured
             # disk selectors instead. Make live bits disagree with Start.
-            live_choice=(~choice & (0 if version==RPCD else 1 if version==RPCW else 0x0f if version==RPCH else 0x3f))<<8
+            live_choice=(~choice & (0 if version in (RPCD,RPCM) else 1 if version==RPCW else 0x0f if version==RPCH else 0x3f))<<8
             struct.pack_into('<4I',ddr,0,tick<<24,0x52504346,
                              tick<<24 | seq<<16 | caps | live_choice | choice,version)
             done.wait(.013)
 
-    def press(cpu=0,boot=0,data=0,profile=False,floppy=0,auto=0,direct=0):
-        assert cmd[0]==RPCD or not direct
-        assert cmd[0] in (RPCW,RPCD) or not (floppy or auto)
-        assert cmd[0] in (RPCH,RPCW,RPCD) or (boot<4 and data<4)
+    def press(cpu=0,boot=0,data=0,profile=False,floppy=0,auto=0,direct=0,midi=0):
+        assert cmd[0]==RPCM or not midi
+        assert cmd[0] in (RPCD,RPCM) or not direct
+        assert cmd[0] in (RPCW,RPCD,RPCM) or not (floppy or auto)
+        assert cmd[0] in (RPCH,RPCW,RPCD,RPCM) or (boot<4 and data<4)
         choice=cpu | (boot&3)<<2 | (data&3)<<4 | int(profile)<<6
-        cmd[2:] = [(cmd[2]+1)&255, choice | (boot&4)<<10 | (data&4)<<11 | floppy<<9 | auto<<11 | direct<<8]
+        cmd[2:] = [(cmd[2]+1)&255, choice | (boot&4)<<10 | (data&4)<<11 | floppy<<9 | auto<<11 | direct<<8 | midi<<7]
         wait_for(lambda: ddr[10]==cmd[2])
 
     def no_load():
@@ -119,8 +121,8 @@ def exercise(root):
         no_load()
 
     def guest(cpu=0,boot=0,data=0,profile=False,rom='RISCOS.ROM',sd_boot=None,sd_data=None,
-              floppy=0,sd_floppy=None,auto=0,direct=0):
-        press(cpu,boot,data,profile,floppy,auto,direct)
+              floppy=0,sd_floppy=None,auto=0,direct=0,midi=0):
+        press(cpu,boot,data,profile,floppy,auto,direct,midi)
         def watching():
             try:
                 text=log.read_text()
@@ -140,6 +142,7 @@ def exercise(root):
         opts=dict(line.split('=',1) for line in text.splitlines() if line.startswith('RISCPC_'))
         assert opts['RISCPC_FLOPPY87']==('',str(media/'IceModes.adf'),str(sd_floppy))[floppy],opts
         assert opts['RISCPC_MDF87']==('1' if auto else ''),opts
+        assert opts['RISCPC_MIDI88']==('1' if midi else ''),opts
         rma=not cpu and boot<2
         assert opts['RISCPC_OVERLAY82']==('write4' if direct else 'rma' if rma else '1'),opts
         for flag in ('SVGA73','TEST82','STREAM_LOAD','STREAM_STM'):
@@ -316,6 +319,14 @@ def exercise(root):
         guest()
         shutdown()
         print('PASS: RPCD write4 preset and SD, all CPUs, MDF exclusion, temporary reset and legacy isolation')
+
+        cmd[:]=[RPCM,0xc000,253,0]
+        wait_for(lambda: struct.unpack_from('<I',ddr,12)[0]==RPCM)
+        status(0)
+        for direct,midi in [(1,1),(1,0),(0,1),(0,0)]:
+            guest(boot=4,data=5,sd_boot=boot,sd_data=data,direct=direct,midi=midi)
+            shutdown('SD87.log')
+        print('PASS: RPCM MIDI on/off independent of persistent and temporary writes, no stale enable')
 
     worker=threading.Thread(target=beat)
     worker.start()
