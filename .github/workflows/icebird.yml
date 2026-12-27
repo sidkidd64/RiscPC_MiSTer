@@ -959,7 +959,7 @@ jobs:
           ticks(10)
           verify(0x24,0,6)
           for cmd,args,reply in [(8,[],[0xc0,0]),(3,[0xdf,2],[]),
-                                 (0x13,[0,0x57,0],[]),(4,[1],[0x39]),
+                                 (0x13,[0,0x57,0],[]),(4,[0],[0x38]),(4,[1],[1]),
                                  (7,[0],[]),(8,[],[0x20,0])]:
               send(0x14,cmd)
               for v in args:
@@ -970,7 +970,14 @@ jobs:
               for v in reply:
                   verify(0x14,v)
               verify(0x10,0x80)
-          send(0x14,0xff) # diagnostic stop on unimplemented command
+          # A real controller reports an invalid command in ST0. Check
+          # the response and a successful return to idle before the marker.
+          send(0x14,0xff)
+          verify(0x10,0xd0)
+          verify(0x14,0x80)
+          verify(0x10,0x80)
+          code.extend([0xe51ff004,0x03956000])
+          word(0x156000,0xeafffffe)
           for i,v in enumerate(code):
               word(0x14dc44+4*i,v)
           open('fdc.img','wb').write(rom)
@@ -1106,7 +1113,7 @@ jobs:
           grep -q 'FDC W port=3f2 value=00 pc=0394dc44' fdc.log
           grep -q 'IRQRQB .*value=10 .*lines=1' fdc.log
           grep -q 'FDC R port=3f5 value=c0' fdc.log
-          grep -q 'STOP unsupported FDC command detail=000000ff' fdc.log
+          grep -q 'STOP instruction limit .*pc=03956000 steps=100000$' fdc.log
       - name: Replay RFC r4 in translated ROM and check guest undefined exception return
         run: |
           python3 - <<'PY'
