@@ -82,6 +82,7 @@ struct hdmi_port {
     unsigned first_page, visible_pages, direct_width, direct_bpp, direct_linear;
     unsigned svga, rgb_cap, vidc16, rgb_pixels, rgb_full;
     unsigned long long rgb_ticks, rgb_peak;
+    unsigned indexed88,delta88,ack88,changed88,scans88,rows88;
     unsigned scale_full, scale_partial, scale_skip;
     unsigned long long scale_pixels, scale_ticks, scale_peak;
     struct hdmi_motion motion;
@@ -714,7 +715,7 @@ static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, u
                              words > SVGA_WORDS ? p->rgb[bank] : p->vga[bank];
     for (unsigned i = 0; i < words; i += BLOCK) {
         if (!(i & 8191) && p->render_active) hdmi_audio_check(p);
-        if (p->direct && !(i & 255)) {
+        if ((p->direct || p->indexed88) && !(i & 255)) {
             uint8_t *dirty = &p->pending[i >> 8];
             if (!(*dirty & (1u << bank))) {
                 i += 256 - BLOCK;
@@ -965,6 +966,7 @@ static unsigned hdmi_pitch(struct hdmi_port *p,unsigned long long now)
 }
 
 #include "rpc_modes87.h"
+#include "rpc_index88.h"
 
 // Only present between interpreter batches. The audio checks below use
 // the same elapsed-time service as the interpreter, independent of tickets.
@@ -981,6 +983,10 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
                 hdmi_motion_ack84(p,tick,now);
                 hdmi_motion_ack(p,now);
             }
+            if (p->indexed88) {
+                ++p->ack88;
+                p->changed88+=p->delta88;
+            }
             p->accepted = p->sent;
             if (!p->acknowledgements++)
                 printf("FPGA ACK=%06x steps=%llu\n", p->sent,steps);
@@ -994,6 +1000,7 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
     p->heartbeat_ms = now;
 
     if (hdmi_stop || p->sent != p->accepted) return;
+    p->delta88=0;
     static uint32_t frame[RGB_SVGA_WORDS];
     unsigned long long started = p->scaled && p->width == 320 && p->height == 480 &&
                                  p->bpp == 16 ? rpc_now() : 0;
@@ -1020,6 +1027,8 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
         saved_ctrl != video_ctrl || saved_addr != cursor.addr ||
         memcmp(video_addr,dma,sizeof dma) || length > sizeof shape ||
         (length && memcmp(shape,c.shape,length))) {
+        unsigned prior_index88=p->indexed88;
+        p->indexed88=0;
         unsigned bpp, transport = VGA_MODE, scaled = 0;
         if (pitch) {
             p->direct=0;
@@ -1049,7 +1058,8 @@ static void hdmi_update(struct hdmi_port *p, unsigned long long now)
             if (!bpp) bpp=vidc_packed320(frame,c);
             if (bpp) transport = IB_MODE;
             else {
-                bpp = hdmi_scale87(p,frame,c,&transport,
+                bpp=hdmi_index88(p,frame,c,prior_index88);
+                if (!bpp) bpp = hdmi_scale87(p,frame,c,&transport,
                                    saved_ctrl==video_ctrl && !memcmp(video_addr,dma,sizeof dma));
                 scaled = bpp != 0;
             }
@@ -1850,7 +1860,11 @@ static int hdmi_run(int simulate, int chart)
             }
             rpc_memory_interval(port.width,port.height,port.bpp);
             if (midi_pid88>0) { rpc_fluid_poll88(); rpc_fluid_report88(); }
-            if (rpc_fast88) printf("Fast88 refills=%u\n",rpc_refill88);
+            if (rpc_fast88 || port.ack88)
+                printf("Fast88 refills=%u writes=%u multi=%u indexed_ack=%u changed=%u scans=%u rows=%u interval_ms=%.0f\n",
+                       rpc_refill88,rpc_batch.native_vram,rpc_batch.native_stm,
+                       port.ack88,port.changed88,port.scans88,port.rows88,ms);
+            port.ack88=port.changed88=port.scans88=port.rows88=0;
             if (rpc_batch.blocks)
                 printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u quiet=%u watched=%u revoked=%u masked=%u\n",
                        rpc_batch.blocks-prior_blocks,rpc_batch.evictions-prior_evictions,

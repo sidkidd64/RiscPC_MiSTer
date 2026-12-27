@@ -4,6 +4,14 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.88 MIDI and 320-pixel indexed modes
+
+Install the matching RiscPC.rbf and cpu82, then restart MiSTer. Win+F12 opens the OSD and bare F12 reaches RISC OS. **Writes :4** retains its v87 Write4 behaviour. **MIDI** defaults to Off and is captured independently at Start desktop. The RPCM profile implies VIDC16, freeing the previous capability flag for MIDI. Older beacons never enable the synthesizer.
+
+For the optional DOOM+ output bridge, put a trusted General MIDI SoundFont in `games/RiscPC/GeneralMidi.sf2` and select **MIDI → FluidSynth**. The two fallback filenames are `linux/soundfonts/SC-55.sf2` and `linux/soundfonts/GeneralUser.sf2`. Supply your own bank. The HPS needs a working FluidSynth CLI with ALSA. No daemon, MIDI network service or external MIDI hardware is needed. A private instance handles immediate port-zero MIDI_TxCommand messages (notes, program, CC, pitch bend and reset). Other calls still go to RISC OS. Enable music and disable CD music in the game. PCM sound controls effects. Use MiSTer master volume for both. Check RiscPC.log for Fluid88, bank load errors and ALSA errors. Sent counts accepted socket writes.
+
+SA-110 uses an 8 MiB translated code pool. New 320-pixel 8 bpp blocks can resume after checked read misses and tracked VRAM stores. The indexed publisher compares composed guest rows before scaling and tracks outstanding areas separately in the two DDR banks. Fast88 counts acknowledged updates including palette and cursor changes. These are display statistics, independent of game logic ticks. Existing SD87 and SDP87 log filenames remain compatible with the launcher.
+
 ## v0.0.87 Write4
 
 Use the matching RiscPC.rbf and cpu82, then restart MiSTer. Hold Win and press F12 before starting the desktop. **Writes :4** defaults to **Temporary** (8 MiB RAM, discarded on exit). **Persistent** writes directly to the selected Boot :4 HDF, including From SD. The setting is sampled together with the drive selections at Start desktop. Verify the setting and selected file before each launch because MiSTer can remember options. Back up the HDF first. Use RISC OS Shutdown before Stop desktop. A change does not convert an existing RAM session.

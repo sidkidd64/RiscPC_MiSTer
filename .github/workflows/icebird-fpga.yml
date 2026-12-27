@@ -85,7 +85,7 @@ jobs:
           # Check both MIDI entry paths and the A32 refill stubs first.
           (cd cpu86 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -Wall -Werror -static test_midiguest88.c -o test_midiguest88)
           qemu-arm -cpu cortex-a9 cpu86/test_midiguest88 | tee dist/validation/test_midiguest88.log
-          for t in speed88 midivector88; do
+          for t in speed88 midivector88 index88; do
             (cd cpu86 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "test_$t.c" arm.o common.o -lm -o "test_$t")
             qemu-arm -cpu cortex-a9 "cpu86/test_$t" | tee "dist/validation/test_$t.log"
             grep -q '^PASS:' "dist/validation/test_$t.log"
@@ -177,6 +177,9 @@ jobs:
           sha256sum build/frame.vidc > dist/validation/fixture.sha256
       - name: Test launch, logs, locked disk copy and original profiles
         run: |
+          gcc -std=gnu11 -O2 -Wall -Wextra -Werror firmware/test_fluid88.c -o check_fluid88
+          timeout 15 ./check_fluid88 | tee dist/validation/test_fluid88.log
+          grep -q '^PASS: Fluid88' dist/validation/test_fluid88.log
           sh -n firmware/Scripts/RiscPC_82.sh
           python3 -B firmware/test_start82.py
           gcc -std=gnu11 -O2 -Wall -Wextra -Werror firmware/test_write4.c -o check_write4
