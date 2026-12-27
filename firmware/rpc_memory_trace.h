@@ -115,8 +115,30 @@ static __attribute__((noinline)) void rpc_memory_event(unsigned number)
                    number==0x2a ? "resize":"wimp",0);
 }
 
+// Direct guest requests only. X bit already removed by rpc_swi_observe.
+// Never inspect arguments, music bytes, notes, or guest string pointers.
+// Nothing here reports whether a guest module accepted a request.
+struct rpc_sound_calls {
+    unsigned enabled, midi, tx, cd_play, linear, volume, voices;
+};
+static struct rpc_sound_calls rpc_sound_calls;
+
+static inline void rpc_sound_swi(unsigned n)
+{
+    if (n-0x404c0u<0x40) { // Acorn MIDI SWI chunk
+        ++rpc_sound_calls.midi;
+        if (n-0x404c9u<=0x15) ++rpc_sound_calls.tx;
+    } else if (n==0x4124b || n==0x4124c) ++rpc_sound_calls.cd_play;
+    else if (n==0x40145) ++rpc_sound_calls.linear;
+    else if (n==0x40180) ++rpc_sound_calls.volume;
+    else if (n==0x40186 || n==0x40189) ++rpc_sound_calls.voices;
+}
+
 static inline void rpc_memory_swi(unsigned number)
 {
+    if (rpc_sound_calls.enabled && rpc_realtime && wimp_init &&
+        __builtin_expect(number-0x40140u <= 0x4124cu-0x40140u,0))
+        rpc_sound_swi(number);
     if (!rpc_trace70) return;
     if (number==0x2a && arm.reg[0]==1 && arm.reg[1]==135168)
         rpc_rma_request71();

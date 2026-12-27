@@ -28,6 +28,75 @@ static uint32_t emit87(uint32_t v)
     return out;
 }
 
+static void precision87(void)
+{
+    struct rpc_audio *a=&stream87;
+    begin87("JasDoom87");
+    // All 48,000 phases, including halfway ties and very quiet samples.
+    // The independent oracle uses 64-bit arithmetic on the exact ratio.
+    const int edges[][2]={{0,1},{1,0},{111,-52},{-192,192},{-1,2},{52,52}};
+    for (unsigned i=0; i<sizeof edges/sizeof *edges; ++i) {
+        int x=edges[i][0], y=edges[i][1];
+        for (int p=0; p<PCM_RATE; ++p) {
+            uint32_t first=pair87(x,-x), last=pair87(y,-y);
+            uint32_t coarse=rpc_blend(first,last,p);
+            uint16_t delta=rpc_jas_correction(first,last,p,coarse);
+            long long ref=48LL*(x*(PCM_RATE-p)+y*p);
+            int expected=(int)((llabs(ref)+PCM_RATE/2)/PCM_RATE);
+            if (ref<0) expected=-expected;
+            uint32_t got=rpc_audio_adjust(a,coarse,delta);
+            assert(got==pair87(expected,-expected));
+            ++a->written;
+        }
+    }
+    assert(a->jas.corrected && !a->jas.limited && a->jas.out_peak==9216);
+    assert(!rpc_jas_correction(pair87(193,0),0,1,0));
+    assert(!rpc_jas_correction(0,pair87(0,-32768),1,0));
+    begin87("JasDoomP87");
+    // A sub-unit positive sample must survive even with zero integer FIFO.
+    a->queued=a->nonzero=1; a->jas.correction[0]=24u<<8;
+    rpc_audio_service(a,2000);
+    assert(samples87[0]==pair87(24,0) && a->audible==1 && !a->nonzero);
+    assert(a->jas.frames==1 && a->jas.out_peak==24);
+    // Transition with queued precision data: never apply gain outside 320.
+    a->queued=a->nonzero=1; a->fifo[1]=pair87(5,-9);
+    a->jas.correction[1]=24u<<8;
+    display.raw[0x94]+=280;
+    rpc_audio_service(a,4000);
+    assert(samples87[48]==pair87(5,-9) && !a->nonzero);
+    display.raw[0x94]-=280;
+    assert(emit87(pair87(31000,-30000))==pair87(31000,-30000));
+    assert(rpc_audio_adjust(a,pair87(-1,0),24)==pair87(-1,0));
+
+    begin87("JasDoom87");
+    a->previous=pair87(-2,1); a->remaining=4;
+    a->bank[0]=pair87(6,0); a->bank[1]=pair87(6,-1);
+    a->bank[2]=0; a->bank[3]=pair87(1,1);
+    rpc_jas_bank(a);
+    assert(a->jas.raw_frames==3 && a->jas.raw_peak==6);
+    assert(a->jas.raw_steps==6 && a->jas.raw_seam==8);
+    assert(a->jas.raw_levels[254>>5] & (1u<<(254&31)));
+    assert(a->jas.raw_levels[256>>5] & 1);
+    // Direct and X forms. Never use real music data or guest pointers.
+    rpc_swi_observe(0xef0404c0); rpc_swi_observe(0xef0604c9);
+    rpc_swi_observe(0xef0404de); rpc_swi_observe(0xef0604df);
+    rpc_swi_observe(0xef04124b); rpc_swi_observe(0xef06124c);
+    rpc_swi_observe(0xef040145); rpc_swi_observe(0xef060180);
+    rpc_swi_observe(0xef040186); rpc_swi_observe(0xef060189);
+    rpc_swi_observe(0xef0404bf); rpc_swi_observe(0xef040500);
+    assert(rpc_sound_calls.midi==4 && rpc_sound_calls.tx==2 && rpc_sound_calls.cd_play==2);
+    assert(rpc_sound_calls.linear==1 && rpc_sound_calls.volume==1 && rpc_sound_calls.voices==2);
+    rpc_audio_stats(a);
+    assert(!a->jas.raw_frames && !a->jas.raw_peak && !a->jas.raw_levels[8]);
+    assert(!rpc_sound_calls.midi && !rpc_sound_calls.tx && rpc_sound_calls.enabled);
+    rpc_realtime=0; rpc_swi_observe(0xef0404c0); rpc_realtime=1;
+    assert(!rpc_sound_calls.midi);
+    begin87("SD87");
+    rpc_swi_observe(0xef0404c0);
+    assert(!rpc_sound_calls.midi && !a->jas.enabled);
+    puts("PASS: JasPrecision87 288000 phase pairs, fractional FIFO, mode, limiter, raw meter and SWI counts");
+}
+
 int main(void)
 {
     struct rpc_audio *a = &stream87;
@@ -42,6 +111,7 @@ int main(void)
     display.raw[0x94] = 233;
     display.raw[0xe0] = 0xe000146a;
     rpc_realtime = wimp_init = 1;
+    precision87();
     const char *names[] = { NULL, "", "RMA87", "SD87", "SDP87", "JasDoom87x", "JasDoom86" };
     for (unsigned i=0; i<sizeof names/sizeof *names; ++i) {
         begin87(names[i]);

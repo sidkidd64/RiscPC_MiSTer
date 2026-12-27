@@ -1,4 +1,4 @@
-name: RiscPC Icebird 87 · Win+F12 and JasDoom audio
+name: RiscPC Icebird 87 · JasDoom PCM precision and audio call counters
 on:
   push:
     paths:
@@ -268,6 +268,9 @@ jobs:
           done
           test "$failed" = 0
           grep -q '^PASS: JasAudio87 ' test_jasaudio87.log
+          grep -q '^PASS: JasPrecision87 ' test_jasaudio87.log
+          grep -qx 'JasSource87 active=3 peak=6 levels255=3 step=6 seam=8 corrected=0' test_jasaudio87.log
+          grep -qx 'JasCalls87 midi=4 midi_tx=2 cd_play=2 linear=1 volume=1 voices=2' test_jasaudio87.log
           grep -Eq '^PASS: .*digest=[0-9a-fA-F]{8}$' test_trace80.log
           qemu-arm -cpu cortex-a9 ./test_fdc87 ../dist/SD/games/RiscPC/IceModes.adf > test_disk87.log
           grep -q '^PASS: 320x200 C256' test_modes87.log
@@ -490,6 +493,6 @@ jobs:
           find SD NoWatch Alt Control source validation STRONGARM-86.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.87-WinF12-ARM
+          name: RiscPC-v0.0.87-Audio2-ARM
           path: dist/
           if-no-files-found: error
