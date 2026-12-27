@@ -53,13 +53,15 @@ localparam CONF_STR = {
     "H0H8O[10:9],CPU,StrongARM 128M,ARM610 128M,ARM710 128M,StrongARM 256M;",
     "H0H8O[19:17],Boot :4,HD4-46,HD4-Plus,HD4,Editors,From SD;",
     "H0H8hASC0,HDF,Select :4;",
+    "H0H8O[26],Writes :4,Temporary,Persistent;",
     "H0H8O[22:20],Data :5 (RO),Off,Demos,Pouet,HD5,RPC-JASDOOM,From SD;",
     "H0H8hBSC1,HDF,Select :5;",
     "H0H8O[24:23],Floppy :0 (RO),Empty,IceModes,From SD;",
     "H0H8hCSC2,ADFADLIMGDSK,Select :0;",
     "H0H8hEO[25],Load IceModes,Manual,At boot;",
     "H0H8O[16],Diagnostics,Off,Profile;",
-    "H0H8-,:4 changes lost on exit;",
+    "H0H8HF-,:4 changes lost on exit;",
+    "H0H8hF-,:4 writes directly to HDF;",
     "h3-,Check ROM in games/RiscPC;",
     "h4-,Check :4 boot image;",
     "h5-,Check :5 data image;",
@@ -80,7 +82,7 @@ localparam CONF_STR = {
     "O[4],Aspect ratio,4:3,Full Screen;",
     "-;",
     "v,0;",
-    "V,v0.0.87"
+    "V,v0.0.87 Write4"
 };
 
 wire clk_sys;
@@ -90,9 +92,9 @@ wire launch_ready, launching;
 wire [2:0] launch_error;
 // hN shows a row when mask bit N is set, HN hides it. Profiles are
 // cold-boot choices. No model or image can be changed in a live session.
-wire mode_disc = status[24:23] == 2'd1 && status[19:17] <= 3'd1 && status[10:9] == 2'd0;
+wire mode_disc = !status[26] && status[24:23] == 2'd1 && status[19:17] <= 3'd1 && status[10:9] == 2'd0;
 wire [15:0] menu_mask = {
-    1'b0, mode_disc, launch_error == 5, status[24:23] == 2'd2, // E, D, C
+    status[26], mode_disc, launch_error == 5, status[24:23] == 2'd2, // F, E, D, C
     status[22:20] == 3'd5, status[19:17] == 3'd4,        // B, A
     status[5], launching && !live,                         // 9, 8
     !live && !launch_ready && !launching,                       // 7
@@ -150,7 +152,7 @@ icebird_link link (
     .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
     .stop_desktop(status[8]),
     .start_desktop(status[15] && !status[5]),
-    .profile({mode_disc && status[25],status[24:23],status[22],status[19],status[16],status[21:20],status[18:17],status[10:9]}),
+    .profile({status[26],mode_disc && status[25],status[24:23],status[22],status[19],status[16],status[21:20],status[18:17],status[10:9]}),
     .launch_ready(launch_ready), .launch_error(launch_error), .launching(launching),
     .input_blocked(osd_pipe[1] | status[5] | status[6]),
     .kbd_leds(kbd_leds), .kbd_led_use(kbd_led_use),

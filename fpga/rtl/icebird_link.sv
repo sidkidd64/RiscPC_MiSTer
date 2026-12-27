@@ -7,7 +7,7 @@ module icebird_link (
     input  wire [24:0] ps2_mouse,
     input  wire input_blocked, stop_desktop,
     input  wire start_desktop,
-    input  wire [11:0] profile,
+    input  wire [12:0] profile,
     output wire launch_ready,
     output wire [2:0] launch_error,
     output reg  launching,
@@ -158,7 +158,7 @@ module icebird_link (
     // Require two distinct, recent echoes. A retained DDR word must never
     // arm Start, even when the 8-bit tick wraps back to its old value.
     reg [7:0] launch_seq, last_echo;
-    reg [11:0] captured;
+    reg [12:0] captured;
     reg echo_seen, armed, start_held;
     wire [7:0] echo_age = tick - control[23:16];
     wire valid_echo = !live && control[31:24] == 8'h5c &&
@@ -450,14 +450,14 @@ module icebird_link (
                 end
                 WRITE_HEAD: if (!busy) state <= IDLE;
                 BEACON: if (!busy) begin
-                    // Pair RPCW with the committed heartbeat, including if
+                    // Pair RPCD with the committed heartbeat, including if
                     // vblank occurred again during a stalled STATUS write.
                     // Bit 15 advertises 0x53, bit 14 advertises 0x54/0x55.
-                    // RPCW prevents older helpers from silently truncating the
-                    // new floppy bits. Bits 13:9 and 6:0 are one snapshot.
-                    // The live bit is informational, never launch inputs.
-                    wdata <= {32'h52504357,wdata[31:24],launch_seq,
-                              2'b11,captured[8:7],captured[11:9],profile[0],1'b1,captured[6:0]};
+                    // RPCD bit 8 is the captured :4 write mode. With RPCW
+                    // it was a live CPU bit and must never authorize writes.
+                    // All bits 13:8 and 6:0 come from this same Start edge.
+                    wdata <= {32'h52504344,wdata[31:24],launch_seq,
+                              2'b11,captured[8:7],captured[11:9],captured[12],1'b1,captured[6:0]};
                     state <= WRITE_PROFILE;
                 end
                 WRITE_PROFILE: if (!busy) state <= IDLE;

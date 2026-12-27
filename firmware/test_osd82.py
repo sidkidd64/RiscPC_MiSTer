@@ -19,7 +19,7 @@ BASE86 = os.getenv('ICEBIRD_BASE85') == '1'
 RMA = 'Control87' if BASE86 else 'NoWatch87' if CONTROL else 'Alt87' if ALT else 'RMA87'
 PROFILE = 'ControlP87' if BASE86 else 'NoWatchP87' if CONTROL else 'AltP87' if ALT else 'Profile87'
 OLD, NEW = 0x52504350, 0x52504352
-RPCH, RPCW = 0x52504348, 0x52504357
+RPCH, RPCW, RPCD = 0x52504348, 0x52504357, 0x52504344
 IDLE, REPLY = 0x5c000000, 17*4
 ATTACH = '--menu-attach82'
 
@@ -78,16 +78,17 @@ def exercise(root):
             tick = (tick+1) & 255
             # RPCR has six live bits. RPCH uses bits 13:12 for captured
             # disk selectors instead. Make live bits disagree with Start.
-            live_choice=(~choice & (1 if version==RPCW else 0x0f if version==RPCH else 0x3f))<<8
+            live_choice=(~choice & (0 if version==RPCD else 1 if version==RPCW else 0x0f if version==RPCH else 0x3f))<<8
             struct.pack_into('<4I',ddr,0,tick<<24,0x52504346,
                              tick<<24 | seq<<16 | caps | live_choice | choice,version)
             done.wait(.013)
 
-    def press(cpu=0,boot=0,data=0,profile=False,floppy=0,auto=0):
-        assert cmd[0]==RPCW or not (floppy or auto)
-        assert cmd[0] in (RPCH,RPCW) or (boot<4 and data<4)
+    def press(cpu=0,boot=0,data=0,profile=False,floppy=0,auto=0,direct=0):
+        assert cmd[0]==RPCD or not direct
+        assert cmd[0] in (RPCW,RPCD) or not (floppy or auto)
+        assert cmd[0] in (RPCH,RPCW,RPCD) or (boot<4 and data<4)
         choice=cpu | (boot&3)<<2 | (data&3)<<4 | int(profile)<<6
-        cmd[2:] = [(cmd[2]+1)&255, choice | (boot&4)<<10 | (data&4)<<11 | floppy<<9 | auto<<11]
+        cmd[2:] = [(cmd[2]+1)&255, choice | (boot&4)<<10 | (data&4)<<11 | floppy<<9 | auto<<11 | direct<<8]
         wait_for(lambda: ddr[10]==cmd[2])
 
     def no_load():
@@ -118,8 +119,8 @@ def exercise(root):
         no_load()
 
     def guest(cpu=0,boot=0,data=0,profile=False,rom='RISCOS.ROM',sd_boot=None,sd_data=None,
-              floppy=0,sd_floppy=None,auto=0):
-        press(cpu,boot,data,profile,floppy,auto)
+              floppy=0,sd_floppy=None,auto=0,direct=0):
+        press(cpu,boot,data,profile,floppy,auto,direct)
         def watching():
             try:
                 text=log.read_text()
@@ -140,7 +141,7 @@ def exercise(root):
         assert opts['RISCPC_FLOPPY87']==('',str(media/'IceModes.adf'),str(sd_floppy))[floppy],opts
         assert opts['RISCPC_MDF87']==('1' if auto else ''),opts
         rma=not cpu and boot<2
-        assert opts['RISCPC_OVERLAY82']==('rma' if rma else '1'),opts
+        assert opts['RISCPC_OVERLAY82']==('write4' if direct else 'rma' if rma else '1'),opts
         for flag in ('SVGA73','TEST82','STREAM_LOAD','STREAM_STM'):
             assert opts['RISCPC_'+flag]=='1',opts
         assert opts['RISCPC_MONITOR']==('1' if rma else ''),opts
@@ -288,6 +289,33 @@ def exercise(root):
         disc.unlink()
         reject(5,floppy=2)
         print('PASS: RPCW floppy presets, mode boot, stale path, geometry, reset and three SD files')
+
+        # In RPCW bit 8 was a live CPU flag, deliberately high in the
+        # previous SA110 runs. Only RPCD may use it for an explicit write.
+        cmd[:]=[RPCD,0xc080,253,0]
+        wait_for(lambda: struct.unpack_from('<I',ddr,12)[0]==RPCD)
+        status(0)
+        reject(5,floppy=1,auto=1,direct=1)
+        s1.write_bytes(slot(boot))
+        reject(3,boot=4,data=5,direct=1)
+        s1.write_bytes(slot(data))
+        guest(boot=4,data=5,sd_boot=boot,sd_data=data,direct=1)
+        shutdown('SD87.log')
+        guest(floppy=1,data=4,direct=1)
+        shutdown('JasDoom87.log')
+        guest(boot=1,direct=1,profile=True)
+        shutdown()
+        guest(cpu=1,boot=2,direct=1)
+        shutdown()
+        guest(cpu=2,boot=3,rom='RISCOS700.ROM',direct=1)
+        shutdown()
+        guest(cpu=3,rom='RISCOS256.ROM',direct=1)
+        shutdown()
+        guest(floppy=1,auto=1)
+        shutdown()
+        guest()
+        shutdown()
+        print('PASS: RPCD write4 preset and SD, all CPUs, MDF exclusion, temporary reset and legacy isolation')
 
     worker=threading.Thread(target=beat)
     worker.start()

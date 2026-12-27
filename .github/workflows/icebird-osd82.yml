@@ -1,4 +1,4 @@
-name: Icebird 87 · Win+F12 on Cyclone V
+name: Icebird 87 · Write4 on Cyclone V
 on:
   push:
     paths:
@@ -109,14 +109,14 @@ jobs:
           mv ../checks SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.87-WinF12-Quartus
+          name: RiscPC-v0.0.87-Write4-Quartus
           path: core/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.87-WinF12-reports
+          name: RiscPC-v0.0.87-Write4-reports
           path: |
             compile.log
             build/output_files/*.summary

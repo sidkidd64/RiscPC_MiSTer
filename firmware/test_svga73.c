@@ -160,6 +160,9 @@ static void check_profile(void)
     status73[3]=0x52504357;  // RPCW, same framebuffer transport as RPCH
     assert(hdmi_caps(status73,255)==0xc080);
     assert(!hdmi_caps(status73,0));
+    status73[3]=0x52504344;  // RPCD uses the same framebuffer and caps
+    assert(hdmi_caps(status73,255)==0xc080);
+    assert(!hdmi_caps(status73,0));
     status73[0]=1u<<24;
     assert(!hdmi_caps(status73,255));
     status73[0]=0;

@@ -5,7 +5,7 @@
 #include <sys/mman.h>
 
 enum { RPC_OSD_ID = 0x52504350, RPC_OSD_R = 0x52504352, RPC_OSD_H = 0x52504348, RPC_OSD_IDLE = 0x5c000000 };
-enum { RPC_OSD_W = 0x52504357 };
+enum { RPC_OSD_W = 0x52504357, RPC_OSD_D = 0x52504344 };
 enum { OSD_OK, OSD_ROM, OSD_BOOT, OSD_DATA, OSD_FAILURE, OSD_FLOPPY };
 
 struct rpc_osd_profile {
@@ -22,7 +22,7 @@ static int rpc_osd_file(const char *path, int rom)
 // MiSTer Main stores each SC selection as a 1024-byte selPath including
 // the first NUL. The tail may still contain bytes of an older selection.
 // The single-threaded supervisor resolves all choices once at Start.
-// Only the child opens the selected HDFs for IDE access, always read-only.
+// Only the child opens the selected HDFs for IDE access. :5 stays read-only.
 #define RPC_SD_ROOT "/media/fat/"
 static char *rpc_osd_slot86(unsigned slot, int logfd)
 {
@@ -138,6 +138,8 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     unsigned drive=((choice>>2)&3)|((choice>>5)&4), model=choice&3;
     unsigned data=((choice>>4)&3)|((choice>>6)&4);
     unsigned floppy=(choice>>9)&3, load=(choice>>11)&1;
+    unsigned direct=(choice>>12)&1;
+    if (choice>>13) return OSD_FAILURE;
     if (drive>4) return OSD_BOOT;
     if (data>5) return OSD_DATA;
     char *boot=drive==4 ? rpc_osd_slot86(0,logfd) : boot82[drive];
@@ -147,7 +149,7 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     if (data>=4 && !extra) return OSD_DATA;
     int profile=(choice&64)!=0;
     int main=model==0 && drive<2;
-    if (floppy==3 || (load && (floppy!=1 || !main))) return OSD_FLOPPY;
+    if (floppy==3 || (load && (floppy!=1 || !main || direct))) return OSD_FLOPPY;
     char *disc=floppy==1 ? RPC_MENU_DIR "IceModes.adf" :
                floppy==2 ? rpc_osd_slot86(2,logfd) : NULL;
     if (floppy) {
@@ -163,6 +165,16 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     // Do not probe a different boot disc even temporarily in the Plus case.
     int rc=rpc_osd_resolve((choice&0x33)|(previous[drive]<<2),p,logfd,boot,extra);
     if (rc) return rc;
+    if (direct) {
+        struct stat target,other;
+        if (access(p->boot,W_OK) || lstat(p->boot,&target) ||
+            lstat(p->rom,&other) || (target.st_dev==other.st_dev && target.st_ino==other.st_ino) ||
+            (disc && (lstat(disc,&other) ||
+                      (target.st_dev==other.st_dev && target.st_ino==other.st_ino)))) {
+            dprintf(logfd,"Write4: :4 not writable or same file as ROM/floppy. No fallback.\n");
+            return OSD_BOOT;
+        }
+    }
     // Keep the 82 mailbox and loader ABI. Distinct filenames prevent a
     // control or a diagnostic run from overwriting the regular sample.
 #ifdef RPC_BASE85
@@ -201,12 +213,12 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
         if (profile ? setenv(meters[i],"1",1) : unsetenv(meters[i])) return OSD_FAILURE;
     if ((disc ? setenv("RISCPC_FLOPPY87",disc,1) : unsetenv("RISCPC_FLOPPY87")) ||
         (load ? setenv("RISCPC_MDF87","1",1) : unsetenv("RISCPC_MDF87")) ||
-        setenv("RISCPC_OVERLAY82",main?"rma":"1",1) ||
+        setenv("RISCPC_OVERLAY82",direct?"write4":main?"rma":"1",1) ||
         setenv("RISCPC_TRACE_NAME",name,1) ||
         (main ? setenv("RISCPC_MONITOR","1",1) : unsetenv("RISCPC_MONITOR")))
         return OSD_FAILURE;
-    dprintf(logfd,"Icebird 87 profile=%s :4 temporary RAM, :5 read-only, :0=%s MDF=%u\n",
-            name,disc ? disc : "empty",load);
+    dprintf(logfd,"Icebird 87 profile=%s :4 %s, :5 read-only, :0=%s MDF=%u\n",
+            name,direct ? "persistent HDF" : "temporary RAM",disc ? disc : "empty",load);
     return OSD_OK;
 }
 
@@ -274,7 +286,7 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
         // The two adjacent beacons are separate writes. A new frame may
         // intervene between these reads. Retry instead of using a torn pair.
         uint32_t id=s[3];
-        int supported=rpc_session82 ? (id==RPC_OSD_R || id==RPC_OSD_H || id==RPC_OSD_W) : id==RPC_OSD_ID;
+        int supported=rpc_session82 ? (id==RPC_OSD_R || id==RPC_OSD_H || id==RPC_OSD_W || id==RPC_OSD_D) : id==RPC_OSD_ID;
         if (s[1]!=IB_ID || !supported || (rpc_session82 && (word&0xc080u)!=0xc080u) ||
             (s[0]>>24)!=beat || s[2]!=word || s[3]!=id) {
             if (event) break;
@@ -307,8 +319,10 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
             }
             // RPCW adds the floppy and mode selections in 11:9.
             unsigned choice=word&0x7f;
-            if (id==RPC_OSD_H || id==RPC_OSD_W) choice|=(word>>5)&0x180;
-            if (id==RPC_OSD_W) choice|=word&0xe00;
+            if (id==RPC_OSD_H || id==RPC_OSD_W || id==RPC_OSD_D) choice|=(word>>5)&0x180;
+            if (id==RPC_OSD_W || id==RPC_OSD_D) choice|=word&0xe00;
+            // Earlier protocols put a LIVE CPU selection in bit 8.
+            if (id==RPC_OSD_D) choice|=(word&0x100u)<<4;
             feedback=rpc_osd_launch(ctl,lock,logfd,choice);
             if (feedback<0) { rc=1; break; }
             dprintf(logfd,"OSD result=%d\n",feedback);

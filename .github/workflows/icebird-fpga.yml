@@ -1,4 +1,4 @@
-name: RiscPC Icebird 87 · JasDoom PCM precision and audio call counters
+name: RiscPC Icebird 87 · Write4 persistent or temporary IDE
 on:
   push:
     paths:
@@ -171,7 +171,11 @@ jobs:
         run: |
           sh -n firmware/Scripts/RiscPC_82.sh
           python3 -B firmware/test_start82.py
-          python3 -B firmware/test_osd82.py
+          gcc -std=gnu11 -O2 -Wall -Wextra -Werror firmware/test_write4.c -o check_write4
+          ./check_write4 > dist/validation/write4.log 2>&1 || { tail -60 dist/validation/write4.log; exit 1; }
+          grep -q '^PASS raw host verification' dist/validation/write4.log
+          python3 -B firmware/test_osd82.py | tee dist/validation/osd-write4.log
+          grep -q '^PASS: RPCD write4' dist/validation/osd-write4.log
           ICEBIRD_CONTROL83=1 python3 -B firmware/test_osd82.py
           ICEBIRD_BASE85=1 python3 -B firmware/test_osd82.py
           ICEBIRD_ALT86=1 python3 -B firmware/test_osd82.py
@@ -493,6 +497,6 @@ jobs:
           find SD NoWatch Alt Control source validation STRONGARM-86.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.87-Audio2-ARM
+          name: RiscPC-v0.0.87-Write4-ARM
           path: dist/
           if-no-files-found: error

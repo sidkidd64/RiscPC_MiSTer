@@ -208,6 +208,22 @@ static int rpc_ide_open(const char *boot, const char *demos)
 {
     static int registered;
     const char *overlay=getenv("RISCPC_OVERLAY82");
+    // Only the explicit Start snapshot requests write-through. Use a new
+    // value, not just an absent overlay: older IDE code rejects this token.
+    // The automatic boot patches are exclusively for RAM-backed sessions.
+    const char *test=getenv("RISCPC_TEST82");
+    if (test && !strcmp(test,"1") && !overlay) {
+        fputs("IDE: OSD session missing :4 write policy\n",stderr);
+        return -1;
+    }
+    int direct=overlay && !strcmp(overlay,"write4");
+    if (direct) {
+        if (!boot || !test || strcmp(test,"1") || getenv("RISCPC_MDF87") || ide_trial_test) {
+            fputs("IDE: invalid persistent :4 session\n",stderr);
+            return -1;
+        }
+        overlay=NULL;
+    }
     // An explicit overlay request must never degrade to a writable disk.
     if (overlay && (!boot || (strcmp(overlay,"1") && strcmp(overlay,"vga") &&
                               strcmp(overlay,"rma")))) {
@@ -224,7 +240,7 @@ static int rpc_ide_open(const char *boot, const char *demos)
     }
     memset(&rpc_ide, 0, sizeof rpc_ide);
     const char *paths[2] = {boot,demos};
-    if (boot && (overlay || ide_trial_mode())) {
+    if (boot && !direct && (overlay || ide_trial_mode())) {
         ide_shadow=calloc(2*IDE_TEMP_MAX,sizeof *ide_shadow);
         if (!ide_shadow) { perror("Temporary disc"); return -1; }
     }
@@ -252,6 +268,7 @@ failed:
         fprintf(stderr, "IDE :%u %s: %s\n", i+4, paths[i], strerror(errno));
         goto cleanup;
     }
+    if (direct) puts("Write4 persistent :4 direct, sync on IDE command and close, no boot patches");
     if (overlay && strcmp(overlay,"1") &&
         ide_seed82(&rpc_ide.dev[0],!strcmp(overlay,"rma"))) {
         fputs("IDE: cannot prepare temporary UniBoot 0.26 RMA/display sectors\n",stderr);

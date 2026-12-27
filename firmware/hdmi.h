@@ -162,7 +162,7 @@ static unsigned hdmi_caps(const volatile uint32_t *status, unsigned old_tick)
     const char *mode82=getenv("RISCPC_TEST82");
     uint32_t id=status[3];
     int supported=mode82 && !strcmp(mode82,"1") ?
-                  (id==0x52504352u || id==0x52504348u || id==0x52504357u) : id==SVGA_PROFILE_ID;
+                  (id==0x52504352u || id==0x52504348u || id==0x52504357u || id==0x52504344u) : id==SVGA_PROFILE_ID;
     if (!supported || status[1] != IB_ID ||
         tick == old_tick || tick != (status[0] >> 24)) return 0;
     unsigned caps = profile & (SVGA_CAP | RGB_CAP);

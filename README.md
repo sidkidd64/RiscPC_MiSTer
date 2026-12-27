@@ -4,6 +4,12 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.87 Write4
+
+Use the matching RiscPC.rbf and cpu82, then restart MiSTer. Hold Win and press F12 before starting the desktop. **Writes :4** defaults to **Temporary** (8 MiB RAM, discarded on exit). **Persistent** writes directly to the selected Boot :4 HDF, including From SD. The setting is sampled together with the drive selections at Start desktop. Verify the setting and selected file before each launch because MiSTer can remember options. Back up the HDF first. Use RISC OS Shutdown before Stop desktop. A change does not convert an existing RAM session.
+
+Data :5 and floppy :0 stay read-only. Persistent starts the boot image as supplied, without temporary UniBoot RMA or display edits. Load IceModes manually from :0. The boot resolution may differ. If a changed UniBoot file no longer matches the temporary presets, select the same HDF via Boot :4 → From SD for an unpatched temporary session. Earlier RBFs using RPCR, RPCH or RPCW are temporary only with this helper.
+
 ## v0.0.87 – Win+F12 and JasDoom audio
 
 Install the matching `_Computer/RiscPC.rbf` and `games/RiscPC/Icebird/cpu82` together and restart MiSTer. The new title card shows **WIN+F12**. Hold either Windows key and press F12 to open the menu. F1 through F12 now reach RISC OS with the menu closed. This build retains the JasDoom audio test at 320 × 200 with 256 colours. Older release instructions below describe their original shortcuts.
