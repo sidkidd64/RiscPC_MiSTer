@@ -139,6 +139,8 @@ def exercise(root):
         for flag in ('PROFILE78','PROFILE79','PROFILE80'):
             assert opts['RISCPC_'+flag]==('1' if profile else ''),opts
         expected=PROFILE if profile else 'OSD85' if not rma else 'Games85' if boot else RMA
+        if data==3:
+            expected='ArcadeP85' if profile else 'Arcade85'
         assert opts['RISCPC_TRACE_NAME']==expected,opts
 
     def shutdown(snapshot=None):
@@ -213,6 +215,12 @@ def exercise(root):
         normal=(live/(RMA+'.log')).read_bytes()
         guest(profile=True)
         shutdown((PROFILE+'.log'))
+        profile_saved=(live/(PROFILE+'.log')).read_bytes()
+        guest(data=3)
+        shutdown('Arcade85.log')
+        guest(data=3,profile=True)
+        shutdown('ArcadeP85.log')
+        assert (live/(PROFILE+'.log')).read_bytes()==profile_saved
         guest(boot=1,data=2)
         shutdown('Games85.log')
         assert (live/(RMA+'.log')).read_bytes()==normal

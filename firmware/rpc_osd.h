@@ -89,6 +89,9 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
     const char *name=profile ? "Profile85" :
                      !main ? "OSD85" : drive==1 ? "Games85" : "RMA85";
 #endif
+    // HD5 is the optional arcade disc. A game after the desktop
+    // benchmark must not replace the only copy of RMA or Profile.
+    if (((choice>>4)&3)==3) name=profile ? "ArcadeP85" : "Arcade85";
     static const char *const switches[]={
         "RISCPC_SVGA73","RISCPC_STREAM_LOAD","RISCPC_STREAM_STM",
         "RISCPC_RESERVE","RISCPC_REWATCH","RISCPC_RMA_TRACE","RISCPC_TEST82",NULL

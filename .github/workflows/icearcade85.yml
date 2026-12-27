@@ -31,9 +31,17 @@ jobs:
       - name: Set up BBC BASIC, ARM and X11
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends brandy xvfb xauth gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+          sudo apt-get install -y --no-install-recommends brandy xvfb xauth xdotool imagemagick gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
       - name: Test scripted games in source and tokenized form
         run: SDL_AUDIODRIVER=dummy xvfb-run -a python3 -B tools/IceArcade85/smoke85.py
+      - name: Exercise the unchanged !RunImage with keyboard events
+        run: xvfb-run -a python3 -B tools/IceArcade85/keys85.py images/HD5.hdf screens
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: IceArcade85-Brandy
+          path: screens/*.png
+          retention-days: 7
       - name: Check dual IDE on the ARM build and verify disc hashes
         if: always()
         run: |

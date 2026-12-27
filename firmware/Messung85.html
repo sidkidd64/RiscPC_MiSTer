@@ -50,7 +50,7 @@ details details{margin:8px 0}
 <header><div>
 <b>ICEBIRD / RiscPC MiSTer · v0.0.85</b>
 <h1>Desktop und ZERO G im Vergleich</h1>
-<p>Das Ziel sind 25 MIPS im ruhenden Desktop unter RMA85. Für den Vergleich mit der 84er zählt nur HD4-46.</p>
+<p>Das Ziel sind 25 MIPS auf dem ruhenden Desktop unter RMA85. Für den Vergleich mit der 84er zählt nur HD4-46.</p>
 <div class="refs" aria-label="Messwerte der 84er mit HD4-46">
 <div>RMA84 · 7 Fenster<strong>20,485 MIPS</strong>4,243 Änderungen/s</div>
 <div>Profile84 · 1 Fenster<strong>19,664 MIPS</strong>3,917 Änderungen/s</div>
@@ -62,7 +62,7 @@ details details{margin:8px 0}
 <button id="choose">Logs auswählen</button>
 <button id="clear" hidden>Alle entfernen</button>
 <p>Oder Logdateien hierher ziehen. Die Auswertung läuft vollständig offline im Browser.</p>
-<small>Spiele und HD4-Plus erscheinen getrennt, auch wenn die Datei Profile85.log heißt.</small>
+<small>HD5 und HD4-Plus erscheinen getrennt von den Desktopmessungen, auch wenn die Datei Profile85.log heißt.</small>
 </div>
 <div role="status" id="feedback"></div>
 <div id="runs"></div>
@@ -89,17 +89,19 @@ function parse(text,name){
  const ver=versions[0][1], profile=text.match(/^Affinity77 .*?\bprofile=(\S+)/m)?.[1]||'unbekannt';
  const meter=text.match(/^Meter79 enabled=([01])\b/m)?.[1];
  const kind=profile.endsWith(ver)?profile.slice(0,-ver.length):'';
- // Only the boot drive is authoritative. A second disc or the log name
- // can contain the other image's name even in an ordinary Profile run.
- const disks=[...text.matchAll(/^IDE :4 [^\r\n]*?(\S+\.hdf)[ \t]*\r?$/gim)].map(m=>m[1].split(/[\\/]/).pop());
+ // Nur das Startlaufwerk zählt. Logname und zweite Platte können abweichen.
+ const lines=text.split(/\r?\n/);
+ const disks=lines.filter(line=>line.startsWith('IDE :4 ')&&/\.hdf\s*$/i.test(line))
+   .map(line=>line.trim().split(/[\\/]/).pop().replace(/^IDE :4 /,''));
  const disk=disks.length===1?disks[0]:disks.length?'Startimage mehrdeutig':'Startimage unbekannt';
- const standard=/^HD4-46\.hdf$/i.test(disk),games=kind==='Games'||/^HD4-Plus.*\.hdf$/i.test(disk);
+ const standard=/^HD4-46\.hdf$/i.test(disk),games=['Games','Arcade','ArcadeP'].includes(kind)||/^HD4-Plus.*\.hdf$/i.test(disk);
+ const additional=lines.some(line=>line.startsWith('IDE :5 ')&&/\.hdf\s*$/i.test(line));
  const regular=['RMA','Control','NoWatch'].includes(kind)&&meter==='0';
  const measured=['Profile','ControlP','NoWatchP'].includes(kind)&&meter==='1';
  const group=games?'Games':standard&&(regular||measured)?kind:'Sonstige';
  const all={Desktop:[],Motion75:[],Motion84:[],Live:[],Tail84:[],Carry84:[],Exit81:[],Meter79:[],Watch83:[],Sound75:[],Cache85:[],Carry85:[],Dispatch85:[],JIT85:[]};
  const intervals=[];
- for(const line of text.split(/\r?\n/)){
+ for(const line of lines){
    const tag=line.split(' ',1)[0];
    if(!Object.prototype.hasOwnProperty.call(all,tag)||tag==='Desktop'&&!line.startsWith('Desktop window '))continue;
    const obj=Object.fromEntries(Array.from(line.matchAll(/\b(\w+)=(\S+)/g),m=>[m[1],m[2]]));
@@ -122,7 +124,8 @@ function parse(text,name){
  if(diag.length&&diag.length!==mov.length)problems.push('Motion84 deckt nur einen Teil der Messung ab.');
  const machine=/^SA-110 \/ 128 MiB RAM \/ 2 MiB VRAM \/ HDMI\s*$/.test(versions[0][2]);
  if(!machine&&!games)problems.push('Die Rechnerkonfiguration weicht von der Referenz ab.');
- const compare=ver==='85'&&standard&&complete&&machine&&!games&&(regular||measured);
+ if(additional&&!games)problems.push('Für den Referenzlauf die Datenplatte abwählen.');
+ const compare=ver==='85'&&!additional&&standard&&complete&&machine&&!games&&(regular||measured);
  const baseline=compare?(measured?'Profile':'RMA'):'';
  const compareMotion=!!baseline&&sound&&ms>0&&mov.every(m=>num(m.ms)&&num(m.changed)&&num(m.repeat));
  return {name,profile,ver,group,disk,baseline,compareMotion,all,intervals,screens,win,mov,diag,ms,changes,hz,ack,mips,gaps,pause:peak(mov,'peak_ms')/1000,problems};
@@ -150,7 +153,7 @@ function jit85(d,r){
  const cache=scoped('Cache85');
  if(intervals.length)cache.unshift(['Intervalle ('+intervals.length+')',intervals]);
  if(cache.length){
-   table(d,'Code-Cache · Cache85',['Abschnitt','Set übersprungen','Seiten übersprungen','Blöcke verdrängt','Erneut übersetzt ≥'],
+   table(d,'Code-Cache · Cache85',['Abschnitt','Einträge übersprungen','Seiten übersprungen','Blöcke verdrängt','Erneut übersetzt (min.)'],
      cache.map(([label,a])=>[label,...['set_skip','page_skip','recycled','rebuilt'].map(k=>fmt(sum(a,k)))]));
    add(d,'p','set_skip zählt übersprungene Einträge im Set, page_skip übersprungene Speicherseiten. recycled zählt verdrängte Blöcke bei der Wiederverwendung einer Seite. rebuilt ist eine Untergrenze für erneut übersetzte Schlüssel.','note');
    if(intervals.length)add(d,'p','Die Intervallsumme umfasst alle protokollierten Cache85-Intervalle. Profilabschnitte können dieselben Ereignisse enthalten.','note');

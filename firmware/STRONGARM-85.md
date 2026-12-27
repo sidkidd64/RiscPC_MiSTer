@@ -21,7 +21,7 @@ Für die Messung dieselbe englische RISC OS 3.70 ROM und dieselbe HD4-46 wie bis
 | Off | 3 Minuten | ZERO G komplett | RMA85.log |
 | Profile | 2 Minuten | ZERO G komplett | Profile85.log |
 
-Nach der Rückkehr zum Desktop je zehn Sekunden warten, dann RISC OS herunterfahren und F12 → Stop desktop wählen. Die Dateien in `games/RiscPC/Icebird/` vor dem nächsten gleichartigen Lauf sichern. Anschließend Diagnostics auf Off stellen. HD4-Plus schreibt Games85.log, andere Konfigurationen können OSD85.log erzeugen. Das neue Spiele-HDF separat testen und RMA85.log vorher kopieren.
+Nach der Rückkehr zum Desktop je zehn Sekunden warten, dann RISC OS herunterfahren und F12 → Stop desktop wählen. Die Dateien in `games/RiscPC/Icebird/` vor dem nächsten gleichartigen Lauf sichern. Anschließend Diagnostics auf Off stellen. HD4-Plus schreibt Games85.log, andere Konfigurationen können OSD85.log erzeugen. Bei Data HD5 gibt es separate Dateien Arcade85.log und ArcadeP85.log. Damit bleiben RMA85.log und Profile85.log nach dem Spieleabend erhalten.
 
 Für die 25 MIPS zählt der gewichtete Mittelwert der vollständigen ruhigen 30-s-Fenster mit `polls=0` und `input=0` im RMA-Lauf. Die Referenz der 84er beträgt 20,485 MIPS aus sieben Fenstern. ZERO G zeigte 654 Änderungen in 154,121 s ab Tonbeginn, 5,966 s längste Pause und null PCM-Lücken. Motion84 erfasst zusätzlich Adresswechsel zwischen Bestätigungen. Daraus lässt sich die Zahl der wirklich gerenderten Bilder nicht bestimmen. Bei knappen Ergebnissen beide Versionen abwechselnd wiederholen.
 

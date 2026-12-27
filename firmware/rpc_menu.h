@@ -177,6 +177,8 @@ static void rpc_guest_affinity77(int bench)
                         !strcmp(trace,"RMA85") ? "RMA85" :
                         !strcmp(trace,"Profile85") ? "Profile85" :
                         !strcmp(trace,"Games85") ? "Games85" :
+                        !strcmp(trace,"Arcade85") ? "Arcade85" :
+                        !strcmp(trace,"ArcadeP85") ? "ArcadeP85" :
                         !strcmp(trace,"OSD85") ? "OSD85" :
                         !strcmp(trace,"NoWatch85") ? "NoWatch85" :
                         !strcmp(trace,"NoWatchP85") ? "NoWatchP85" :
@@ -335,6 +337,8 @@ static void rpc_menu_snapshot(int logfd, const char *data)
             !strcmp(test,"RMA85") ? RPC_MENU_DIR "Icebird/RMA85.log" :
             !strcmp(test,"Profile85") ? RPC_MENU_DIR "Icebird/Profile85.log" :
             !strcmp(test,"Games85") ? RPC_MENU_DIR "Icebird/Games85.log" :
+            !strcmp(test,"Arcade85") ? RPC_MENU_DIR "Icebird/Arcade85.log" :
+            !strcmp(test,"ArcadeP85") ? RPC_MENU_DIR "Icebird/ArcadeP85.log" :
             !strcmp(test,"OSD85") ? RPC_MENU_DIR "Icebird/OSD85.log" :
             !strcmp(test,"NoWatch85") ? RPC_MENU_DIR "Icebird/NoWatch85.log" :
             !strcmp(test,"NoWatchP85") ? RPC_MENU_DIR "Icebird/NoWatchP85.log" :
