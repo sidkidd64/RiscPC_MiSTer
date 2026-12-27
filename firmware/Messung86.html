@@ -115,7 +115,7 @@ article>details>summary{font-size:15px}
 <button id="clear" hidden>Alle entfernen</button>
 <p>Oder Logdateien hierher ziehen. Die Auswertung bleibt auf diesem Rechner.</p>
 <small>Für den direkten Zeitvergleich zusätzlich einen gleichartigen Lauf laden, etwa RMA84 und RMA86.</small>
-<small>HD5 und HD4-Plus erscheinen getrennt von den Desktopmessungen, auch wenn die Datei Profile86.log heißt.</small>
+<small>HD5, HD4-Plus, RPC-JASDOOM und frei gewählte SD-Images haben eine eigene Auswertung abseits der Desktopmessungen.</small>
 </div>
 <div role="status" id="feedback"></div>
 <div id="runs"></div>
@@ -152,7 +152,7 @@ function parse(text,name){
  const disks=lines.filter(line=>line.startsWith('IDE :4 ')&&/\.hdf\s*$/i.test(line))
    .map(line=>line.trim().split(/[\\/]/).pop().replace(/^IDE :4 /,''));
  const disk=disks.length===1?disks[0]:disks.length?'Startimage mehrdeutig':'Startimage unbekannt';
- const standard=/^HD4-46\.hdf$/i.test(disk),games=['Games','Arcade','ArcadeP'].includes(kind)||/^HD4-Plus.*\.hdf$/i.test(disk);
+ const standard=/^HD4-46\.hdf$/i.test(disk),games=['Games','Arcade','ArcadeP','JasDoom','JasDoomP','SD','SDP'].includes(kind)||/^HD4-Plus.*\.hdf$/i.test(disk);
  const additional=lines.some(line=>line.startsWith('IDE :5 ')&&/\.hdf\s*$/i.test(line));
  const regular=['RMA','Control','NoWatch','Alt'].includes(kind)&&meter==='0';
  const measured=['Profile','ControlP','NoWatchP','AltP'].includes(kind)&&meter==='1';

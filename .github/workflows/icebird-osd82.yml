@@ -1,4 +1,4 @@
-name: Icebird 82 · OSD and Cyclone V
+name: Icebird 86 HD · HDF selection and Cyclone V
 on:
   push:
     paths:
@@ -107,14 +107,14 @@ jobs:
           mv ../checks SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.82-Quartus
+          name: RiscPC-v0.0.86-HD-Quartus
           path: core/
           if-no-files-found: error
       - name: Keep Quartus diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.82-reports
+          name: RiscPC-v0.0.86-HD-reports
           path: |
             compile.log
             build/output_files/*.summary

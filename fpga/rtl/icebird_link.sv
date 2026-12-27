@@ -7,7 +7,7 @@ module icebird_link (
     input  wire [24:0] ps2_mouse,
     input  wire input_blocked, stop_desktop,
     input  wire start_desktop,
-    input  wire [6:0] profile,
+    input  wire [8:0] profile,
     output wire launch_ready,
     output wire [2:0] launch_error,
     output reg  launching,
@@ -158,7 +158,7 @@ module icebird_link (
     // Require two distinct, recent echoes. A retained DDR word must never
     // arm Start, even when the 8-bit tick wraps back to its old value.
     reg [7:0] launch_seq, last_echo;
-    reg [6:0] captured;
+    reg [8:0] captured;
     reg echo_seen, armed, start_held;
     wire [7:0] echo_age = tick - control[23:16];
     wire valid_echo = !live && control[31:24] == 8'h5c &&
@@ -450,13 +450,14 @@ module icebird_link (
                 end
                 WRITE_HEAD: if (!busy) state <= IDLE;
                 BEACON: if (!busy) begin
-                    // Pair RPCR with the committed heartbeat, including if
+                    // Pair RPCH with the committed heartbeat, including if
                     // vblank occurred again during a stalled STATUS write.
                     // Bit 15 advertises 0x53, bit 14 advertises 0x54/0x55.
-                    // RPCR disambiguates the new boot order from RPCP.
-                    // Bit 7 advertises 0x56. Capture bit 6 (Profile) only at Start.
-                    wdata <= {32'h52504352,wdata[31:24],launch_seq,
-                              2'b11,profile[5:0],1'b1,captured};
+                    // RPCH prevents older helpers from silently truncating the
+                    // two new selector bits. Bits 13:12 and 6:0 are one snapshot.
+                    // The four live bits are informational, never launch inputs.
+                    wdata <= {32'h52504348,wdata[31:24],launch_seq,
+                              2'b11,captured[8:7],profile[3:0],1'b1,captured[6:0]};
                     state <= WRITE_PROFILE;
                 end
                 WRITE_PROFILE: if (!busy) state <= IDLE;

@@ -4,6 +4,12 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.86 HD - MiSTer HDF browser for both drives
+
+[Installation and disk selection in German](firmware/HDF-86.md)
+
+Update both `_Computer/RiscPC.rbf` and `games/RiscPC/Icebird/cpu82`. Keep the RiscPC_82 startup script. `From SD` opens independent MiSTer SC0 and SC1 image slots. The HPS resolves the persisted selections on Start. The optional fixed entry maps to `games/RiscPC/RPC-JASDOOM.HDF`. The 8 MiB temporary overlay on :4 and the read-only policy on :5 remain in effect. The new RPCH beacon latches both three-bit drive options, the CPU and diagnostics together. The helper also accepts the prior RPCR core. Earlier CPU-only releases are documented below.
+
 ## v0.0.86 - StrongARM dispatch, shared native prefixes and VIDC16 updates
 
 [MiSTer test instructions (German)](firmware/STRONGARM-86.md) · [Offline measurement tool](firmware/Messung86.html)

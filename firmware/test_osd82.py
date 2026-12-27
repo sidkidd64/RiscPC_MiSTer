@@ -19,6 +19,7 @@ BASE86 = os.getenv('ICEBIRD_BASE85') == '1'
 RMA = 'Control86' if BASE86 else 'NoWatch86' if CONTROL else 'Alt86' if ALT else 'RMA86'
 PROFILE = 'ControlP86' if BASE86 else 'NoWatchP86' if CONTROL else 'AltP86' if ALT else 'Profile86'
 OLD, NEW = 0x52504350, 0x52504352
+RPCH = 0x52504348
 IDLE, REPLY = 0x5c000000, 17*4
 ATTACH = '--menu-attach82'
 
@@ -75,15 +76,17 @@ def exercise(root):
         while not done.is_set():
             version, caps, seq, choice = cmd[:]
             tick = (tick+1) & 255
-            # Upper selection bits represent the live controls. Deliberately
-            # make them disagree with the immutable Start snapshot below.
-            live_choice=(~choice & 0x3f)<<8
+            # RPCR has six live bits. RPCH uses bits 13:12 for captured
+            # disk selectors instead. Make live bits disagree with Start.
+            live_choice=(~choice & (0x0f if version==RPCH else 0x3f))<<8
             struct.pack_into('<4I',ddr,0,tick<<24,0x52504346,
                              tick<<24 | seq<<16 | caps | live_choice | choice,version)
             done.wait(.013)
 
     def press(cpu=0,boot=0,data=0,profile=False):
-        cmd[2:] = [(cmd[2]+1)&255, cpu | boot<<2 | data<<4 | int(profile)<<6]
+        assert cmd[0]==RPCH or (boot<4 and data<4)
+        choice=cpu | (boot&3)<<2 | (data&3)<<4 | int(profile)<<6
+        cmd[2:] = [(cmd[2]+1)&255, choice | (boot&4)<<10 | (data&4)<<11]
         wait_for(lambda: ddr[10]==cmd[2])
 
     def no_load():
@@ -113,7 +116,7 @@ def exercise(root):
             raise AssertionError((cmd,hex(expected),hex(reply()),log.read_text()[-500:]))
         no_load()
 
-    def guest(cpu=0,boot=0,data=0,profile=False,rom='RISCOS.ROM'):
+    def guest(cpu=0,boot=0,data=0,profile=False,rom='RISCOS.ROM',sd_boot=None,sd_data=None):
         press(cpu,boot,data,profile)
         def watching():
             try:
@@ -123,8 +126,8 @@ def exercise(root):
             return 'Watching' in text and 'HPS exit=' not in text
         wait_for(watching)
         text=log.read_text()
-        disk=('HD4-46.hdf','Bench81/HD4-Plus.hdf','HD4.hdf','Editors.hdf')[boot]
-        extra=('', 'Demos.hdf','Pouet.hdf','HD5.hdf')[data]
+        disk=('HD4-46.hdf','Bench81/HD4-Plus.hdf','HD4.hdf','Editors.hdf',sd_boot)[boot]
+        extra=('', 'Demos.hdf','Pouet.hdf','HD5.hdf','RPC-JASDOOM.HDF',sd_data)[data]
         args='[--hd4]['+str(media/disk)+']'
         if data:
             args+='[--hd5]['+str(media/extra)+']'
@@ -140,7 +143,11 @@ def exercise(root):
         for flag in ('PROFILE78','PROFILE79','PROFILE80'):
             assert opts['RISCPC_'+flag]==('1' if profile else ''),opts
         expected=PROFILE if profile else 'OSD86' if not rma else 'Games86' if boot else RMA
-        if data==3:
+        if data==4:
+            expected='JasDoomP86' if profile else 'JasDoom86'
+        elif boot==4 or data==5:
+            expected='SDP86' if profile else 'SD86'
+        elif data==3:
             expected='ArcadeP86' if profile else 'Arcade86'
         assert opts['RISCPC_TRACE_NAME']==expected,opts
 
@@ -151,6 +158,83 @@ def exercise(root):
         assert 'Disk flushed' in log.read_text()
         if snapshot:
             assert (live/snapshot).read_bytes()==log.read_bytes(),snapshot
+
+    def hdf_slots():
+        fat=root/'media/fat'
+        config=fat/'config'
+        config.mkdir()
+        s0,s1=config/'RiscPC.s0',config/'RiscPC.s1'
+        boot=fat/'Other images'/'Büro 1.hDf'
+        data=media/'Discs'/'Games & demos.HDF'
+        jas=media/'RPC-JASDOOM.HDF'
+        for path in (boot,data):
+            path.parent.mkdir()
+            path.write_bytes(bytes(4096))
+
+        def slot(path):
+            # Main saves the entire 1024-byte selPath. A shorter choice
+            # can leave bytes from the previous selection after the NUL.
+            raw=os.fsencode(path)+b'\0'
+            assert len(raw)<=1024
+            return raw.ljust(1024,b'x')
+
+        def reject(code,**choice):
+            before=log.read_bytes()
+            press(**choice)
+            status(code)
+            assert log.read_bytes()==before,choice
+
+        # A preset must never fall back to HD5, even if it is available.
+        reject(3,data=4)
+        jas.write_bytes(bytes(4096))
+        guest(data=4)
+        shutdown('JasDoom86.log')
+        reject(2,boot=4)
+        reject(3,data=5)
+        for bad in (5,6,7):
+            reject(2,boot=bad)
+        for bad in (6,7):
+            reject(3,data=bad)
+
+        s0.write_bytes(slot(boot.relative_to(fat)))
+        s1.write_bytes(slot(data))
+        guest(boot=4,data=5,sd_boot=boot,sd_data=data)
+        shutdown('SD86.log')
+        guest(boot=4,data=4,sd_boot=boot,profile=True)
+        shutdown('JasDoomP86.log')
+        guest(boot=4,data=3,sd_boot=boot)
+        shutdown('SD86.log')
+        s1.write_bytes(slot(data.relative_to(fat)))
+        guest(data=5,sd_data=data,profile=True)
+        shutdown('SDP86.log')
+        # Menu.log is the live supervisor transcript. Preserve every guest snapshot.
+        saved={p:p.read_bytes() for p in live.glob('*86.log')}
+
+        # Re-read each slot at Start. Clearing a slot or deleting its
+        # selected file must not re-use the last successfully opened path.
+        s0.write_bytes(slot(''))
+        reject(2,boot=4,data=5)
+        s0.write_bytes(slot(boot))
+        data.unlink()
+        reject(3,boot=4,data=5)
+        data.write_bytes(bytes(4096))
+        wrong=data.with_suffix('.zip')
+        wrong.touch()
+        outside=root/'outside.hdf'
+        outside.touch()
+        alias=fat/'alias.hdf'
+        alias.symlink_to(data)
+        (fat/'link').symlink_to(data.parent,target_is_directory=True)
+        for bad in (b'',b'X'*1024,slot(data)[:-1],slot(data)+b'X',slot(''),
+                    slot(wrong),slot(outside),slot('Other images/../games/RiscPC/Discs/'+data.name),
+                    slot(alias),slot('link/'+data.name),slot(boot)):
+            s1.write_bytes(bad)
+            reject(3,boot=4,data=5)
+        s1.write_bytes(slot(media/'HD4-46.hdf'))
+        reject(3,data=5)
+        for path,content in saved.items():
+            assert path.read_bytes()==content,path.name
+        print('PASS: RPCH preset, independent HDF slots, path checks, ejection and duplicate rejection')
 
     worker=threading.Thread(target=beat)
     worker.start()
@@ -290,6 +374,20 @@ def exercise(root):
         assert menu_unlocked(tmp)
         no_load()
         print('PASS: background watch, duplicate enable, stop without relaunch, next entry and disable')
+
+        cmd[:]=[RPCH,0xc080,254,0]
+        wait_for(lambda: struct.unpack_from('<I',ddr,12)[0]==RPCH)
+        p=attach()
+        status(0)
+        saved={path:path.read_bytes() for path in live.glob('*86.log')}
+        hdf_slots()
+        for path,content in saved.items():
+            assert path.read_bytes()==content,path.name
+        core.write_text('MENU')
+        p.wait(timeout=2)
+        assert menu_unlocked(tmp)
+        no_load()
+        print('PASS: RPCH selections preserve previous desktop, profile, arcade and games logs')
     finally:
         core.write_text('MENU')
         done.set()

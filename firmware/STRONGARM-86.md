@@ -1,6 +1,8 @@
 # ICEBIRD v0.0.86 für den MiSTer
 
-## Installation
+Für das Update mit freier Plattenwahl gelten die [Installationsschritte der 86 HD](HDF-86.md). Die folgende Anleitung beschreibt die ursprüngliche CPU-Fassung.
+
+## Installation der CPU-Fassung
 
 Die 86er verwendet das FPGA, das OSD und das Skript der 82er weiter. Das Startbild zeigt weiterhin V0.0.82. Zum Wechsel von der 84er oder 85er genügt eine Datei.
 

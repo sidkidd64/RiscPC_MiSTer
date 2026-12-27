@@ -153,6 +153,9 @@ static void check_profile(void)
     status73[2]=0xc0ff;
     status73[3]=0x52504352;
     assert(hdmi_caps(status73,255)==0xc080);
+    status73[3]=0x52504348;
+    status73[2]=0xffff;
+    assert(hdmi_caps(status73,255)==0xc080);
     assert(!hdmi_caps(status73,0));
     assert(!unsetenv("RISCPC_TEST82"));
     assert(!hdmi_caps(status73,255));

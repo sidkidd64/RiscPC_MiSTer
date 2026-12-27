@@ -179,6 +179,10 @@ static void rpc_guest_affinity77(int bench)
                         !strcmp(trace,"Games86") ? "Games86" :
                         !strcmp(trace,"Arcade86") ? "Arcade86" :
                         !strcmp(trace,"ArcadeP86") ? "ArcadeP86" :
+                        !strcmp(trace,"JasDoom86") ? "JasDoom86" :
+                        !strcmp(trace,"JasDoomP86") ? "JasDoomP86" :
+                        !strcmp(trace,"SD86") ? "SD86" :
+                        !strcmp(trace,"SDP86") ? "SDP86" :
                         !strcmp(trace,"OSD86") ? "OSD86" :
                         !strcmp(trace,"NoWatch86") ? "NoWatch86" :
                         !strcmp(trace,"NoWatchP86") ? "NoWatchP86" :
@@ -351,6 +355,10 @@ static void rpc_menu_snapshot(int logfd, const char *data)
             !strcmp(test,"Games86") ? RPC_MENU_DIR "Icebird/Games86.log" :
             !strcmp(test,"Arcade86") ? RPC_MENU_DIR "Icebird/Arcade86.log" :
             !strcmp(test,"ArcadeP86") ? RPC_MENU_DIR "Icebird/ArcadeP86.log" :
+            !strcmp(test,"JasDoom86") ? RPC_MENU_DIR "Icebird/JasDoom86.log" :
+            !strcmp(test,"JasDoomP86") ? RPC_MENU_DIR "Icebird/JasDoomP86.log" :
+            !strcmp(test,"SD86") ? RPC_MENU_DIR "Icebird/SD86.log" :
+            !strcmp(test,"SDP86") ? RPC_MENU_DIR "Icebird/SDP86.log" :
             !strcmp(test,"OSD86") ? RPC_MENU_DIR "Icebird/OSD86.log" :
             !strcmp(test,"NoWatch86") ? RPC_MENU_DIR "Icebird/NoWatch86.log" :
             !strcmp(test,"NoWatchP86") ? RPC_MENU_DIR "Icebird/NoWatchP86.log" :

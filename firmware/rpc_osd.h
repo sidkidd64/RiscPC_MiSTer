@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <sys/mman.h>
 
-enum { RPC_OSD_ID = 0x52504350, RPC_OSD_IDLE = 0x5c000000 };
+enum { RPC_OSD_ID = 0x52504350, RPC_OSD_R = 0x52504352, RPC_OSD_H = 0x52504348, RPC_OSD_IDLE = 0x5c000000 };
 enum { OSD_OK, OSD_ROM, OSD_BOOT, OSD_DATA, OSD_FAILURE };
 
 struct rpc_osd_profile {
@@ -18,9 +18,57 @@ static int rpc_osd_file(const char *path, int rom)
            && access(path,R_OK)==0;
 }
 
-// Fixed names only. Explicit disc choices must never fall back to a
+// MiSTer Main stores each SC selection as a 1024-byte selPath including
+// the first NUL. The tail may still contain bytes of an older selection.
+// The single-threaded supervisor resolves both choices once at Start.
+// Only the child opens the selected HDFs for IDE access, always read-only.
+#define RPC_SD_ROOT "/media/fat/"
+static char *rpc_osd_slot86(unsigned slot, int logfd)
+{
+    static char chosen[2][sizeof RPC_SD_ROOT + 1024];
+    char raw[1024];
+    const char *config=slot ? RPC_SD_ROOT "config/RiscPC.s1" : RPC_SD_ROOT "config/RiscPC.s0";
+    struct stat st;
+    int fd=open(config,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if (fd<0) goto invalid;
+    int ok=!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size==sizeof raw &&
+           pread(fd,raw,sizeof raw,0)==sizeof raw;
+    close(fd);
+    if (!ok || !memchr(raw,0,sizeof raw)) goto invalid;
+    const char *rel=raw;
+    if (!strncmp(rel,RPC_SD_ROOT,sizeof RPC_SD_ROOT-1)) rel+=sizeof RPC_SD_ROOT-1;
+    size_t len=strlen(rel);
+    if (len<=4 || strcasecmp(rel+len-4,".hdf")) goto invalid;
+    for (size_t i=0;i<len;i++)
+        if ((unsigned char)rel[i]<32 || rel[i]=='\\' || rel[i]==127) goto invalid;
+    char *full=chosen[slot];
+    memcpy(full,RPC_SD_ROOT,sizeof RPC_SD_ROOT-1);
+    char *component=full+sizeof RPC_SD_ROOT-1;
+    memcpy(component,rel,len+1);
+    // Refuse absolute paths outside the SD root, empty elements, traversal,
+    // symbolic links and paths inside archives. Never invoke a shell.
+    for (;;) {
+        char *slash=strchr(component,'/');
+        if (slash) *slash=0;
+        if (!*component || !strcmp(component,".") || !strcmp(component,"..") ||
+            lstat(full,&st)) goto invalid;
+        if (!slash) {
+            if (!S_ISREG(st.st_mode)) goto invalid;
+            return full;
+        }
+        if (!S_ISDIR(st.st_mode)) goto invalid;
+        *slash='/';
+        component=slash+1;
+    }
+invalid:
+    dprintf(logfd,"OSD :%u requires a selected HDF on SD (%s)\n",4+slot,config);
+    return NULL;
+}
+#undef RPC_SD_ROOT
+
+// Explicit disc choices must never fall back to a
 // different, writable volume. The guest still validates ROM and geometry.
-static int rpc_osd_resolve(unsigned choice, struct rpc_osd_profile *p, int logfd, char *boot)
+static int rpc_osd_resolve(unsigned choice, struct rpc_osd_profile *p, int logfd, char *boot, char *extra)
 {
     static char *const cpus[] = {"SA110","ARM610","ARM710","SA110"};
     static char *const roms[] = {
@@ -37,7 +85,7 @@ static int rpc_osd_resolve(unsigned choice, struct rpc_osd_profile *p, int logfd
     unsigned model=choice&3, drive=(choice>>2)&3;
     struct stat st;
     *p=(struct rpc_osd_profile){cpus[model], model==3 ? "256" : "128",
-                               roms[model],boots[drive],data[choice>>4]};
+                               roms[model],boots[drive],extra ? extra : data[choice>>4]};
     if ((model==1 || model==2) && lstat(p->rom,&st) && errno==ENOENT) p->rom=roms[0];
     if (boot) p->boot=boot;
     else if (!drive) p->boot=(lstat(boots[2],&st) && errno==ENOENT) ? boots[1] : boots[2];
@@ -53,16 +101,24 @@ static int rpc_osd_resolve(unsigned choice, struct rpc_osd_profile *p, int logfd
         close(fd);
         if (got!=sizeof label || memcmp(label,"Editors   ",sizeof label)) return OSD_BOOT;
     }
-    if (p->data && !rpc_osd_file(p->data,0)) return OSD_DATA;
+    if (p->data) {
+        struct stat a,b;
+        if (!rpc_osd_file(p->data,0) || lstat(p->boot,&a) || lstat(p->data,&b))
+            return OSD_DATA;
+        if (a.st_dev==b.st_dev && a.st_ino==b.st_ino) {
+            dprintf(logfd,"OSD :4 and :5 cannot use the same image.\n");
+            return OSD_DATA;
+        }
+    }
     return OSD_OK;
 }
 
 static int rpc_osd_select(unsigned choice, struct rpc_osd_profile *p, int logfd)
 {
-    return rpc_osd_resolve(choice,p,logfd,NULL);
+    return rpc_osd_resolve(choice,p,logfd,NULL,NULL);
 }
 
-// RPCR captures all seven bits together. The original RPCP assignments
+// RPCH extends the seven RPCR bits without reusing live menu bits. RPCP assignments
 // remain unchanged in rpc_osd_select for pre-v82 callers.
 static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logfd)
 {
@@ -70,12 +126,20 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
         RPC_MENU_DIR "HD4-46.hdf", RPC_MENU_DIR "Bench81/HD4-Plus.hdf",
         RPC_MENU_DIR "HD4.hdf", RPC_MENU_DIR "Editors.hdf"
     };
-    static const unsigned previous[] = {2,2,1,3};
-    unsigned drive=(choice>>2)&3, model=choice&3;
+    static const unsigned previous[] = {2,2,1,3,1};
+    unsigned drive=((choice>>2)&3)|((choice>>5)&4), model=choice&3;
+    unsigned data=((choice>>4)&3)|((choice>>6)&4);
+    if (drive>4) return OSD_BOOT;
+    if (data>5) return OSD_DATA;
+    char *boot=drive==4 ? rpc_osd_slot86(0,logfd) : boot82[drive];
+    if (!boot) return OSD_BOOT;
+    char *extra=data==4 ? RPC_MENU_DIR "RPC-JASDOOM.HDF" :
+                data==5 ? rpc_osd_slot86(1,logfd) : NULL;
+    if (data>=4 && !extra) return OSD_DATA;
     int profile=(choice&64)!=0;
     int main=model==0 && drive<2;
     // Do not probe a different boot disc even temporarily in the Plus case.
-    int rc=rpc_osd_resolve((choice&0x33)|(previous[drive]<<2),p,logfd,boot82[drive]);
+    int rc=rpc_osd_resolve((choice&0x33)|(previous[drive]<<2),p,logfd,boot,extra);
     if (rc) return rc;
     // Keep the 82 mailbox and loader ABI. Distinct filenames prevent a
     // control or a diagnostic run from overwriting the regular sample.
@@ -94,7 +158,9 @@ static int rpc_osd_select82(unsigned choice, struct rpc_osd_profile *p, int logf
 #endif
     // HD5 is the optional arcade disc. A game after the desktop
     // benchmark must not replace the only copy of RMA or Profile.
-    if (((choice>>4)&3)==3) name=profile ? "ArcadeP86" : "Arcade86";
+    if (data==4) name=profile ? "JasDoomP86" : "JasDoom86";
+    else if (drive==4 || data==5) name=profile ? "SDP86" : "SD86";
+    else if (data==3) name=profile ? "ArcadeP86" : "Arcade86";
     static const char *const switches[]={
         "RISCPC_SVGA73","RISCPC_STREAM_LOAD","RISCPC_STREAM_STM",
         "RISCPC_RESERVE","RISCPC_REWATCH","RISCPC_RMA_TRACE","RISCPC_TEST82",NULL
@@ -166,6 +232,7 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
     struct pollfd control={ctl,POLLIN,0};
     unsigned char tick=0, seq=0;
     int valid=0, feedback=OSD_OK, rc=0;
+    uint32_t attached=0;
     unsigned long long deadline=hdmi_ms()+2500;
     for (;;) {
         int event=poll(&control,1,25);
@@ -181,14 +248,21 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
         unsigned char beat=word>>24, request=word>>16;
         // The two adjacent beacons are separate writes. A new frame may
         // intervene between these reads. Retry instead of using a torn pair.
-        if (s[1]!=IB_ID || s[3]!=(rpc_session82 ? 0x52504352u : RPC_OSD_ID) ||
-            (rpc_session82 && (word&0xc080u)!=0xc080u) || (s[0]>>24)!=beat) {
+        uint32_t id=s[3];
+        int supported=rpc_session82 ? (id==RPC_OSD_R || id==RPC_OSD_H) : id==RPC_OSD_ID;
+        if (s[1]!=IB_ID || !supported || (rpc_session82 && (word&0xc080u)!=0xc080u) ||
+            (s[0]>>24)!=beat || s[2]!=word || s[3]!=id) {
             if (event) break;
             continue;
         }
         if (event) {
             if (valid>=3) { s[IB_HEADER+1]=0; hdmi_fence(); }
             break;
+        }
+        if (attached!=id) {
+            attached=id;
+            valid=0;
+            feedback=OSD_OK;
         }
         if (valid && tick==beat) continue;
         tick=beat;
@@ -206,8 +280,10 @@ static int rpc_osd_loop(int ctl, int lock, int logfd)
                 valid=0;
                 continue;
             }
-            // RPCR uses bit 6 for diagnostics. RPCP continues to reject it.
-            feedback=rpc_osd_launch(ctl,lock,logfd,word&0x7f);
+            // Only RPCH latches the high two drive bits in 13:12.
+            unsigned choice=word&0x7f;
+            if (id==RPC_OSD_H) choice|=(word>>5)&0x180;
+            feedback=rpc_osd_launch(ctl,lock,logfd,choice);
             if (feedback<0) { rc=1; break; }
             dprintf(logfd,"OSD result=%d\n",feedback);
             valid=0;
