@@ -2,7 +2,7 @@ REM ICEBIRD / ICE ARCADE 85 / SIDKidd & AIce
 REM BBC BASIC V. No writes, no external files. All coordinates in screen pixels.
 ON ERROR VDU 23,1,1;0;0;0;:IF ERR=17 THEN END ELSE REPORT:PRINT " in Zeile ";ERL:k%=GET:END
 DIM glyph$(25),maps$(7,8),routes$(7),pulse$(7)
-DIM track%(2),fall%(2),kind%(2),lights%(24),hints%(24),grid%(12,8)
+DIM track%(2),fall%(2),kind%(2),lights%(24),hints%(24),paint%(24),grid%(12,8)
 MODE 27
 VDU 23,1,0;0;0;0;
 PROCcolours
@@ -22,6 +22,7 @@ END
 DEF FNkey(wait%)
 LOCAL ch%
 IF wait%<0 THEN ch%=GET ELSE ch%=INKEY(wait%)
+IF ch%=27 THEN VDU 23,1,1;0;0;0;:END
 IF ch%>=97 AND ch%<=122 THEN ch%=ch%-32
 =ch%
 
@@ -145,7 +146,7 @@ ENDPROC
 
 REM SKYRUN. Five lanes, a finite run and increasing speed.
 DEF PROCsky
-LOCAL i%,ch%,old%,timer%,lives%,score%,lane%,passed%,speed%,wait%,done%,j%
+LOCAL i%,ch%,old%,timer%,lives%,score%,lane%,passed%,speed%,wait%,done%,prev%
 PROChead("SKYRUN",10)
 FOR i%=0 TO 5
 PROCbox(100+88*i%,98,2,306,3)
@@ -161,10 +162,10 @@ PROCtxt(2,30,"TEMPO",5,0)
 PROCtxt(69,14,"PUNKTE",5,0)
 PROCtxt(69,22,"KURS",5,0)
 PROCtxt(69,30,"BESTE",5,0)
-PROCtxt(69,32,STR$(record%),10,0)
 PROCgem(45,334)
 PROCmine(577,334)
-lives%=3:lane%=2:score%=0:passed%=0:done%=0
+lives%=3:lane%=2:score%=0:passed%=0:done%=0:speed%=5
+PROChud
 FOR i%=0 TO 2
 track%(i%)=2*i%:fall%(i%)=284-95*i%:kind%(i%)=i% MOD 2
 NEXT i%
@@ -185,24 +186,30 @@ IF ch%>=49 AND ch%<=53 THEN lane%=ch%-49
 IF ch%=80 THEN PROCtxt(23,54,"PAUSE   /   Taste zum Fortsetzen",14,0):ch%=FNkey(-1):PROCtxt(23,54,"                                ",14,0)
 IF ch%=81 THEN ENDPROC
 IF old%<>lane% THEN PROCbox(120+88*old%,368,49,36,0):PROCship(lane%)
-speed%=5+passed% DIV 9
-PROCtxt(2,24,STR$(lives%),13,0)
-PROCtxt(2,32,STR$(speed%),7,0)
-PROCtxt(69,16,STR$(score%),10,0)
-PROCtxt(69,24,STR$(passed%),14,0)
+prev%=passed%
 FOR i%=0 TO 2
 PROCbox(128+88*track%(i%),fall%(i%),33,25,0)
 fall%(i%)=fall%(i%)+speed%
 IF fall%(i%)>=344 THEN PROChit(i%)
 IF kind%(i%)=1 THEN PROCgem(144+88*track%(i%),fall%(i%)+12) ELSE PROCmine(144+88*track%(i%),fall%(i%)+12)
 NEXT i%
-IF score%>record% THEN record%=score%
+IF prev%<>passed% THEN PROChud
 IF lives%<=0 OR passed%>=45 THEN done%=1
 REPEAT
 wait%=TIME-timer%
 UNTIL wait%>=5 OR wait%<0
 UNTIL done%=1
 IF lives%=0 THEN PROCfinish("STURM","Punkte  "+STR$(score%),13) ELSE PROCfinish("ZIEL","Punkte  "+STR$(score%),10)
+ENDPROC
+
+DEF PROChud
+speed%=5+passed% DIV 9
+IF score%>record% THEN record%=score%
+PROCtxt(2,24,STR$(lives%),13,0)
+PROCtxt(2,32,STR$(speed%),7,0)
+PROCtxt(69,16,STR$(score%),10,0)
+PROCtxt(69,24,STR$(passed%),14,0)
+PROCtxt(69,32,STR$(record%),10,0)
 ENDPROC
 
 DEF PROChit(idx%)
@@ -241,7 +248,7 @@ ENDPROC
 
 REM PULS. Each switch reverses itself and its orthogonal neighbours.
 DEF PROCpulse
-LOCAL lv%,p%,i%,ch%,old%,lit%,moves%,tt%,z%,again%,solved%
+LOCAL lv%,p%,i%,ch%,lit%,moves%,state%
 lv%=0
 REPEAT
 PROChead("PULS",14)
@@ -258,7 +265,7 @@ PROCtxt(49,44,"ZUEGE",5,0)
 PROCtxt(49,48,"AKTIV",5,0)
 PROCtxt(4,57,"H setzt die Markierung auf einen passenden Schalter.",5,0)
 FOR i%=0 TO 24
-lights%(i%)=1:hints%(i%)=0
+lights%(i%)=1:hints%(i%)=0:paint%(i%)=-1
 NEXT i%
 FOR i%=1 TO LEN(pulse$(lv%))
 PROCpress(ASC(MID$(pulse$(lv%),i%,1))-65)
@@ -267,8 +274,10 @@ moves%=0:p%=12
 REPEAT
 lit%=0
 FOR i%=0 TO 24
-PROCcell(i%,p%)
-lit%=lit%+lights%(i%)
+state%=lights%(i%)
+lit%=lit%+state%
+IF i%=p% THEN state%=state%+2
+IF paint%(i%)<>state% THEN PROCcell(i%,p%):paint%(i%)=state%
 NEXT i%
 PROCtxt(58,44,STR$(moves%)+"     ",14,0)
 PROCtxt(58,48,STR$(lit%)+"/25  ",10,0)
@@ -318,7 +327,7 @@ ENDPROC
 
 REM DRIFT. Slide until a wall stops you. Three diamonds release the dock.
 DEF PROCdrift
-LOCAL lv%,x%,y%,px%,py%,g%,ch%,steps%,dx%,dy%,ready%,hint%,path$,i%,a$
+LOCAL lv%,x%,y%,px%,py%,gx%,gy%,g%,ch%,steps%,dx%,dy%,ready%,hint%,a$
 lv%=0
 REPEAT
 PROChead("DRIFT",13)
@@ -339,25 +348,25 @@ a$=MID$(maps$(lv%,y%),x%+1,1)
 grid%(x%,y%)=0
 IF a$="#" THEN grid%(x%,y%)=1
 IF a$="*" THEN grid%(x%,y%)=2
-IF a$="X" THEN grid%(x%,y%)=3
+IF a$="X" THEN grid%(x%,y%)=3:gx%=x%:gy%=y%
 IF a$="@" THEN px%=x%:py%=y%
 NEXT x%
 NEXT y%
 steps%=0:g%=0:ready%=0:hint%=0
-REPEAT
 FOR y%=0 TO 8
 FOR x%=0 TO 12
 PROCtile(x%,y%,grid%(x%,y%),g%)
 NEXT x%
 NEXT y%
 PROCskater(44+32*px%,132+32*py%)
+REPEAT
 PROCtxt(66,35,STR$(g%)+"/3",10,0)
 PROCtxt(66,38,STR$(steps%)+"  ",13,0)
 IF hint%=1 THEN PROCtxt(57,47,"AB START",5,0):PROCtxt(57,49,routes$(lv%),14,0)
 ch%=FNkey(-1)
 IF ch%=81 THEN ENDPROC
 IF ch%=72 THEN hint%=1-hint%
-IF hint%=0 THEN PROCtxt(57,47,"        ",5,0):PROCtxt(57,49,"                   ",14,0)
+IF ch%=72 AND hint%=0 THEN PROCtxt(57,47,"        ",5,0):PROCtxt(57,49,"                   ",14,0)
 dx%=0:dy%=0
 IF ch%=87 THEN dy%=-1
 IF ch%=83 THEN dy%=1
@@ -379,6 +388,7 @@ REPEAT
 t%=TIME
 PROCtile(px%,py%,grid%(px%,py%),g%)
 px%=nx%:py%=ny%
+IF grid%(px%,py%)=2 AND g%=2 THEN PROCtile(gx%,gy%,3,3)
 IF grid%(px%,py%)=2 THEN g%=g%+1:grid%(px%,py%)=0
 IF grid%(px%,py%)=3 AND g%=3 THEN ready%=1
 PROCtile(px%,py%,grid%(px%,py%),g%)
