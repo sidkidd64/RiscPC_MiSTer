@@ -491,10 +491,23 @@ int rpc_arm_video83(struct rpc_watch *w,const uint32_t **trusted,const uint32_t 
 }
 #endif
 
+#ifndef RPC_NO_READ89
+// Only queried by the low-resolution read helper, after native misses.
+// Shared across banks: the full tag carries privilege. Bump an epoch
+// instead of clearing another array on every desktop TLB invalidation.
+static struct rpc_spare89 {
+    uint32_t tag, pa, epoch, uses;
+} rpc_spares89[RPC_GRANTS];
+static uint32_t rpc_epoch89;
+#endif
+
 static void invalidate_mappings(void)
 {
     pccache = UINT32_MAX;
     memset(grants, 0, sizeof grants);
+#ifndef RPC_NO_READ89
+    if (!++rpc_epoch89) memset(rpc_spares89,0,sizeof rpc_spares89);
+#endif
 }
 
 unsigned rpc_stream_active, rpc_stream_stm, rpc_stream_exits[8], rpc_stream_empty[4];
@@ -2047,13 +2060,11 @@ static int plain_memory(uint32_t pa)
     return pa < ROM_WINDOW || pa - RAM < rpc_ram_bytes || pa - VRAM < 16*MIB;
 }
 
-static uint32_t descriptor(uint32_t pa, unsigned kind)
+#ifdef ICEBIRD_HDMI
+static inline void mark_descriptor89(uint32_t pa)
 {
     pa &= 0x1fffffffu;
-    if (kind == PEEK && !plain_memory(pa)) return 0;
-    if (pa >= RAM + rpc_ram_bytes) return 0;
-#ifdef ICEBIRD_HDMI
-    if (kind != PEEK && (pa - RAM < rpc_ram_bytes || pa - VRAM < 16*MIB)) {
+    if (pa - RAM < rpc_ram_bytes || pa - VRAM < 16*MIB) {
         unsigned page = backing_page(pa);
         if (!(table_used[page]&1u)) {
             table_used[page] |= 1u;
@@ -2063,24 +2074,38 @@ static uint32_t descriptor(uint32_t pa, unsigned kind)
             if (pa >= RAM) revoke_writes(pa);
         }
     }
+}
+#endif
+
+static uint32_t descriptor(uint32_t pa, unsigned kind)
+{
+    pa &= 0x1fffffffu;
+    if (kind == PEEK && !plain_memory(pa)) return 0;
+    if (pa >= RAM + rpc_ram_bytes) return 0;
+#ifdef ICEBIRD_HDMI
+    if (kind != PEEK) mark_descriptor89(pa);
 #endif
     return *word(pa, 0);
 }
 
 #ifdef ICEBIRD_HDMI
 #include "rpc_abort.h"
-__attribute__((section("rpc_memory_pc")))
 #endif
-static uint32_t physical_access(uint32_t va, unsigned kind, int privileged)
+// Specialize the speculative read at compile time. PEEK and a tentative
+// refill both use the same permission decoder as normal reads.
+static inline __attribute__((always_inline))
+uint32_t walk89(uint32_t va, unsigned kind, int privileged, int refill)
 {
     if (!mmu) return va & 0x1fffffffu;
-    uint32_t l1 = descriptor(sysreg[2] | ((va >> 18) & 0x3ffc), kind);
+    uint32_t first=sysreg[2] | ((va >> 18) & 0x3ffc);
+    uint32_t l1 = descriptor(first, kind);
     unsigned domain = (l1 >> 5) & 15, access = (sysreg[3] >> (2 * domain)) & 3;
-    uint32_t l2 = 0, pa = 0;
+    uint32_t l2 = 0, pa = 0, second = 0;
     unsigned ap = 0, fault = 0;
     int page = (l1 & 3) == 1;
     if (page) {
-        l2 = descriptor((l1 & 0xfffffc00u) | ((va >> 10) & 0x3fc), kind);
+        second = (l1 & 0xfffffc00u) | ((va >> 10) & 0x3fc);
+        l2 = descriptor(second, kind);
         if ((l2 & 3) == 1 || (l2 & 3) == 2) {
             unsigned bits = (l2 & 3) == 1 ? 16 : 12;
             uint32_t mask = (1u << bits) - 1;
@@ -2102,7 +2127,21 @@ static uint32_t physical_access(uint32_t va, unsigned kind, int privileged)
                     (!ap && !write && (sr == 2 || (sr == 1 && privileged)));
         if (!allow) fault = page ? 15 : 13;
     }
-    if (kind == PEEK) return fault ? UINT32_MAX : pa & 0x1fffffffu;
+    if (kind == PEEK) {
+        if (fault) return UINT32_MAX;
+        pa &= 0x1fffffffu;
+#ifdef ICEBIRD_HDMI
+        // A failed probe must not even revoke a write grant. Only
+        // commit the exact descriptors visited by a successful read.
+        if (!refill || !plain_memory(pa)) return pa;
+        mark_descriptor89(first);
+        if (page) mark_descriptor89(second);
+        kind=1; // retain the initial successful read diagnostics below
+#else
+        (void)refill;
+        return pa;
+#endif
+    }
     const char *op = kind == 0 ? "fetch" : kind == 1 ? "read" : "write";
     if (fault) {
         sysreg[5] = (domain << 4) | fault;
@@ -2124,15 +2163,25 @@ static uint32_t physical_access(uint32_t va, unsigned kind, int privileged)
     return pa;
 }
 
+#ifdef ICEBIRD_HDMI
+__attribute__((section("rpc_memory_pc")))
+#endif
+static uint32_t physical_access(uint32_t va, unsigned kind, int privileged)
+{
+    return walk89(va,kind,privileged,0);
+}
+
 static inline uint32_t physical(uint32_t va, unsigned kind)
 {
     return physical_access(va,kind,memmode);
 }
 
 #ifdef ICEBIRD_HDMI
-// A miss walks the same translation and permission checks as the tracer.
+// The only checked caller supplies the PA of an approved read quarter.
+// Other misses walk the same translation and permission checks as the tracer.
 // Uncached accesses return the physical address for the device decoder.
-static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
+static inline __attribute__((always_inline))
+uint32_t *mapped_access89(uint32_t va, unsigned kind, uint32_t *pa, int checked)
 {
     struct mapping *m = rpc_entry(va, kind);
     uint32_t *saved = &mapped_pa[memmode][kind][m - mappings[kind]];
@@ -2159,7 +2208,7 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
             }
         }
 #endif
-        uint32_t addr = physical(va, kind);
+        uint32_t addr = checked ? *pa : physical(va, kind);
         // Only during the separate profiling interval. Count misses
         // reaching the shared memory path, not cached reads or JIT PCs.
         if (__builtin_expect(rpc_probe.active && kind==1,0)) {
@@ -2211,6 +2260,11 @@ static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
     }
     *pa = *saved | (va & 1023);
     return m->base + ((va >> 2) & 255);
+}
+
+static inline uint32_t *mapped_word(uint32_t va, unsigned kind, uint32_t *pa)
+{
+    return mapped_access89(va,kind,pa,0);
 }
 #include "rpc_load72.h"
 #endif
@@ -3332,7 +3386,7 @@ int main(int argc, char **argv)
         static uint32_t frame[VGA_WORDS];
         if (vidc_vga_selftest() || vidc_vga(frame) != 8) fatal("VGA fixture failed\n");
         if (chart) {
-            puts("RiscPC v0.0.88 / 640x480 / 256-colour HDMI test. No guest ROM.");
+            puts("RiscPC v0.0.89 / 640x480 / 256-colour HDMI test. No guest ROM.");
             return hdmi_run(0,chart);
         }
         if (isatty(STDOUT_FILENO)) fatal("Redirect the VGA test frame\n");
@@ -3363,8 +3417,8 @@ int main(int argc, char **argv)
 #ifdef ICEBIRD_HDMI
     const char *legacy=getenv("RISCPC_LEGACY_FLYBACK");
     rpc_legacy_flyback74=legacy && !strcmp(legacy,"1");
-    printf("Icebird88 RX_KiB=%u Fast320=auto MIDI=OSD Write4=OSD\n",RPC_PROBE_BYTES/1024u);
-    printf("RiscPC v0.0.88 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
+    printf("Icebird89 RX_KiB=%u Fast320=auto MIDI=OSD Write4=OSD\n",RPC_PROBE_BYTES/1024u);
+    printf("RiscPC v0.0.89 / RPCEmu %s / %u MiB RAM / 2 MiB VRAM / HDMI\n",
            rpc_profile->label, rpc_ram_bytes / MIB);
     printf("CPU decoder=%s\n",rpc_engine());
 #ifdef RPC_CHAIN76

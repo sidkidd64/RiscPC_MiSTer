@@ -42,22 +42,46 @@ uint32_t *rpc_stream_read_page(uint32_t tag)
 // without switching the grant policy or evicting code on a mode change.
 // Existing blocks remain safe in every resolution. A real stream-policy
 // transition still revokes all blocks and grants in rpc_stream_mode().
-unsigned rpc_fast88,rpc_refill88;
+unsigned rpc_fast88,rpc_refill88,rpc_read_hits89;
 
 // Enter after both read ways missed. PEEK rejects devices and faults
-// before any change, including the guest fault registers. The regular
-// read walk marks translation tables and updates both PA and pointer.
+// before any change, including the guest fault registers. Commit the
+// table protection before publishing any successful read grant.
 // The same permissions cover every byte of the aligned 1 KiB quarter.
 // The emitter retains the original address.
-__attribute__((noipa,used,externally_visible))
+__attribute__((noipa,used,externally_visible,section("rpc_memory_pc")))
 uint32_t *rpc_read_page88(uint32_t tag)
 {
     if (rpc_stream_active || rpc_batch.reference || (arm.event&0x40) ||
         tag!=rpc_tag(tag)) return NULL;
     uint32_t va=tag&~1023u,pa;
+#ifndef RPC_NO_READ89
+    // An independent fold keeps e.g. three colliding data sources from
+    // immediately evicting each other here as well. Never cache bytes.
+    unsigned slot=((va>>10)^(va>>18)) & (RPC_GRANTS-1);
+    struct rpc_spare89 *s=&rpc_spares89[slot];
+    if (s->tag==tag && s->epoch==rpc_epoch89) {
+        ++rpc_read_hits89;
+        pa=s->pa;
+        // Keep two native hits hot in a three-source loop. If the
+        // working set changes, restore the third to native execution
+        // after at most eight helper calls, without a new walk.
+        if (++s->uses<8) {
+            ++rpc_refill88;
+            return word(pa,0);
+        }
+    } else {
+        pa=walk89(va,PEEK,memmode,1);
+        if (!plain_memory(pa)) return NULL;
+    }
+    uint32_t *base=mapped_access89(va,1,&pa,1);
+    if (!base || rpc_entry(va,1)->tag!=tag) return NULL;
+    *s=(struct rpc_spare89){tag,pa,rpc_epoch89,0};
+#else
     if (!plain_memory(physical(va,PEEK))) return NULL;
     uint32_t *base=mapped_word(va,1,&pa);
     if (!base || rpc_entry(va,1)->tag!=tag) return NULL;
+#endif
     ++rpc_refill88;
     return base;
 }

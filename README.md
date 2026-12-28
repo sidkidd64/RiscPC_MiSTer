@@ -4,6 +4,16 @@ Built for the Demoscene.
 
 Experimental HPS/FPGA hybrid Acorn RiscPC implementation for the original DE10-Nano. Target: StrongARM SA-110 compatibility, 128 MiB RAM (experimental 256 MiB), 2 MiB VRAM, IOMD and VIDC20, RISC OS 3.70. Reference demo: https://www.pouet.net/prod.php?which=22327
 
+## v0.0.89 StrongARM and 320-pixel performance
+
+Use this cpu82 with the v0.0.88M RBF. Only the HPS code changes. The start card still reports 88M, and the live log identifies v0.0.89. The MIDI, PCM, Write4, storage and Win+F12 settings are unchanged.
+
+* After a planned decoder handoff the desktop dispatcher can go straight to the live instruction classifier. On a successful bridge back into translated code it first tests the last block slot for that direction. All normal key, permission, code validity and cycle checks still apply.
+* The low-resolution read helper commits the successful permission walk once and keeps a small, separately indexed reserve of physical translations. TLB invalidation also invalidates this reserve. It never caches guest data.
+* The 320×H indexed converter compares composed rows in guest coordinates against each DDR slot before doubling the pixels. Unchanged sections need no expansion. The FPGA receives the original 640×480 indexed format with its palette.
+
+The cumulative Fast88 reserve count covers matching spare translations. On a profiled shutdown Desktop89 shows matching restart hints and entries during the instrumented windows. These counters do not measure MIPS. The ARM workflow checks test_desktop89 and test_read89 with and without the new paths (RPC_NO_DISPATCH89 and RPC_NO_READ89). test_raster89 also runs against the prior firmware and supports --bench for a RAM-backed timing comparison.
+
 ## v0.0.88 MIDI and 320-pixel indexed modes
 
 Install the matching RiscPC.rbf and cpu82, then restart MiSTer. Win+F12 opens the OSD and bare F12 reaches RISC OS. **Writes :4** retains its v87 Write4 behaviour. **MIDI** defaults to Off and is captured independently at Start desktop. The RPCM profile implies VIDC16, freeing the previous capability flag for MIDI. Older beacons never enable the synthesizer.

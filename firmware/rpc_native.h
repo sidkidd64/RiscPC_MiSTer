@@ -53,6 +53,11 @@ static struct j_table {
     // Zero after reset is the valid (but initially empty) slot zero.
     uint32_t entry85[1024];
 #endif
+#ifdef RPC_DISPATCH89
+    // One slot hint for SWI entry, one for status changes and returns.
+    // Both are cleared with the descriptors on every translation reset.
+    uint16_t restart89[2];
+#endif
 } j_table __attribute__((aligned(64)));
 #define j_cache j_table.hot
 #ifdef RPC_DISPATCH85
@@ -2079,6 +2084,30 @@ j_entry85(uint32_t key,uint32_t pc)
 #define j_entry85 j_lookup
 #endif
 
+#ifdef RPC_DISPATCH89
+unsigned rpc_entries89,rpc_hits89;
+// The vector and its literal are read afresh by rpc_bridge83. The
+// *resulting* PC and ISA width can often select a descriptor without a
+// four-way probe. No permission, code address or length is cached here.
+// The key check also rejects an evicted slot. The common entry below
+// still handles heat, grant, budget, publication and code validation.
+static inline __attribute__((always_inline)) struct j_block *
+j_restart89(uint32_t key,uint32_t pc,unsigned direction)
+{
+    uint16_t *hint=j_table.restart89+direction;
+    struct j_block *b=j_cache+*hint;
+    unsigned hit=b->key==key;
+    if (__builtin_expect(rpc_exitmask81!=0,0)) {
+        ++rpc_entries89;
+        rpc_hits89+=hit;
+    }
+    if (__builtin_expect(hit,1)) return b;
+    b=j_lookup(key,pc);
+    *hint=(uint16_t)(b-j_cache);
+    return b;
+}
+#endif
+
 // Outside arm_exec. Never do a replacing lookup, translate a page,
 // update a link or compile code here. Skip revoked non-linear traces,
 // whose storage contains PCs rather than instruction words.
@@ -2117,6 +2146,9 @@ enum { J_SCALAR_READ = 1 };
 static __attribute__((noinline,hot,used,section("rpc_dispatch"))) uint64_t rpc_native(unsigned cycle)
 {
     unsigned native_base=cycle, lastpc=0, last=0;
+#ifdef RPC_DISPATCH89
+    unsigned restart89=0;
+#endif
 #ifdef RPC_TAIL84
     unsigned follow84=0;
 #endif
@@ -2140,7 +2172,12 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
 #ifdef RPC_HOT80
     if (__builtin_expect(!--j_countdown80,0)) j_refresh80();
 #endif
-    struct j_block *b=j_entry85(pc|2|psr_bit,pc);
+    struct j_block *b;
+#ifdef RPC_DISPATCH89
+    if (restart89) b=j_restart89(pc|2|psr_bit,pc,restart89-1);
+    else
+#endif
+    b=j_entry85(pc|2|psr_bit,pc);
     for (;;) {
         unsigned n=b->count;
         if (!n && --b->heat) { ++rpc_batch.cold; break; }
@@ -2307,6 +2344,22 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
         // Bypass the probes and all direct-operation classifiers, but
         // publish exactly the same final guest PC and live opcode.
         if (ret&(256|1024)) goto ordinary;
+        uint32_t tail,opcode;
+#ifdef RPC_DISPATCH89
+        // Bit 6 is exclusive to a planned decoder tail (192+n).
+        // Bypass unrelated guard, store, read and deferred-site tests.
+        // As before, only this page's live word can enter the AL
+        // classifier. The tail itself need not be part of the snapshot.
+        if (ret&64) {
+            if (__builtin_expect(rpc_probe.active,0)) j_exit_class(1);
+            ++rpc_batch.handoffs;
+            if (done>=budget || arm.event) goto ordinary;
+            tail=(arm.reg[15]-8)&mask;
+            if ((tail^pc)>=1024) goto ordinary;
+            opcode=mappings[0][b->fetch].base[(tail>>2)&255];
+            goto classify89;
+        }
+#endif
         if (__builtin_expect(rpc_probe.active && (ret&(128|512)),0))
             j_exit_class(ret&512 ? 2 : !!(ret&64));
         // Classify a sparse sample of unplanned exits. No extra guest
@@ -2347,14 +2400,19 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
             rpc_batch.translated+=cycle-native_base;
             return cycle | ((uint64_t)J_SCALAR_READ<<32);
         }
+#ifdef RPC_DISPATCH89
+        if (ret&(512|4096|8192)) {
+            if (ret&512) ++rpc_batch.deferred;
+#else
         if (ret&(64|512|4096|8192)) {
             if (ret&64) ++rpc_batch.handoffs;
             else if (ret&512) ++rpc_batch.deferred;
+#endif
             // A deferred successor can be on a different page. Its hint
             // supplies no permission. Require a live fetch tag and read
             // the actual word, even on an already linked branch.
             if (done<budget && !arm.event) {
-                uint32_t tail=(arm.reg[15]-8)&mask;
+                tail=(arm.reg[15]-8)&mask;
                 const struct mapping *fetch;
                 if (ret&512) {
                     fetch=rpc_entry(tail,0);
@@ -2366,7 +2424,7 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
                     fetch=mappings[0]+b->fetch;
                 }
                 {
-                    uint32_t opcode=fetch->base[(tail>>2)&255];
+                    opcode=fetch->base[(tail>>2)&255];
                     // Bits 12 and 13 are pre-commit guards after a
                     // nonempty prefix. Verify the live word and predicate
                     // before sending the operation to a direct handler.
@@ -2389,6 +2447,9 @@ restart83: ; // bank, privilege, R15 mask, bias and lookup key are all live
                         ++rpc_batch.guards;
                         goto direct;
                     }
+#ifdef RPC_DISPATCH89
+classify89:
+#endif
                     if ((opcode>>24)==0xef ||
                         ((opcode&0xfffffff0)==0xe1b0f000 && RM!=15)) goto direct;
                     if (!psr_bit && done && rpc_control32(opcode)) {
@@ -2422,6 +2483,9 @@ direct:
                                     return cycle | ((uint64_t)J_SCALAR_READ<<32);
                                 if (rpc_batch.boundary-cycle<2) return cycle;
                                 native_base=cycle;
+#ifdef RPC_DISPATCH89
+                                restart89=1+(((opcode>>24)&15)==15);
+#endif
                                 goto restart83;
                             }
                         }

@@ -104,7 +104,8 @@ struct hdmi_port {
     struct vidc_lut lut;
     struct vidc_pair_lut pairs;
     struct cursor_view pointer;
-    uint8_t pending[RGB_SVGA_WORDS / 256]; // one bit per DDR bank per KiB
+    uint16_t top89[481]; // first output row of each indexed source line plus end
+    uint8_t pending[RGB_SVGA_WORDS / 256]; // bank bits per KiB, or source line in indexed mode
 };
 static volatile sig_atomic_t hdmi_stop;
 static void hdmi_interrupt(int sig) { (void)sig; hdmi_stop = 1; }
@@ -693,6 +694,8 @@ static int hdmi_vidc16_diff(struct hdmi_port *p,const uint32_t *a,const uint32_t
     return 0;
 }
 
+#include "rpc_publish89.h"
+
 // Each DDR slot has a different history. Always publish the ticket, but
 // write only changed 256-byte blocks. No reads from uncached pixel memory.
 static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, unsigned words)
@@ -703,6 +706,10 @@ static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, u
                    RGB_SVGA_WORDS % 256 == 0, "Whole DDR blocks required");
     static uint32_t shadow[2][RGB_SVGA_WORDS];
     uint32_t *old = shadow[bank];
+    if (p->indexed88 && words==VGA_WORDS) {
+        hdmi_publish89(p,bank,src,old);
+        return;
+    }
     // The opposite slot holds the last ACK. The RGB332 output palette is
     // fixed and injective, so comparing the indexed pixel plane is exact.
     // The general raster fallback does not maintain per-page dirty bits.
@@ -715,7 +722,7 @@ static void hdmi_copy(struct hdmi_port *p, unsigned bank, const uint32_t *src, u
                              words > SVGA_WORDS ? p->rgb[bank] : p->vga[bank];
     for (unsigned i = 0; i < words; i += BLOCK) {
         if (!(i & 8191) && p->render_active) hdmi_audio_check(p);
-        if ((p->direct || p->indexed88) && !(i & 255)) {
+        if (p->direct && !(i & 255)) {
             uint8_t *dirty = &p->pending[i >> 8];
             if (!(*dirty & (1u << bank))) {
                 i += 256 - BLOCK;
@@ -1861,9 +1868,9 @@ static int hdmi_run(int simulate, int chart)
             rpc_memory_interval(port.width,port.height,port.bpp);
             if (midi_pid88>0) { rpc_fluid_poll88(); rpc_fluid_report88(); }
             if (rpc_fast88 || port.ack88)
-                printf("Fast88 refills=%u writes=%u multi=%u indexed_ack=%u changed=%u scans=%u rows=%u interval_ms=%.0f\n",
+                printf("Fast88 refills=%u writes=%u multi=%u indexed_ack=%u changed=%u scans=%u rows=%u interval_ms=%.0f reserve=%u\n",
                        rpc_refill88,rpc_batch.native_vram,rpc_batch.native_stm,
-                       port.ack88,port.changed88,port.scans88,port.rows88,ms);
+                       port.ack88,port.changed88,port.scans88,port.rows88,ms,rpc_read_hits89);
             port.ack88=port.changed88=port.scans88=port.rows88=0;
             if (rpc_batch.blocks)
                 printf("JIT interval builds=%u evicted=%u changed=%u guards=%u links=%u chains=%u quiet=%u watched=%u revoked=%u masked=%u\n",
@@ -2000,6 +2007,10 @@ static int hdmi_run(int simulate, int chart)
         rpc_fluid_report88();
         rpc_fluid_end88();
     }
+#ifdef RPC_DISPATCH89
+    if (rpc_profile80)
+        printf("Desktop89 profiled_entries=%u hits=%u\n",rpc_entries89,rpc_hits89);
+#endif
     close(lock);
     puts(port.detached ? "Desktop detached." : "Desktop stopped. The local pattern returns automatically.");
     return 0;

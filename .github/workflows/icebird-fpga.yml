@@ -1,4 +1,4 @@
-name: RiscPC Icebird 88 · MIDI, indexed graphics and Write4
+name: RiscPC Icebird 89 · StrongARM and 320-pixel performance
 on:
   push:
     paths:
@@ -85,11 +85,23 @@ jobs:
           # Check both MIDI entry paths and the A32 refill stubs first.
           (cd cpu86 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -Wall -Werror -static test_midiguest88.c -o test_midiguest88)
           qemu-arm -cpu cortex-a9 cpu86/test_midiguest88 | tee dist/validation/test_midiguest88.log
-          for t in speed88 midivector88 index88; do
+          for t in desktop89 read89 raster89 speed88 midivector88 index88; do
             (cd cpu86 && arm-linux-gnueabihf-gcc -std=gnu11 $LIVE_FLAGS -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "test_$t.c" arm.o common.o -lm -o "test_$t")
             qemu-arm -cpu cortex-a9 "cpu86/test_$t" | tee "dist/validation/test_$t.log"
             grep -q '^PASS:' "dist/validation/test_$t.log"
           done
+          # Same guest code and inputs with both CPU fast paths disabled.
+          mkdir cpu-plain89
+          cp -R cpu86/src cpu-plain89/
+          cp firmware/{*.c,*.h,build.sh} cpu-plain89/
+          flags="$LIVE_FLAGS -DRPC_NO_DISPATCH89 -DRPC_NO_READ89"
+          (cd cpu-plain89 && CPUFLAGS="$flags" sh build.sh)
+          for t in desktop89 read89; do
+            (cd cpu-plain89 && arm-linux-gnueabihf-gcc -std=gnu11 $flags -DRPC_REQUIRE_NATIVE -Wall -Werror -fno-strict-aliasing -Ilive -Isrc -static "test_$t.c" arm.o common.o -lm -o "test_$t")
+            qemu-arm -cpu cortex-a9 "cpu-plain89/test_$t" | tee "dist/validation/plain-$t.log"
+            grep '^PASS:' "dist/validation/plain-$t.log" | cmp - <(grep '^PASS:' "dist/validation/test_$t.log")
+          done
+          grep -q '^PASS: Raster89 .* digest=b3cf3775$' dist/validation/test_raster89.log
           # Fail early on the new paths before the longer simulation.
           for mode in primary baseline; do
             flags="$LIVE_FLAGS"
@@ -509,6 +521,6 @@ jobs:
           find SD NoWatch Alt Control source validation STRONGARM-86.md -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: RiscPC-v0.0.88-MIDI-ARM
+          name: RiscPC-v0.0.89-Performance-ARM
           path: dist/
           if-no-files-found: error

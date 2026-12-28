@@ -35,6 +35,10 @@ extern unsigned rpc_profile79;
 #endif
 #if defined(RPC_V86) && !defined(RPC_ALT86)
 #define RPC_DISPATCH86 1
+#if !defined(RPC_NO_DISPATCH89) && !defined(RPC_NO_VECTOR83)
+#define RPC_DISPATCH89 1
+extern unsigned rpc_entries89,rpc_hits89;
+#endif
 #elif !defined(RPC_NO_DISPATCH85)
 #define RPC_DISPATCH85 1
 #endif
